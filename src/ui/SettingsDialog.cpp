@@ -9,6 +9,7 @@
 #include "ui/ShortcutSettingsDialog.h"
 #include "ui/SourceManagerDialog.h"
 #include "ui/ThemeManager.h"
+#include "ui/UpdateSettingsWidget.h"
 #include "ui_SettingsDialog.h"
 
 #include <QDir>
@@ -17,12 +18,14 @@
 #include <QFrame>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLayoutItem>
 #include <QLoggingCategory>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollArea>
 #include <QStyle>
+#include <QVBoxLayout>
 
 Q_LOGGING_CATEGORY(lcSettings, "mvp.settings")
 
@@ -64,6 +67,31 @@ SettingsDialog::SettingsDialog(SourceRegistry *registry, HttpClient *http, QWidg
             page->widget()->setAutoFillBackground(false);
     }
     ui->tabs_settings->setAutoFillBackground(false);
+
+    // 更新页原先是 .ui 里的占位标签和禁用按钮；这里替换成独立的更新控件，
+    // 避免把检查状态、镜像列表和后续下载进度塞进 SettingsDialog 的槽函数里。
+    m_updateWidget = new UpdateSettingsWidget(m_http);
+    if (QVBoxLayout *updateLayout = qobject_cast<QVBoxLayout *>(ui->page_update->layout())) {
+        while (QLayoutItem *item = updateLayout->takeAt(0)) {
+            if (QWidget *widget = item->widget()) {
+                // 先隐藏再延迟删除：deleteLater 要等事件循环，期间旧占位控件
+                // 仍可能盖在新滚动页上。
+                widget->hide();
+                widget->deleteLater();
+            }
+            delete item;
+        }
+        auto *updateScroll = new QScrollArea(ui->page_update);
+        updateScroll->setFrameShape(QFrame::NoFrame);
+        updateScroll->setWidgetResizable(true);
+        updateScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        updateScroll->setWidget(m_updateWidget);
+        if (updateScroll->viewport() != nullptr) {
+            updateScroll->viewport()->setAutoFillBackground(false);
+            updateScroll->viewport()->setStyleSheet(QStringLiteral("background: transparent;"));
+        }
+        updateLayout->addWidget(updateScroll);
+    }
 
     setWindowTitle(tr("系统设置"));
     setModal(true);
@@ -349,6 +377,9 @@ void SettingsDialog::accept()
         AppSettings::setSourceParserTimeoutMs(m_stagedParserSettings.timeoutMs);
         m_parserDirty = false;
     }
+
+    if (m_updateWidget != nullptr)
+        m_updateWidget->save();
 
     AppSettings::setThemeId(m_theme->currentData().toString());
     AppSettings::setUiFontSizePx(m_fontSize->currentData().toInt());

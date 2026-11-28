@@ -4,6 +4,7 @@
 #include "ui/ThemeManager.h"
 
 #include "storage/StoragePaths.h"
+#include "Version.h"
 
 #include <QApplication>
 #include <QCryptographicHash>
@@ -330,7 +331,7 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QStringLiteral("MusicVideoPlayer"));
     QCoreApplication::setApplicationName(QStringLiteral("MusicVideoPlayer"));
-    QCoreApplication::setApplicationVersion(QStringLiteral("0.2"));
+    QCoreApplication::setApplicationVersion(QString::fromLatin1(MVP_VERSION));
     app.setWindowIcon(QIcon(QStringLiteral(":/icons/app-icon.png")));
 
     QLoggingCategory::setFilterRules(QStringLiteral("mvp.*.debug=false"));

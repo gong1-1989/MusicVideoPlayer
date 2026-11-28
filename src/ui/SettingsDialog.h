@@ -15,6 +15,7 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class SourceRegistry;
+class UpdateSettingsWidget;
 QT_BEGIN_NAMESPACE
 namespace Ui {
 class SettingsDialog;
@@ -65,6 +66,7 @@ private:
     QCheckBox *m_removePlaybackCache = nullptr;
     QCheckBox *m_sidebarAutoHide = nullptr;
     QCheckBox *m_controlsAutoHide = nullptr;
+    UpdateSettingsWidget *m_updateWidget = nullptr;
     QLabel *m_sourcesLabel = nullptr;
     QPushButton *m_sourcesButton = nullptr;
 };

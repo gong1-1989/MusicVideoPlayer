@@ -13,6 +13,7 @@
 #include "ui/SeekSlider.h"
 #include "ui/SettingsController.h"
 #include "ui/SettingsDialog.h"
+#include "ui/UpdateSettingsWidget.h"
 #include "ui/SourceManagerDialog.h"
 #include "ui/SourceParserSettingsDialog.h"
 #include "ui/SourceProbeDialog.h"
@@ -563,6 +564,9 @@ void UiLogicTest::settingsRemoveCacheCheckboxReflectsSetting()
 
 void UiLogicTest::settingsDialogUsesPagedTabs()
 {
+    const QString previousVersion = QCoreApplication::applicationVersion();
+    QCoreApplication::setApplicationVersion(QStringLiteral("1.0.0"));
+
     SettingsDialog dialog;
     QTabWidget *tabs = dialog.findChild<QTabWidget *>(QStringLiteral("tabs_settings"));
     QVERIFY(tabs != nullptr);
@@ -574,8 +578,21 @@ void UiLogicTest::settingsDialogUsesPagedTabs()
     QCOMPARE(tabs->tabText(4), QStringLiteral("系统信息"));
     QVERIFY(dialog.findChild<QWidget *>(QStringLiteral("page_update")) != nullptr);
     QVERIFY(dialog.findChild<QWidget *>(QStringLiteral("page_system_info")) != nullptr);
+    // 更新页必须已经装配成可用控件，而不是原来那个禁用占位按钮。
+    UpdateSettingsWidget *updatePage = dialog.findChild<UpdateSettingsWidget *>();
+    QVERIFY(updatePage != nullptr);
+    QPushButton *checkUpdate = updatePage->findChild<QPushButton *>(
+        QStringLiteral("btn_checkUpdate"));
+    QVERIFY(checkUpdate != nullptr);
+    QVERIFY(checkUpdate->isEnabled());
+    QLabel *currentVersion = updatePage->findChild<QLabel *>(
+        QStringLiteral("label_updateCurrent"));
+    QVERIFY(currentVersion != nullptr);
+    QVERIFY(currentVersion->text().contains(QCoreApplication::applicationVersion()));
     // 音量只保留播放控制条一个入口，设置页不应再有音量滑杆。
     QVERIFY(dialog.findChild<QSlider *>(QStringLiteral("slider_volume")) == nullptr);
+
+    QCoreApplication::setApplicationVersion(previousVersion);
 }
 
 void UiLogicTest::parserSettingsDialogKeepsParserConfiguration()

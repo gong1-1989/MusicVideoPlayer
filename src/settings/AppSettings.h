@@ -88,6 +88,24 @@ void setDownloadDir(const QString &dir);
 bool removePlaybackCacheAfterDownload();
 void setRemovePlaybackCacheAfterDownload(bool enabled);
 
+// ---------------------------------------------------------------- 更新
+/// 官方清单地址只由构建配置决定，界面不能把它改成任意第三方，避免把
+/// 更新包信任根交给用户输入。默认 GitHub Releases；可用 CMake 变量
+/// MVP_UPDATE_OFFICIAL_MIRROR_URL 追加一个自有对象存储的官方备份地址。
+QStringList updateOfficialManifestUrls();
+/// 用户新增的下载镜像清单地址。它们只在下载阶段提供同一份安装包，
+/// 不能替代官方清单决定版本号或 SHA-256。
+QStringList updateMirrorManifestUrls();
+void setUpdateMirrorManifestUrls(const QStringList &urls);
+/// 启动后是否自动检查更新，默认开启。
+bool updateAutoCheck();
+void setUpdateAutoCheck(bool enabled);
+/// 用户选择“跳过此版本”后记录版本号；自动检查不再提示该版本。
+QString updateSkippedVersion();
+void setUpdateSkippedVersion(const QString &version);
+QString updateChannel();
+void setUpdateChannel(const QString &channel);
+
 // ---------------------------------------------------------------- 快捷键
 /// 快捷键按动作 id 保存。动作清单与默认值由 AppShortcuts 统一维护，
 /// AppSettings 只负责键值落盘，避免界面层直接接触 QSettings。

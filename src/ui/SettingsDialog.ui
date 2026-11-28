@@ -636,7 +636,7 @@
           <string>label_hint</string>
          </property>
          <property name="text">
-          <string>预留占位。后续接入检查更新、下载安装包和版本发布信息。</string>
+          <string>更新页由 UpdateSettingsWidget 在运行时装配，包含检查状态、更新说明和下载镜像管理。</string>
          </property>
          <property name="wordWrap">
           <bool>true</bool>
@@ -646,7 +646,7 @@
        <item>
         <widget class="QPushButton" name="btn_checkUpdate">
          <property name="text">
-          <string>检查更新（预留）</string>
+          <string>检查更新</string>
          </property>
          <property name="enabled">
           <bool>false</bool>

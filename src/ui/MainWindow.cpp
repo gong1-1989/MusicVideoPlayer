@@ -26,6 +26,7 @@
 #include "util/NetworkAddressPolicy.h"
 #include "ui/UiIcons.h"
 #include "ui/VideoStage.h"
+#include "update/UpdateController.h"
 
 #include <QAbstractItemView>
 #include <QCloseEvent>
@@ -382,6 +383,28 @@ MainWindow::MainWindow(QWidget *parent)
         m_lyrics->refreshHighlight();
         rebuildShortcuts();
     });
+
+    // 启动自动检查只读官方清单，不下载、不弹窗；发现新版本只在状态栏提示。
+    // 手动检查在设置页完成，二者共用同一个 UpdateController 状态机。
+    m_update = new UpdateController(m_http, this);
+    connect(m_update, &UpdateController::checkCompleted, this,
+            [this](bool updateAvailable, const QString &error) {
+                if (!error.isEmpty()) {
+                    qCInfo(lcWindow) << "检查更新失败：" << error;
+                    return;
+                }
+                if (!updateAvailable)
+                    return;
+                const UpdateManifest manifest = m_update->lastManifest();
+                ui->label_status->setText(
+                    tr("发现新版本 %1，可在设置页“更新”中查看。").arg(manifest.version));
+            });
+    if (AppSettings::updateAutoCheck()) {
+        QTimer::singleShot(3000, m_update, [this] {
+            if (m_update != nullptr)
+                m_update->checkNow(true);
+        });
+    }
 
     setupConnections();
     m_settings->restore();

@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(MusicVideoPlayer VERSION 0.2 LANGUAGES CXX)
+project(MusicVideoPlayer VERSION 1.0.0 LANGUAGES CXX)
+
+# 版本号唯一来源：CMake 生成 Version.h，启动页、RC 资源、更新清单共用。
+configure_file(src/Version.h.in ${CMAKE_CURRENT_BINARY_DIR}/Version.h @ONLY)
 
 # Windows 资源脚本负责 exe 图标与文件属性；需要显式启用 RC 语言，
 # 否则部分生成器不会把 .rc 编进可执行文件。
@@ -145,9 +148,17 @@ qt_add_library(mvp_core STATIC
     src/settings/AppShortcuts.cpp
     src/storage/StoragePaths.h
     src/storage/StoragePaths.cpp
+    src/update/UpdateManifest.h
+    src/update/UpdateManifest.cpp
+    src/update/UpdateService.h
+    src/update/UpdateService.cpp
+    src/update/UpdateController.h
+    src/update/UpdateController.cpp
 )
 
-target_include_directories(mvp_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(mvp_core PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(mvp_core PUBLIC
     Qt6::Core
     Qt6::Gui
@@ -158,6 +169,12 @@ if(WIN32)
     # 源配置凭据使用 DPAPI 加密，避免 sources.json 出现明文 Cookie；
     # HLS 的 AES-128 分片解密走系统 CNG，必须显式链接 bcrypt。
     target_link_libraries(mvp_core PUBLIC crypt32 bcrypt)
+endif()
+set(MVP_UPDATE_OFFICIAL_MIRROR_URL "" CACHE STRING
+    "自有对象存储的官方更新清单备份地址；留空则只用 GitHub Releases")
+if(MVP_UPDATE_OFFICIAL_MIRROR_URL)
+    target_compile_definitions(mvp_core PRIVATE
+        MVP_UPDATE_OFFICIAL_MIRROR_URL="${MVP_UPDATE_OFFICIAL_MIRROR_URL}")
 endif()
 mvp_enable_warnings(mvp_core)
 
@@ -215,6 +232,8 @@ qt_add_executable(MusicVideoPlayer WIN32
     src/ui/VideoStage.cpp
     src/ui/SettingsDialog.h
     src/ui/SettingsDialog.cpp
+    src/ui/UpdateSettingsWidget.h
+    src/ui/UpdateSettingsWidget.cpp
     src/ui/SettingsDialog.ui
     src/ui/ShortcutSettingsDialog.h
     src/ui/ShortcutSettingsDialog.cpp
@@ -263,6 +282,15 @@ mvp_enable_warnings(mvp_tests)
 # 警告上限后会中止后续断言；放宽上限，保证 260 条 LRU 容量断言完整执行。
 add_test(NAME mvp_core_logic COMMAND mvp_tests -maxwarnings 100000)
 
+# 更新清单：版本号、HTTPS 限制、SHA-256 格式、镜像过滤和下载地址顺序
+add_executable(mvp_update_tests tests/test_update.cpp)
+target_link_libraries(mvp_update_tests PRIVATE
+    mvp_core
+    Qt6::Test
+)
+mvp_enable_warnings(mvp_update_tests)
+add_test(NAME mvp_update COMMAND mvp_update_tests)
+
 # 跨模块集成：真实 QNetworkAccessManager + 本地 QTcpServer，验证重定向头、
 # 下载失败/超限、搜索超时中止、响应上限和日志脱敏。
 add_executable(mvp_integration tests/test_integration.cpp)
@@ -295,6 +323,7 @@ add_executable(mvp_ui_tests
     # 但链接期必须提供这些实现，否则整个 SettingsController 对象无法落地。
     src/ui/SettingsDialog.cpp
     src/ui/SettingsDialog.ui
+    src/ui/UpdateSettingsWidget.cpp
     src/ui/ShortcutSettingsDialog.cpp
     src/ui/SourceManagerDialog.cpp
     src/ui/SourceManagerDialog.ui
@@ -397,7 +426,7 @@ install(TARGETS MusicVideoPlayer source-probe-cli
 )
 
 if(MVP_INSTALL_TESTS AND BUILD_TESTING)
-    install(TARGETS mvp_tests mvp_integration mvp_storage_tests mvp_ui_tests
+    install(TARGETS mvp_tests mvp_integration mvp_storage_tests mvp_ui_tests mvp_update_tests
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     )
 endif()
