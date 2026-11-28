@@ -16,6 +16,9 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLinearGradient>
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -269,15 +272,52 @@ QString activationServerName()
     return QStringLiteral("MusicVideoPlayer-activate-") + QString::fromLatin1(digest);
 }
 
-/// @brief 通过本地套接字唤醒已运行实例，最多重试 4 次、每次 500ms。
-/// @return 成功发送 "activate" 返回 true。
-bool notifyRunningInstance()
+/// @brief 从启动参数中挑出真实存在的本地文件。
+/// @note Windows“打开方式”会把文件绝对路径放在 argv[1..]；过滤开关项，
+///       避免把 --recover 等内部参数误当媒体文件。
+QStringList localFilesFromArguments()
 {
+    QStringList files;
+    const QStringList args = QCoreApplication::arguments();
+    for (int i = 1; i < args.size(); ++i) {
+        const QString arg = args.at(i).trimmed();
+        if (arg.isEmpty() || arg.startsWith(QLatin1Char('-')))
+            continue;
+        const QFileInfo info(arg);
+        if (info.isFile())
+            files.append(info.absoluteFilePath());
+    }
+    return files;
+}
+
+/// @brief 第二实例发给已运行实例的单实例消息。
+/// @note 空文件列表保持旧的 "activate" 纯文本兼容；带文件时用 JSON，
+///       路径中的空格、中文和换行都由 JSON 转义，不依赖分隔符。
+QByteArray activationPayload(const QStringList &files)
+{
+    if (files.isEmpty())
+        return QByteArrayLiteral("activate");
+
+    QJsonArray array;
+    for (const QString &file : files)
+        array.append(file);
+    QJsonObject object;
+    object.insert(QStringLiteral("action"), QStringLiteral("open"));
+    object.insert(QStringLiteral("files"), array);
+    return QJsonDocument(object).toJson(QJsonDocument::Compact);
+}
+
+/// @brief 通过本地套接字唤醒已运行实例，最多重试 4 次、每次 500ms。
+/// @param files 需要交给已运行实例的本地文件；为空时只激活窗口。
+/// @return 成功发送激活消息返回 true。
+bool notifyRunningInstance(const QStringList &files)
+{
+    const QByteArray payload = activationPayload(files);
     QLocalSocket socket;
     for (int attempt = 0; attempt < 4; ++attempt) {
         socket.connectToServer(activationServerName());
         if (socket.waitForConnected(500)) {
-            socket.write("activate");
+            socket.write(payload);
             socket.flush();
             socket.waitForBytesWritten(500);
             socket.disconnectFromServer();
@@ -390,6 +430,9 @@ int main(int argc, char *argv[])
 
     QLoggingCategory::setFilterRules(QStringLiteral("mvp.*.debug=false"));
 
+    // “右键 → 打开方式”传入的文件路径；拿到锁失败时要转交给已运行实例。
+    const QStringList startupFiles = localFilesFromArguments();
+
     if (!QDir().mkpath(StoragePaths::dataDir())) {
         fprintf(stderr, "无法创建数据目录，程序退出：%s\n",
                 qPrintable(StoragePaths::dataDir()));
@@ -403,7 +446,7 @@ int main(int argc, char *argv[])
         // 第二实例不安装日志 handler，避免和第一实例并发写同一个日志文件。
         fprintf(stderr, "单实例锁已被占用，数据目录：%s\n",
                 qPrintable(StoragePaths::dataDir()));
-        if (!notifyRunningInstance()
+        if (!notifyRunningInstance(startupFiles)
             && QGuiApplication::platformName() != QLatin1String("offscreen")) {
             QMessageBox::information(
                 nullptr, QObject::tr("MusicVideoPlayer 已在运行"),
@@ -440,6 +483,8 @@ int main(int argc, char *argv[])
     // 第二实例带锁失败后通过本地套接字唤醒已有窗口；服务端先于窗口构造监听，
     // 避免主窗口加载慢时第二实例误判“无法唤醒”而弹出模态提示。
     MainWindow *mainWindow = nullptr;
+    // 主窗口构造完成前到达的“打开方式”请求先排队，构造完再一起导入。
+    QStringList pendingOpenFiles;
     QLocalServer activationServer;
     QLocalServer::removeServer(activationServerName());
     if (activationServer.listen(activationServerName()))
@@ -452,13 +497,40 @@ int main(int argc, char *argv[])
             QLocalSocket *socket = activationServer.nextPendingConnection();
             if (socket == nullptr)
                 break;
-            socket->readAll();
+            // 本地套接字不保证 newConnection 时数据已经到齐；短等一次再读，
+            // 避免把带文件路径的 JSON 消息截成空包。
+            if (socket->bytesAvailable() == 0)
+                socket->waitForReadyRead(400);
+            const QByteArray payload = socket->readAll();
+            QStringList files;
+            if (!payload.isEmpty()) {
+                QJsonParseError parseError;
+                const QJsonDocument document =
+                    QJsonDocument::fromJson(payload, &parseError);
+                if (parseError.error == QJsonParseError::NoError
+                    && document.isObject()) {
+                    const QJsonObject object = document.object();
+                    if (object.value(QStringLiteral("action")).toString()
+                        == QLatin1String("open")) {
+                        const QJsonArray array =
+                            object.value(QStringLiteral("files")).toArray();
+                        for (const QJsonValue &value : array) {
+                            if (value.isString() && !value.toString().isEmpty())
+                                files.append(value.toString());
+                        }
+                    }
+                }
+            }
             socket->disconnectFromServer();
             socket->deleteLater();
             if (mainWindow != nullptr) {
                 mainWindow->showNormal();
                 mainWindow->raise();
                 mainWindow->activateWindow();
+                if (!files.isEmpty())
+                    mainWindow->openLocalFiles(files);
+            } else if (!files.isEmpty()) {
+                pendingOpenFiles.append(files);
             }
         }
     });
@@ -493,5 +565,11 @@ int main(int argc, char *argv[])
     }
     splash.finish(&window);
     splashTimer.stop();
+    // 启动页收起后再导入，避免“打开方式”的播放状态被启动遮罩挡住；
+    // pendingOpenFiles 覆盖启动早期第二实例在窗口构造前到达的请求。
+    QStringList filesToOpen = startupFiles;
+    filesToOpen.append(pendingOpenFiles);
+    if (!filesToOpen.isEmpty())
+        window.openLocalFiles(filesToOpen);
     return app.exec();
 }

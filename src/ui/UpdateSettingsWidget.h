@@ -36,6 +36,7 @@ private:
     void applyState(UpdateController::State state);
     void applyResult(bool updateAvailable, const QString &error);
     void openReleasePage();
+    void openVersionNotes();
     void skipCurrentVersion();
     void beginInstall();
     void cancelInstall();
@@ -55,6 +56,7 @@ private:
     QLabel *m_notes = nullptr;
     QProgressBar *m_progress = nullptr;
     QPushButton *m_checkButton = nullptr;
+    QPushButton *m_versionNotesButton = nullptr;
     QPushButton *m_installButton = nullptr;
     QPushButton *m_cancelButton = nullptr;
     QPushButton *m_openButton = nullptr;

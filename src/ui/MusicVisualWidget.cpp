@@ -199,6 +199,17 @@ void MusicVisualWidget::setAccentColor(const QColor &color)
     update();
 }
 
+/// @brief 跟随主题明暗切换自绘配色。
+/// @note 深色主题继续用深底浅字；明亮主题改为浅底深字，避免出现深色舞台
+///       与整页浅色主题割裂。
+void MusicVisualWidget::setLightTheme(bool light)
+{
+    if (m_lightTheme == light)
+        return;
+    m_lightTheme = light;
+    update();
+}
+
 /// @brief 设置界面基础字号（像素），并限制在 9..20 的可读范围。
 void MusicVisualWidget::setUiFontPx(int pixels)
 {
@@ -386,11 +397,13 @@ bool MusicVisualWidget::eventFilter(QObject *watched, QEvent *event)
     return QWidget::eventFilter(watched, event);
 }
 
-/// @brief 绘制深色极光背景与底部压暗层。
+/// @brief 绘制极光背景与底部渐层。
 /// @note 有真实频谱时，暖/冷光晕取低频/高频颜色，让背景随音乐变化。
+///       深色主题是深底浅光，明亮主题改用浅底淡光并压住饱和度。
 void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
 {
-    painter.fillRect(rect, QColor(7, 9, 22));
+    const QColor base = m_lightTheme ? QColor(250, 249, 255) : QColor(7, 9, 22);
+    painter.fillRect(rect, base);
 
     // 两团缓慢漂移的光晕，形成“极光在流动”的观感；真实频谱可用时，
     // 低频暖色和高频冷色会跟随音乐变化，避免整块背景只有一种蓝紫。
@@ -399,31 +412,44 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
     const QColor coolColor = live ? spectrumColor(38).lighter(112) : QColor(42, 210, 255);
     const qreal driftX = qSin(m_phase * 0.62) * rect.width() * 0.10;
     const qreal driftY = qCos(m_phase * 0.47) * rect.height() * 0.08;
+    const int warmAlpha = m_lightTheme ? 64 : 128;
+    const int coolAlpha = m_lightTheme ? 58 : 112;
 
     QRadialGradient warm(rect.center() + QPointF(-rect.width() * 0.22 + driftX,
                                                  -rect.height() * 0.16 + driftY),
                          qMax(rect.width(), rect.height()) * 0.62);
-    warm.setColorAt(0.0, withAlpha(warmColor, 128));
-    warm.setColorAt(0.45, withAlpha(warmColor.darker(150), 58));
+    warm.setColorAt(0.0, withAlpha(warmColor, warmAlpha));
+    warm.setColorAt(0.45, withAlpha(warmColor.darker(m_lightTheme ? 115 : 150),
+                                    m_lightTheme ? 26 : 58));
     warm.setColorAt(1.0, QColor(0, 0, 0, 0));
     painter.fillRect(rect, warm);
 
     QRadialGradient cool(rect.center() + QPointF(rect.width() * 0.24 + driftY,
                                                  rect.height() * 0.10 + driftX),
                          qMax(rect.width(), rect.height()) * 0.66);
-    cool.setColorAt(0.0, withAlpha(coolColor, 112));
-    cool.setColorAt(0.48, withAlpha(coolColor.darker(160), 54));
+    cool.setColorAt(0.0, withAlpha(coolColor, coolAlpha));
+    cool.setColorAt(0.48, withAlpha(coolColor.darker(m_lightTheme ? 115 : 160),
+                                    m_lightTheme ? 24 : 54));
     cool.setColorAt(1.0, QColor(0, 0, 0, 0));
     painter.fillRect(rect, cool);
 
-    // 底部压暗，给频谱和曲目信息留出稳定可读区。
+    // 底部渐层给频谱和曲目信息留出稳定可读区：深色主题压暗，明亮主题
+    // 只压一层淡紫雾，避免又变回一块深色底。
     QLinearGradient floor(rect.topLeft(), rect.bottomLeft());
-    floor.setColorAt(0.0, QColor(4, 6, 16, 0));
-    floor.setColorAt(0.62, QColor(4, 6, 16, 70));
-    floor.setColorAt(1.0, QColor(2, 3, 10, 210));
+    if (m_lightTheme) {
+        floor.setColorAt(0.0, QColor(250, 249, 255, 0));
+        floor.setColorAt(0.62, QColor(244, 240, 255, 54));
+        floor.setColorAt(1.0, QColor(226, 220, 248, 118));
+    } else {
+        floor.setColorAt(0.0, QColor(4, 6, 16, 0));
+        floor.setColorAt(0.62, QColor(4, 6, 16, 70));
+        floor.setColorAt(1.0, QColor(2, 3, 10, 210));
+    }
     painter.fillRect(rect, floor);
 
-    painter.setPen(QPen(withAlpha(QColor(180, 220, 255), 34), 1));
+    painter.setPen(QPen(m_lightTheme ? withAlpha(QColor(120, 130, 220), 72)
+                                     : withAlpha(QColor(180, 220, 255), 34),
+                        1));
     painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 14, 14);
 }
 
@@ -528,8 +554,9 @@ void MusicVisualWidget::drawDisc(QPainter &painter, const QRectF &rect)
 
     // 外圈呼吸光晕
     QRadialGradient glow(center, radius * 1.65);
-    glow.setColorAt(0.0, withAlpha(tint, 105));
-    glow.setColorAt(0.45, withAlpha(tint.darker(155), 32));
+    glow.setColorAt(0.0, withAlpha(tint, m_lightTheme ? 62 : 105));
+    glow.setColorAt(0.45, withAlpha(tint.darker(m_lightTheme ? 120 : 155),
+                                   m_lightTheme ? 20 : 32));
     glow.setColorAt(1.0, QColor(0, 0, 0, 0));
     painter.setPen(Qt::NoPen);
     painter.setBrush(glow);
@@ -553,24 +580,35 @@ void MusicVisualWidget::drawDisc(QPainter &painter, const QRectF &rect)
                                  (scaled.height() - radius * 2) / 2.0,
                                  radius * 2, radius * 2));
         painter.setClipping(false);
-        painter.setPen(QPen(withAlpha(QColor(220, 240, 255), 140), 2));
+        painter.setPen(QPen(m_lightTheme ? withAlpha(QColor(123, 91, 255), 160)
+                                         : withAlpha(QColor(220, 240, 255), 140),
+                            2));
         painter.setBrush(Qt::NoBrush);
         painter.drawEllipse(center, radius, radius);
         return;
     }
 
     QRadialGradient disc(center - QPointF(radius * 0.28, radius * 0.30), radius * 1.5);
-    disc.setColorAt(0.0, QColor(40, 48, 86));
-    disc.setColorAt(0.55, QColor(18, 22, 44));
-    disc.setColorAt(1.0, QColor(8, 10, 24));
+    if (m_lightTheme) {
+        disc.setColorAt(0.0, QColor(248, 246, 255));
+        disc.setColorAt(0.55, QColor(232, 227, 250));
+        disc.setColorAt(1.0, QColor(208, 201, 238));
+    } else {
+        disc.setColorAt(0.0, QColor(40, 48, 86));
+        disc.setColorAt(0.55, QColor(18, 22, 44));
+        disc.setColorAt(1.0, QColor(8, 10, 24));
+    }
     painter.setBrush(disc);
-    painter.setPen(QPen(withAlpha(QColor(150, 200, 255), 55), 1));
+    painter.setPen(QPen(m_lightTheme ? withAlpha(QColor(123, 91, 255), 82)
+                                     : withAlpha(QColor(150, 200, 255), 55),
+                        1));
     painter.drawEllipse(center, radius, radius);
 
     painter.setBrush(Qt::NoBrush);
     for (int i = 1; i <= 4; ++i) {
         const qreal r = radius * (0.22 + i * 0.19);
-        painter.setPen(QPen(withAlpha(tint.lighter(130), 18 + i * 6), 1));
+        painter.setPen(QPen(withAlpha(m_lightTheme ? tint.darker(135) : tint.lighter(130),
+                                      (m_lightTheme ? 30 : 18) + i * 6), 1));
         painter.drawEllipse(center, r, r);
     }
 
@@ -591,9 +629,15 @@ void MusicVisualWidget::drawDisc(QPainter &painter, const QRectF &rect)
     note = note.united(flag);
     QLinearGradient noteGradient(center.x() - noteSize, center.y() - noteSize,
                                  center.x() + noteSize, center.y() + noteSize);
-    noteGradient.setColorAt(0.0, QColor(210, 240, 255));
-    noteGradient.setColorAt(0.55, QColor(120, 190, 255));
-    noteGradient.setColorAt(1.0, QColor(255, 120, 200));
+    if (m_lightTheme) {
+        noteGradient.setColorAt(0.0, QColor(82, 62, 190));
+        noteGradient.setColorAt(0.55, QColor(58, 110, 215));
+        noteGradient.setColorAt(1.0, QColor(210, 72, 168));
+    } else {
+        noteGradient.setColorAt(0.0, QColor(210, 240, 255));
+        noteGradient.setColorAt(0.55, QColor(120, 190, 255));
+        noteGradient.setColorAt(1.0, QColor(255, 120, 200));
+    }
     painter.setBrush(noteGradient);
     painter.setPen(Qt::NoPen);
     painter.drawPath(note);
@@ -620,7 +664,7 @@ void MusicVisualWidget::drawTrackInfo(QPainter &painter, const QRectF &rect, int
     titleFont.setPixelSize(basePx + 4);
     titleFont.setBold(true);
     painter.setFont(titleFont);
-    painter.setPen(QColor(240, 247, 255));
+    painter.setPen(m_lightTheme ? QColor(38, 34, 70) : QColor(240, 247, 255));
     const QFontMetrics titleMetrics(titleFont);
     const QString title = titleMetrics.elidedText(
         m_item.title.isEmpty() ? tr("未知曲目") : m_item.title, Qt::ElideRight,
@@ -632,7 +676,8 @@ void MusicVisualWidget::drawTrackInfo(QPainter &painter, const QRectF &rect, int
     QFont subtitleFont = font();
     subtitleFont.setPixelSize(basePx);
     painter.setFont(subtitleFont);
-    painter.setPen(withAlpha(QColor(205, 222, 255), 205));
+    painter.setPen(m_lightTheme ? withAlpha(QColor(70, 64, 110), 210)
+                                : withAlpha(QColor(205, 222, 255), 205));
     const QFontMetrics subtitleMetrics(subtitleFont);
     const QString subtitle =
         m_item.artist.isEmpty() ? tr("未知歌手") : m_item.artist;
@@ -659,10 +704,15 @@ void MusicVisualWidget::drawTrackInfo(QPainter &painter, const QRectF &rect, int
         if (badgeLeft + width > left + maxWidth)
             break;
         QRectF badge(badgeLeft, badgeTop, width, badgeMetrics.height() + 6);
-        painter.setPen(QPen(withAlpha(QColor(170, 210, 255), 55), 1));
-        painter.setBrush(withAlpha(QColor(80, 120, 255), 34));
+        painter.setPen(QPen(m_lightTheme
+                               ? withAlpha(QColor(123, 91, 255), 78)
+                               : withAlpha(QColor(170, 210, 255), 55),
+                           1));
+        painter.setBrush(m_lightTheme ? withAlpha(QColor(123, 91, 255), 30)
+                                      : withAlpha(QColor(80, 120, 255), 34));
         painter.drawRoundedRect(badge, badge.height() / 2.0, badge.height() / 2.0);
-        painter.setPen(withAlpha(QColor(225, 240, 255), 220));
+        painter.setPen(m_lightTheme ? withAlpha(QColor(70, 54, 140), 225)
+                                    : withAlpha(QColor(225, 240, 255), 220));
         painter.drawText(badge, Qt::AlignCenter, tag);
         badgeLeft += width + 8;
     }
@@ -737,7 +787,7 @@ void MusicVisualWidget::drawLyrics(QPainter &painter, const QRectF &rect, int ba
                               bandWidth, rowHeight - 4.0);
             QLinearGradient halo(band.left(), rowCenter, band.right(), rowCenter);
             halo.setColorAt(0.0, QColor(0, 0, 0, 0));
-            halo.setColorAt(0.5, withAlpha(m_accent, 52));
+            halo.setColorAt(0.5, withAlpha(m_accent, m_lightTheme ? 78 : 52));
             halo.setColorAt(1.0, QColor(0, 0, 0, 0));
             painter.setPen(Qt::NoPen);
             painter.setBrush(halo);
@@ -757,11 +807,18 @@ void MusicVisualWidget::drawLyrics(QPainter &painter, const QRectF &rect, int ba
                 1.2, 1.2);
         }
 
-        painter.setPen(QColor(0, 0, 0, qMin(180, alpha)));
+        if (m_lightTheme) {
+            // 浅色背景上黑字容易脏，改成白色柔光描边；正文用深靛蓝保证对比。
+            painter.setPen(QColor(255, 255, 255, qMin(180, alpha)));
+        } else {
+            painter.setPen(QColor(0, 0, 0, qMin(180, alpha)));
+        }
         painter.drawText(rowRect.translated(0, 1.5),
                          Qt::AlignHCenter | Qt::AlignVCenter, elided);
 
-        QColor color = current ? QColor(248, 252, 255) : QColor(215, 228, 255);
+        QColor color = m_lightTheme
+                           ? (current ? QColor(52, 42, 110) : QColor(74, 72, 104))
+                           : (current ? QColor(248, 252, 255) : QColor(215, 228, 255));
         color.setAlpha(alpha);
         painter.setPen(color);
         painter.drawText(rowRect, Qt::AlignHCenter | Qt::AlignVCenter, elided);

@@ -53,6 +53,9 @@ public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
 
+    /// 启动参数或第二实例传来的本地文件：按后缀分到音乐/影视页并导入列表。
+    void openLocalFiles(const QStringList &files);
+
 protected:
     /// @brief 关闭前处理下载未完成、保存播放列表与设置。
     void closeEvent(QCloseEvent *event) override;

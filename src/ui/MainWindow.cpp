@@ -23,6 +23,7 @@
 #include "ui/SearchWindow.h"
 #include "ui/SettingsController.h"
 #include "ui/ThemeManager.h"
+#include "util/MediaExtensions.h"
 #include "util/NetworkAddressPolicy.h"
 #include "ui/UiIcons.h"
 #include "ui/VideoStage.h"
@@ -33,6 +34,7 @@
 #include <QDateTime>
 #include <QEvent>
 #include <QCoreApplication>
+#include <QFileInfo>
 #include <QFontMetrics>
 #include <QFrame>
 #include <QGuiApplication>
@@ -52,6 +54,7 @@
 #include <QSplitter>
 #include <QTabBar>
 #include <QTimer>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -295,6 +298,8 @@ MainWindow::MainWindow(QWidget *parent)
     // 频谱直接取播放器解码后的 PCM，只分析本播放器自身音频。
     m_musicVisual->setMediaPlayer(m_player->mediaPlayer());
     m_musicVisual->setAccentColor(ThemeManager::instance().current().accentColor);
+    m_musicVisual->setLightTheme(
+        ThemeManager::instance().current().fadeColor.lightness() >= 128);
     connect(m_player, &PlaybackController::currentItemChanged, this,
             [this](const MediaItem &item, int) {
                 const bool music = item.isValid() && item.type == MediaType::Music;
@@ -367,8 +372,9 @@ MainWindow::MainWindow(QWidget *parent)
                 QTimer::singleShot(0, this, &MainWindow::updateAdaptiveMetrics);
                 m_lyrics->refreshHighlight();
                 if (m_musicVisual != nullptr) {
-                    m_musicVisual->setAccentColor(
-                        ThemeManager::instance().current().accentColor);
+                    const ThemeInfo theme = ThemeManager::instance().current();
+                    m_musicVisual->setLightTheme(theme.fadeColor.lightness() >= 128);
+                    m_musicVisual->setAccentColor(theme.accentColor);
                     m_musicVisual->setUiFontPx(AppSettings::uiFontSizePx());
                 }
                 updateShortcutTooltips();
@@ -968,6 +974,76 @@ bool MainWindow::playSearchItem(const MediaItem &item)
                      << HttpClient::redactUrl(playable.url);
     m_playlists->playItem(playable);
     return true;
+}
+
+/// @brief 启动参数或第二实例传来的本地文件按后缀归类后导入播放列表。
+/// @note “打开方式”通常只带一个文件：导入后直接播放并切到对应页签；
+///       批量文件只导入、不抢占当前播放。
+void MainWindow::openLocalFiles(const QStringList &files)
+{
+    QStringList musicFiles;
+    QStringList videoFiles;
+    QStringList supportedPaths;
+    MediaType firstType = MediaType::Music;
+
+    for (const QString &raw : files) {
+        const QFileInfo info(raw);
+        if (raw.trimmed().isEmpty() || !info.isFile())
+            continue;
+        const QString suffix = MediaExtensions::suffixFromPath(info.absoluteFilePath());
+        if (MediaExtensions::isAudioSuffix(suffix)) {
+            musicFiles.append(info.absoluteFilePath());
+        } else if (MediaExtensions::isDownloadVideoSuffix(suffix)) {
+            videoFiles.append(info.absoluteFilePath());
+        } else {
+            qCWarning(lcWindow) << "忽略不支持的本地媒体文件" << raw;
+            continue;
+        }
+        if (supportedPaths.isEmpty())
+            firstType = musicFiles.isEmpty() ? MediaType::Video : MediaType::Music;
+        supportedPaths.append(info.absoluteFilePath());
+    }
+
+    if (supportedPaths.isEmpty()) {
+        if (!files.isEmpty())
+            ui->label_status->setText(tr("未识别的媒体文件，仅支持常见音乐/影视格式。"));
+        return;
+    }
+
+    // 先记录各组原有行数，导入后只选中/播放新加的那一批，不碰旧列表。
+    const int musicBefore = m_playlists->modelFor(MediaType::Music)->size();
+    const int videoBefore = m_playlists->modelFor(MediaType::Video)->size();
+    if (!musicFiles.isEmpty())
+        m_playlists->addLocalFiles(MediaType::Music, musicFiles);
+    if (!videoFiles.isEmpty())
+        m_playlists->addLocalFiles(MediaType::Video, videoFiles);
+
+    const MediaType tabType =
+        videoFiles.isEmpty() ? MediaType::Music
+                             : (musicFiles.isEmpty() ? MediaType::Video : firstType);
+    ui->tab_media->setCurrentIndex(tabType == MediaType::Music ? 0 : 1);
+
+    PlaylistModel *model = m_playlists->modelFor(tabType);
+    int row = tabType == MediaType::Music ? musicBefore : videoBefore;
+    if (row >= model->size())
+        row = model->size() - 1;
+    if (row >= 0)
+        m_playlists->selectSourceRow(tabType, row);
+
+    // 单个文件是“右键→打开方式”的典型场景，导入后直接开播；
+    // 批量拖入/多选打开则只入列表，避免打断用户当前播放。
+    if (supportedPaths.size() == 1) {
+        const MediaType type = musicFiles.isEmpty() ? MediaType::Video : MediaType::Music;
+        PlaylistModel *singleModel = m_playlists->modelFor(type);
+        const QUrl target = QUrl::fromLocalFile(supportedPaths.first());
+        for (int i = singleModel->size() - 1; i >= 0; --i) {
+            if (singleModel->itemAt(i).url == target) {
+                m_player->setPlaylist(singleModel);
+                m_player->playRow(i);
+                break;
+            }
+        }
+    }
 }
 
 void MainWindow::addSearchItemsToPlaylist(const QVector<MediaItem> &items, MediaType type)

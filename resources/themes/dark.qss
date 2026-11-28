@@ -170,7 +170,34 @@ QComboBox QAbstractItemView {
     border-radius: 10px;
     padding: 4px;
     color: #e6ecff;
+    outline: 0;
     selection-background-color: rgba(110, 92, 255, 45%);
+    selection-color: #ffffff;
+}
+
+/* Qt 弹层容器默认继承系统浅色调色板；不显式压掉会在深色列表外露白边 */
+QComboBoxPrivateContainer {
+    background: transparent;
+    border: none;
+}
+
+/* 仅给 QAbstractItemView 设 color 时，部分平台仍用调色板黑字绘制条目；
+   逐项指定颜色才能保证深色主题下展开后看得清 */
+QComboBox QAbstractItemView::item {
+    min-height: 24px;
+    padding: 4px 8px;
+    background: transparent;
+    color: #e6ecff;
+}
+
+QComboBox QAbstractItemView::item:hover {
+    background: rgba(110, 92, 255, 22%);
+    color: #ffffff;
+}
+
+QComboBox QAbstractItemView::item:selected {
+    background: rgba(110, 92, 255, 45%);
+    color: #ffffff;
 }
 
 /* 下拉弹层上下滚动器默认带浅色底板，会在深色弹层底部留下白条 */

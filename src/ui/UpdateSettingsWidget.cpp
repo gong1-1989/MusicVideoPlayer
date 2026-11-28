@@ -22,6 +22,10 @@
 
 namespace {
 
+/// 版本说明放在仓库根目录的 CHANGELOG.md，发布后浏览器直接打开该文件。
+const QString kVersionNotesUrl = QStringLiteral(
+    "https://github.com/gong1-1989/MusicVideoPlayer/blob/master/CHANGELOG.md");
+
 QString formatBytes(qint64 bytes)
 {
     if (bytes <= 0)
@@ -103,6 +107,10 @@ void UpdateSettingsWidget::buildUi()
     actionRow->setSpacing(8);
     m_checkButton = new QPushButton(tr("检查更新"));
     m_checkButton->setObjectName(QStringLiteral("btn_checkUpdate"));
+    // 版本说明入口放在检查更新右侧，不参与更新状态机，始终可点。
+    m_versionNotesButton = new QPushButton(tr("版本说明"));
+    m_versionNotesButton->setObjectName(QStringLiteral("btn_versionNotes"));
+    m_versionNotesButton->setToolTip(tr("在浏览器中打开版本迭代说明（CHANGELOG）"));
     m_installButton = new QPushButton(tr("下载并安装"));
     m_installButton->setObjectName(QStringLiteral("btn_installUpdate"));
     m_cancelButton = new QPushButton(tr("取消下载"));
@@ -114,6 +122,7 @@ void UpdateSettingsWidget::buildUi()
     m_openButton->setVisible(false);
     m_skipButton->setVisible(false);
     actionRow->addWidget(m_checkButton);
+    actionRow->addWidget(m_versionNotesButton);
     actionRow->addWidget(m_installButton);
     actionRow->addWidget(m_cancelButton);
     actionRow->addWidget(m_openButton);
@@ -192,6 +201,8 @@ void UpdateSettingsWidget::buildUi()
     root->addStretch(1);
 
     connect(m_checkButton, &QPushButton::clicked, this, &UpdateSettingsWidget::startCheck);
+    connect(m_versionNotesButton, &QPushButton::clicked,
+            this, &UpdateSettingsWidget::openVersionNotes);
     connect(m_installButton, &QPushButton::clicked, this, &UpdateSettingsWidget::beginInstall);
     connect(m_cancelButton, &QPushButton::clicked, this, &UpdateSettingsWidget::cancelInstall);
     connect(m_openButton, &QPushButton::clicked, this, &UpdateSettingsWidget::openReleasePage);
@@ -513,6 +524,17 @@ void UpdateSettingsWidget::openReleasePage()
         return;
     }
     QDesktopServices::openUrl(manifest.package.url);
+}
+
+/// @brief 打开浏览器显示 CHANGELOG.md 中的版本迭代说明。
+/// @note 不依赖当前是否检查到新版本，旧版本用户也能查看历史说明。
+void UpdateSettingsWidget::openVersionNotes()
+{
+    if (!QDesktopServices::openUrl(QUrl(kVersionNotesUrl))) {
+        QMessageBox::warning(this, tr("无法打开版本说明"),
+                             tr("系统没有可用的浏览器，请手动访问：\n%1")
+                                 .arg(kVersionNotesUrl));
+    }
 }
 
 void UpdateSettingsWidget::skipCurrentVersion()

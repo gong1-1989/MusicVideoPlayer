@@ -585,6 +585,12 @@ void UiLogicTest::settingsDialogUsesPagedTabs()
         QStringLiteral("btn_checkUpdate"));
     QVERIFY(checkUpdate != nullptr);
     QVERIFY(checkUpdate->isEnabled());
+    // 版本说明入口在检查更新右侧，必须始终可见。
+    QPushButton *versionNotes = updatePage->findChild<QPushButton *>(
+        QStringLiteral("btn_versionNotes"));
+    QVERIFY(versionNotes != nullptr);
+    QCOMPARE(versionNotes->text(), QStringLiteral("版本说明"));
+    QVERIFY(!versionNotes->isHidden());
     QLabel *currentVersion = updatePage->findChild<QLabel *>(
         QStringLiteral("label_updateCurrent"));
     QVERIFY(currentVersion != nullptr);
