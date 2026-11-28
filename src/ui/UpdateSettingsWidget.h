@@ -12,10 +12,10 @@ class QLineEdit;
 class QListWidget;
 class QProgressBar;
 class QPushButton;
+class UpdateDownloader;
 
-/// 设置页“更新”选项卡：当前版本、自动检查、检查结果、更新说明和下载镜像。
-/// 本阶段只做“检查 + 展示 + 镜像登记”，安装包下载和替换由后续更新助手接入；
-/// 因此这里不会启动任何进程，也不会写程序目录。
+/// 设置页“更新”选项卡：当前版本、自动检查、检查结果、更新说明、下载镜像，
+/// 以及下载完成后交给独立更新助手安装。替换文件、备份和回滚不在主程序内做。
 class UpdateSettingsWidget : public QWidget
 {
     Q_OBJECT
@@ -37,11 +37,16 @@ private:
     void applyResult(bool updateAvailable, const QString &error);
     void openReleasePage();
     void skipCurrentVersion();
+    void beginInstall();
+    void cancelInstall();
+    void updateDownloadProgress(qint64 received, qint64 total);
+    void downloadFinished(bool success, const QString &path, const QString &error);
     QStringList mirrorUrls() const;
     QString normalizeManifestUrl(const QString &text, QString *error) const;
 
     HttpClient *m_http = nullptr;
     UpdateController *m_controller = nullptr;
+    UpdateDownloader *m_downloader = nullptr;
     QCheckBox *m_autoCheck = nullptr;
     QLabel *m_currentVersion = nullptr;
     QLabel *m_officialSources = nullptr;
@@ -50,6 +55,8 @@ private:
     QLabel *m_notes = nullptr;
     QProgressBar *m_progress = nullptr;
     QPushButton *m_checkButton = nullptr;
+    QPushButton *m_installButton = nullptr;
+    QPushButton *m_cancelButton = nullptr;
     QPushButton *m_openButton = nullptr;
     QPushButton *m_skipButton = nullptr;
     QListWidget *m_mirrorList = nullptr;

@@ -150,6 +150,10 @@ qt_add_library(mvp_core STATIC
     src/storage/StoragePaths.cpp
     src/update/UpdateManifest.h
     src/update/UpdateManifest.cpp
+    src/update/UpdateDownloader.h
+    src/update/UpdateDownloader.cpp
+    src/update/UpdateInstallLauncher.h
+    src/update/UpdateInstallLauncher.cpp
     src/update/UpdateService.h
     src/update/UpdateService.cpp
     src/update/UpdateController.h
@@ -413,13 +417,31 @@ if(WIN32)
     endif()
 endif()
 
+# ---------------------------------------------------------------- 独立更新助手
+# 原生 Win32，不链接 Qt：主程序退出后才能替换 Qt DLL/插件，也能替换自己。
+enable_language(C)
+add_executable(mvp_updater WIN32
+    tools/updater/main.cpp
+    third_party/miniz/miniz.c
+    third_party/miniz/miniz_tdef.c
+    third_party/miniz/miniz_tinfl.c
+    third_party/miniz/miniz_zip.c
+)
+target_include_directories(mvp_updater PRIVATE third_party/miniz)
+target_link_libraries(mvp_updater PRIVATE bcrypt shell32)
+# 更新助手从 Data/update 的临时副本运行；用 -static 把 C/C++ 运行库和
+# winpthread 全部静态链接，发布包里无需再为它额外准备 MinGW DLL。
+if(MINGW)
+    target_link_options(mvp_updater PRIVATE -municode -static -static-libgcc -static-libstdc++)
+endif()
+
 # ---------------------------------------------------------------- 安装与部署
 # 默认不安装回归测试程序。确实需要在开发机上一起安装时，
 # 配置 -DMVP_INSTALL_TESTS=ON；发布构建默认保持 OFF。
 option(MVP_INSTALL_TESTS "把 mvp_* 回归测试程序一并安装到发布目录（仅开发调试）" OFF)
 
 include(GNUInstallDirs)
-install(TARGETS MusicVideoPlayer source-probe-cli
+install(TARGETS MusicVideoPlayer source-probe-cli mvp_updater
     BUNDLE DESTINATION .
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}

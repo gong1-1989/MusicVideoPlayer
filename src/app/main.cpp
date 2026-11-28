@@ -26,6 +26,7 @@
 #include <QMutexLocker>
 #include <QPainter>
 #include <QPixmap>
+#include <QProcess>
 #include <QScreen>
 #include <QSplashScreen>
 #include <QStyleFactory>
@@ -203,6 +204,59 @@ void flushLogFile()
     }
 }
 
+/// 上次更新在替换文件阶段中断时，启动阶段交给更新助手按备份回滚。
+/// 必须在单实例锁之后、主窗口构造之前执行；失败只写日志，不阻塞启动。
+/// @return true 表示已拉起回滚助手，当前进程应立即退出，让助手替换文件。
+bool recoverInterruptedUpdate()
+{
+    const QString marker =
+        StoragePaths::dataFile(QStringLiteral("update/inprogress.txt"));
+    if (!QFileInfo::exists(marker))
+        return false;
+
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QString updateDir = StoragePaths::dataFile(QStringLiteral("update"));
+
+    // 正常安装会在 Data/update 留一份更新助手副本；优先用它回滚，避免
+    // 程序目录里的 mvp_updater.exe 正好是本次被替换/删除的对象。
+    const QString runCopy =
+        QDir(updateDir).filePath(QStringLiteral("mvp_updater_run.exe"));
+    QString sourceUpdater = QFileInfo(runCopy).isFile()
+                                ? runCopy
+                                : QDir(appDir).filePath(QStringLiteral("mvp_updater.exe"));
+    if (!QFileInfo(sourceUpdater).isFile()) {
+        qWarning() << "发现未完成的更新标记，但程序目录和 Data/update 都缺少"
+                   << "更新助手，无法自动回滚：" << marker;
+        return false;
+    }
+
+    // 回滚可能覆盖本进程已加载的 Qt/MinGW DLL，不能在主程序内部同步执行。
+    // 先复制到 Data/update，拉起独立助手，由它等待本进程退出后再回滚。
+    if (!QDir().mkpath(updateDir)) {
+        qWarning() << "无法创建更新工作目录，跳过自动回滚：" << updateDir;
+        return false;
+    }
+    const QString runUpdater =
+        QDir(updateDir).filePath(QStringLiteral("mvp_updater_recover_%1.exe")
+                                     .arg(QCoreApplication::applicationPid()));
+    if (!QFile::copy(sourceUpdater, runUpdater)) {
+        qWarning() << "无法复制更新助手到临时目录，跳过自动回滚";
+        return false;
+    }
+
+    const QStringList arguments = {
+        QStringLiteral("--recover"), appDir,
+        QStringLiteral("--wait-pid"),
+        QString::number(QCoreApplication::applicationPid()),
+        QStringLiteral("--silent")};
+    if (!QProcess::startDetached(runUpdater, arguments, appDir)) {
+        qWarning() << "无法启动更新助手执行回滚";
+        return false;
+    }
+    qInfo() << "检测到未完成的更新，退出主程序并交给更新助手回滚";
+    return true;
+}
+
 /// 同一 Data 目录只允许一个写者；不同便携目录/测试目录互不干扰。
 /// @brief 生成本地激活服务名：同一 Data 目录对应同一服务名。
 /// @return 形如 MusicVideoPlayer-activate-<16 位十六进制摘要> 的服务名。
@@ -364,6 +418,11 @@ int main(int argc, char *argv[])
     qAddPostRoutine(flushLogFile);
     qInfo() << "单实例锁已获取，数据目录：" << StoragePaths::dataDir()
             << "激活服务名：" << activationServerName();
+
+    if (recoverInterruptedUpdate()) {
+        flushLogFile();
+        return 0;
+    }
 
     // 播放缓存由用户直接管理，不再启动时按容量/条数自动淘汰。
 

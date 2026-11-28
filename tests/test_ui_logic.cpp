@@ -589,6 +589,17 @@ void UiLogicTest::settingsDialogUsesPagedTabs()
         QStringLiteral("label_updateCurrent"));
     QVERIFY(currentVersion != nullptr);
     QVERIFY(currentVersion->text().contains(QCoreApplication::applicationVersion()));
+    // 安装入口初始隐藏，只有检查到新版本后才显示，避免在没有清单时误点。
+    QPushButton *installUpdate = updatePage->findChild<QPushButton *>(
+        QStringLiteral("btn_installUpdate"));
+    QVERIFY(installUpdate != nullptr);
+    QCOMPARE(installUpdate->text(), QStringLiteral("下载并安装"));
+    QVERIFY(installUpdate->isHidden());
+    QPushButton *cancelUpdate = updatePage->findChild<QPushButton *>(
+        QStringLiteral("btn_cancelUpdate"));
+    QVERIFY(cancelUpdate != nullptr);
+    QCOMPARE(cancelUpdate->text(), QStringLiteral("取消下载"));
+    QVERIFY(cancelUpdate->isHidden());
     // 音量只保留播放控制条一个入口，设置页不应再有音量滑杆。
     QVERIFY(dialog.findChild<QSlider *>(QStringLiteral("slider_volume")) == nullptr);
 
