@@ -438,7 +438,8 @@ if ((Test-Path -LiteralPath $binDir) -and -not (Test-Path -LiteralPath (Join-Pat
     Remove-Item -LiteralPath $binDir -Recurse -Force
 }
 
-$required = @('MusicVideoPlayer.exe', 'mvp_updater.exe', 'source-probe-cli.exe', 'Qt6Core.dll')
+$required = @('MusicVideoPlayer.exe', 'mvp_updater.exe', 'source-probe-cli.exe', 'Qt6Core.dll',
+              'resources/themes/dark.qss', 'resources/ui-icons.json', 'resources/README.md')
 foreach ($name in $required) {
     if (-not (Test-Path -LiteralPath (Join-Path $staging $name))) {
         throw "发布目录缺少必要文件：$name"
