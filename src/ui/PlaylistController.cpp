@@ -171,7 +171,9 @@ PlaylistController::PlaylistController(PlaybackController *player, const Playlis
     m_ui.videoView->setItemsExpandable(true);
     m_ui.videoView->setExpandsOnDoubleClick(false);
     m_ui.videoView->setUniformRowHeights(true);
-    m_ui.videoView->setIndentation(16);
+    // 折叠指示器由 VideoTreeView 自绘（见 VideoTreeView::drawBranches），
+    // 这里只调整缩进宽度给 chevron 留位置。
+    m_ui.videoView->setIndentation(18);
     m_ui.videoView->setSelectionMode(QAbstractItemView::SingleSelection);
     m_ui.videoView->setSelectionBehavior(QAbstractItemView::SelectRows);
     // 剧头单击展开/收起需要看到整行点击位置；箭头点击仍由 QTreeView 原生处理。

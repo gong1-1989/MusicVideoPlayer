@@ -69,6 +69,28 @@
       </widget>
      </item>
      <item>
+      <widget class="QComboBox" name="combo_searchScope">
+       <property name="minimumSize">
+        <size>
+         <width>96</width>
+         <height>44</height>
+        </size>
+       </property>
+       <property name="maximumSize">
+        <size>
+         <width>120</width>
+         <height>44</height>
+        </size>
+       </property>
+       <property name="toolTip">
+        <string>搜索范围：全部 / 音乐 / 影视</string>
+       </property>
+       <property name="accessibleName">
+        <string>搜索范围</string>
+       </property>
+      </widget>
+     </item>
+     <item>
       <widget class="QPushButton" name="btn_search">
        <property name="minimumSize">
         <size>

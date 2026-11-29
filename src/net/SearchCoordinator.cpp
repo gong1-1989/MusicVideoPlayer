@@ -48,11 +48,30 @@ SearchCoordinator::SearchCoordinator(SourceRegistry *registry, HttpClient *http,
     connect(m_globalTimer, &QTimer::timeout, this, &SearchCoordinator::onGlobalTimeout);
 }
 
+/// @brief 按搜索范围筛选源列表。
+/// @param sources 已启用且有效的源。
+/// @param scope 全部 / 音乐 / 影视。
+/// @return 只保留 mediaType 匹配的源；All 原样返回。
+QVector<SourceConfig> sourcesForScope(const QVector<SourceConfig> &sources, SearchScope scope)
+{
+    if (scope == SearchScope::All)
+        return sources;
+    const MediaType wanted = scope == SearchScope::Music ? MediaType::Music : MediaType::Video;
+    QVector<SourceConfig> result;
+    result.reserve(sources.size());
+    for (const SourceConfig &config : sources) {
+        if (config.mediaType == wanted)
+            result.append(config);
+    }
+    return result;
+}
+
 /// @brief 发起一次多源搜索。
 /// @param keyword 搜索关键词；空串或已有搜索在途时直接返回。
 /// @param limitPerSource 每个源的条数上限，<=0 时按 20。
-/// @note 会清空上一轮分桶并启动全局预算计时器；没有任何启用源时立即以空结果结束。
-void SearchCoordinator::search(const QString &keyword, int limitPerSource)
+/// @param scope 只搜索该范围的源；默认全部，保持旧调用行为。
+/// @note 会清空上一轮分桶并启动全局预算计时器；没有任何匹配源时立即以空结果结束。
+void SearchCoordinator::search(const QString &keyword, int limitPerSource, SearchScope scope)
 {
     if (m_busy || keyword.trimmed().isEmpty())
         return;
@@ -62,11 +81,20 @@ void SearchCoordinator::search(const QString &keyword, int limitPerSource)
         return;
     }
 
-    m_queue = m_registry->enabledSources();
+    const QVector<SourceConfig> enabled = m_registry->enabledSources();
+    m_queue = sourcesForScope(enabled, scope);
 
     if (m_queue.isEmpty()) {
-        qCWarning(lcSearch) << "没有启用的搜索源";
-        emit searchSucceeded({}, 0, {tr("（没有启用任何搜索源，请到系统设置里添加）")});
+        qCWarning(lcSearch) << "没有启用的搜索源，范围：" << int(scope);
+        // 有启用源但被范围筛空时，提示要启用对应类型的源，而不是笼统说“没有源”。
+        QString reason;
+        if (scope == SearchScope::Music)
+            reason = tr("（没有启用的音乐源，请到系统设置里启用）");
+        else if (scope == SearchScope::Video)
+            reason = tr("（没有启用的影视源，请到系统设置里启用）");
+        else
+            reason = tr("（没有启用任何搜索源，请到系统设置里添加）");
+        emit searchSucceeded({}, 0, {reason});
         emit searchFinished();
         return;
     }

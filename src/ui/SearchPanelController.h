@@ -30,6 +30,8 @@ struct SearchPanelUi
 {
     QListView *list = nullptr;
     QLineEdit *edit = nullptr;
+    /// 搜索框后的范围选择：全部 / 音乐 / 影视；决定本次请求发给哪些源。
+    QComboBox *scopeCombo = nullptr;
     QPushButton *searchButton = nullptr;
     QWidget *pager = nullptr;
     QPushButton *prevButton = nullptr;

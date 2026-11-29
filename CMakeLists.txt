@@ -207,6 +207,8 @@ qt_add_executable(MusicVideoPlayer WIN32
     src/ui/SearchWindow.ui
     src/ui/PlaylistController.h
     src/ui/PlaylistController.cpp
+    src/ui/VideoTreeView.h
+    src/ui/VideoTreeView.cpp
     src/ui/FullscreenController.h
     src/ui/FullscreenController.cpp
     src/ui/PanelOverlayController.h
@@ -324,6 +326,7 @@ add_executable(mvp_ui_tests
     tests/test_ui_logic.cpp
     src/ui/LyricsController.cpp
     src/ui/PlaylistController.cpp
+    src/ui/VideoTreeView.cpp
     src/ui/SeekSlider.cpp
     src/ui/ListMetrics.cpp
     src/ui/SettingsController.cpp

@@ -48,6 +48,7 @@ SearchWindow::SearchWindow(SearchCoordinator *coordinator, SourceRegistry *regis
     panelUi.list = m_list;
     panelUi.edit = m_edit;
     panelUi.suggestList = m_suggestList;
+    panelUi.scopeCombo = ui->combo_searchScope;
     panelUi.searchButton = m_searchButton;
     panelUi.pager = ui->frame_searchPager;
     panelUi.prevButton = ui->btn_searchPrev;

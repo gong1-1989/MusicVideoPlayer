@@ -18,6 +18,17 @@ class SourceRegistry;
 SearchProviderBase *createSearchProvider(const SourceConfig &config, HttpClient *http,
                                          QObject *parent);
 
+/// 搜索范围：决定这次请求下发到哪些已启用源。
+/// 只在发起搜索时生效，不影响结果列表里的类型筛选。
+enum class SearchScope {
+    All,   ///< 全部已启用源
+    Music, ///< 只搜 mediaType=music 的源
+    Video  ///< 只搜 mediaType=video 的源
+};
+
+/// 按搜索范围筛掉不匹配的源；纯函数，便于单测。
+QVector<SourceConfig> sourcesForScope(const QVector<SourceConfig> &sources, SearchScope scope);
+
 /// 并发跑所有启用源，按“音乐/影视分组 + 相关性”合并结果；单个源失败/超时不影响其它源。
 class SearchCoordinator : public QObject
 {
@@ -26,7 +37,8 @@ class SearchCoordinator : public QObject
 public:
     SearchCoordinator(SourceRegistry *registry, HttpClient *http, QObject *parent = nullptr);
 
-    void search(const QString &keyword, int limitPerSource);
+    /// @param scope 只把匹配的源加入队列；All 保持现有“全部启用源”行为。
+    void search(const QString &keyword, int limitPerSource, SearchScope scope = SearchScope::All);
     void cancel();
     bool isBusy() const { return m_busy; }
 

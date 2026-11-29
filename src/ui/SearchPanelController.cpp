@@ -577,6 +577,21 @@ void SearchPanelController::setupUi()
 ///       QCompleter 顶层 popup，防止独立窗口里 popup 抢焦点吞点击。
 void SearchPanelController::setupDiscoveryFeatures()
 {
+    // 搜索框后的范围选择：决定请求下发给哪些源；与结果列表的类型筛选是两回事。
+    if (m_ui.scopeCombo != nullptr) {
+        m_ui.scopeCombo->clear();
+        m_ui.scopeCombo->addItem(tr("全部"), int(SearchScope::All));
+        m_ui.scopeCombo->addItem(tr("音乐"), int(SearchScope::Music));
+        m_ui.scopeCombo->addItem(tr("影视"), int(SearchScope::Video));
+        m_ui.scopeCombo->setItemData(0, tr("搜索全部启用的音乐源和影视源"), Qt::ToolTipRole);
+        m_ui.scopeCombo->setItemData(1, tr("只搜索已启用的音乐源"), Qt::ToolTipRole);
+        m_ui.scopeCombo->setItemData(2, tr("只搜索已启用的影视源"), Qt::ToolTipRole);
+        m_ui.scopeCombo->setCurrentIndex(0);
+        // 主题 QSS 给 QComboBox 的 min-height 只有 26px，会把 44px 的搜索行压矮；
+        // 这里固定 100×44，和搜索框、搜索按钮同高，避免视觉上参差不齐。
+        m_ui.scopeCombo->setFixedSize(100, 44);
+    }
+
     // 类型/来源/品质筛选：固定放在搜索框正下方的宿主容器里。
     // 不再按根布局索引插入，避免标题/品牌行增删后跑到窗口底部。
     QWidget *filterHost = m_ui.filterHost;
@@ -985,7 +1000,11 @@ void SearchPanelController::toggleSearch()
 
     hideSuggestions();
     rememberKeyword(keyword);
-    m_coordinator->search(keyword, AppSettings::searchLimit());
+    const SearchScope scope =
+        m_ui.scopeCombo != nullptr
+            ? static_cast<SearchScope>(m_ui.scopeCombo->currentData().toInt())
+            : SearchScope::All;
+    m_coordinator->search(keyword, AppSettings::searchLimit(), scope);
 }
 
 /// @brief 取消进行中的聚合搜索。

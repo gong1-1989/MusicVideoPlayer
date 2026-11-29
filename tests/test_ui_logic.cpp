@@ -19,6 +19,7 @@
 #include "ui/SourceProbeDialog.h"
 #include "ui/ThemeManager.h"
 #include "ui/UiIcons.h"
+#include "ui/VideoTreeView.h"
 #include "update/UpdateSession.h"
 
 #include <QApplication>
@@ -38,8 +39,10 @@
 #include <QPlainTextEdit>
 #include <QPixmap>
 #include <QPushButton>
+#include <QPainter>
 #include <QSlider>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QTemporaryDir>
 #include <QTableWidget>
 #include <QTabWidget>
@@ -114,6 +117,7 @@ private slots:
     void customIconFileOverridesBuiltin();
     void comboPopupUsesDarkPaletteInsteadOfSystemWhite();
     void playlistSaveFailureKeepsDirtyAndRetries();
+    void videoTreeViewDrawsChevronWithoutCrash();
     void previewItemNeverPersistsUnlessPromoted();
     void addSearchItemsAddsWholeCollectionInOneBatch();
     void downloadedItemSwitchesPlaylistToLocalSource();
@@ -426,6 +430,41 @@ void UiLogicTest::playlistSaveFailureKeepsDirtyAndRetries()
         qunsetenv("MVP_DATA_DIR");
     else
         qputenv("MVP_DATA_DIR", oldDataDir);
+}
+
+/// @brief 自绘分支视图必须能正常渲染：防止 drawBranches 里取空模型/选中模型崩溃。
+/// @note 离屏平台渲染成 PNG 落盘，测试只校验尺寸与无异常；视觉细节由人工复核。
+void UiLogicTest::videoTreeViewDrawsChevronWithoutCrash()
+{
+    QStandardItemModel model;
+    auto *group = new QStandardItem(QStringLiteral("测试剧集"));
+    group->appendRow(new QStandardItem(QStringLiteral("第 1 集")));
+    group->appendRow(new QStandardItem(QStringLiteral("第 2 集")));
+    model.appendRow(group);
+    auto *collapsed = new QStandardItem(QStringLiteral("未展开剧集"));
+    collapsed->appendRow(new QStandardItem(QStringLiteral("第 1 集")));
+    model.appendRow(collapsed);
+
+    VideoTreeView view;
+    view.setModel(&model);
+    view.setHeaderHidden(true);
+    view.setRootIsDecorated(true);
+    view.setIndentation(18);
+    view.resize(300, 200);
+    view.show();
+    view.expand(model.index(0, 0));
+    QTest::qWait(30);
+
+    QImage image(view.size(), QImage::Format_ARGB32);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    view.render(&painter);
+    painter.end();
+
+    QVERIFY(!image.isNull());
+    QCOMPARE(image.size(), view.size());
+    // 留一份渲染快照在临时目录，便于人工核对 chevron 形态；测试本身只验证能画出来。
+    QVERIFY(image.save(QDir(QDir::tempPath()).filePath(QStringLiteral("mvp_branch_render.png"))));
 }
 
 void UiLogicTest::previewItemNeverPersistsUnlessPromoted()

@@ -1029,6 +1029,7 @@ private slots:
     void sourceProbeDeletedBeforeHomeReply();
     void sourceProbeRestartIgnoresLateCandidateReply();
     void sourceTimeoutUsesConfiguredValue();
+    void searchScopeFiltersSourcesByMediaType();
     void httpLogUrlRedactsSignature();
     void headerPolicyStripsSecretsAcrossHost();
     void headerPolicyFailsClosedWithoutOrigin();
@@ -2493,6 +2494,32 @@ void CoreLogicTest::sourceTimeoutUsesConfiguredValue()
     // 一旦用户明确填写，网页源也按配置值，不再被自动预算覆盖
     web.timeoutMs = 15000;
     QCOMPARE(SearchCoordinator::sourceTimeoutMs(web, 50), 15000);
+}
+
+void CoreLogicTest::searchScopeFiltersSourcesByMediaType()
+{
+    SourceConfig music;
+    music.id = QStringLiteral("music-source");
+    music.name = QStringLiteral("音乐源");
+    music.mediaType = MediaType::Music;
+    SourceConfig video;
+    video.id = QStringLiteral("video-source");
+    video.name = QStringLiteral("影视源");
+    video.mediaType = MediaType::Video;
+
+    const QVector<SourceConfig> all{music, video};
+
+    // 全部必须原样返回，不能因为筛选丢掉任何已启用源。
+    QCOMPARE(sourcesForScope(all, SearchScope::All).size(), 2);
+    const QVector<SourceConfig> onlyMusic = sourcesForScope(all, SearchScope::Music);
+    QCOMPARE(onlyMusic.size(), 1);
+    QCOMPARE(onlyMusic.first().id, QStringLiteral("music-source"));
+    const QVector<SourceConfig> onlyVideo = sourcesForScope(all, SearchScope::Video);
+    QCOMPARE(onlyVideo.size(), 1);
+    QCOMPARE(onlyVideo.first().id, QStringLiteral("video-source"));
+
+    // 只有影视源时选音乐，结果必须为空，由协调器给出“没有启用的音乐源”提示。
+    QVERIFY(sourcesForScope({video}, SearchScope::Music).isEmpty());
 }
 
 void CoreLogicTest::httpLogUrlRedactsSignature()
