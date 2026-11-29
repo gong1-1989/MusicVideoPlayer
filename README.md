@@ -143,6 +143,12 @@ cmake --install build --prefix release
 - `MVP_INSTALL_TESTS` 默认 `OFF`，即使开发构建里生成了测试程序，`cmake --install` 也不会把它们装进发布目录；只有显式设置 `-DMVP_INSTALL_TESTS=ON` 才会安装测试程序。
 - 安装脚本会通过 `qt_generate_deploy_app_script` 部署 Qt 运行库，并把 FFmpeg 放到发布目录的 `bin/ffmpeg/`。
 
+## 许可证
+
+应用本体原创代码以 MIT 许可证发布，完整条款见根目录 `LICENSE`。
+随附的第三方组件遵循各自许可证：Qt 6（LGPL-3.0）、FFmpeg（LGPL-3.0）、
+miniz（MIT），说明与文本见 `licenses/` 目录。
+
 ## 目录
 
 ```

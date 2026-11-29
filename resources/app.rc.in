@@ -1,4 +1,5 @@
 #include <windows.h>
+#pragma code_page(65001)
 
 IDI_ICON1 ICON "@CMAKE_CURRENT_SOURCE_DIR@/resources/icons/app-icon.ico"
 
@@ -19,7 +20,7 @@ BEGIN
             VALUE "FileDescription", "MusicVideoPlayer\0"
             VALUE "FileVersion", "@PROJECT_VERSION@.0\0"
             VALUE "InternalName", "MusicVideoPlayer\0"
-            VALUE "LegalCopyright", "Copyright (c) 2026 gong1-1989\0"
+            VALUE "LegalCopyright", "Copyright © 2026 龚治操（gong1-1989）\0"
             VALUE "OriginalFilename", "MusicVideoPlayer.exe\0"
             VALUE "ProductName", "MusicVideoPlayer\0"
             VALUE "ProductVersion", "@PROJECT_VERSION@.0\0"

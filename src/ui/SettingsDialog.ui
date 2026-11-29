@@ -846,7 +846,7 @@
            <item>
             <widget class="QLabel" name="label_licensesBody">
              <property name="text">
-              <string>应用本体：Copyright © 2026 gong1-1989。未另行声明部分保留所有权利。&#10;第三方组件：Qt 6（LGPL-3.0）、FFmpeg（LGPL-3.0）、miniz（MIT）。</string>
+              <string>应用本体：© 2026 龚治操（gong1-1989）。原创代码以 MIT 许可证发布，完整条款见发布目录下的 LICENSE。&#10;第三方组件：Qt 6（LGPL-3.0）、FFmpeg（LGPL-3.0）、miniz（MIT），详见 licenses/ 目录。</string>
              </property>
              <property name="wordWrap">
               <bool>true</bool>

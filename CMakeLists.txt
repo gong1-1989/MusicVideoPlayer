@@ -450,6 +450,8 @@ install(TARGETS MusicVideoPlayer source-probe-cli mvp_updater
 )
 # 发布包随附 Qt/FFmpeg/miniz 的许可证文本；源码构建不会自动复制到构建目录。
 install(DIRECTORY licenses DESTINATION .)
+# 应用本体以 MIT 发布，许可证正文随包放在发布目录根下，与关于页文案对应。
+install(FILES LICENSE DESTINATION .)
 
 if(MVP_INSTALL_TESTS AND BUILD_TESTING)
     install(TARGETS mvp_tests mvp_integration mvp_storage_tests mvp_ui_tests mvp_update_tests
