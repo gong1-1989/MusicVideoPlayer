@@ -42,6 +42,7 @@ namespace {
 
 const char *const kHeaderSent = "proxyHeadersSent";
 const char *const kHandled = "proxyHandled";
+const char *const kUpstreamFinishPending = "proxyUpstreamFinishPending";
 const char *const kBuffer = "proxyRequestBuffer";
 const char *const kMethod = "proxyMethod";
 const char *const kCacheNext = "proxyCacheNext";
@@ -2079,16 +2080,52 @@ void StreamProxy::attachUpstream(QTcpSocket *client, QNetworkReply *reply, const
             reply->abort();
     });
 
+    // 播放器读得慢时，flushUpstream 会暂停从 reply 读取；等发送缓冲降到
+    // 水位以下，bytesWritten 再把剩余数据泵出去。finished 时若 reply 仍有
+    // 未读正文，也不能立刻 deleteLater，否则会截掉尾部。finalized 保证
+    // finished 与 bytesWritten 两条路径只收尾一次。
+    auto finalized = std::make_shared<bool>(false);
+    QPointer<QTcpSocket> guard(client);
+    auto finish = [this, guard, reply, upstream, finalized] {
+        if (*finalized)
+            return;
+        QTcpSocket *socket = guard.data();
+        if (socket == nullptr) {
+            *finalized = true;
+            reply->deleteLater();
+            return;
+        }
+        flushUpstream(socket, reply, upstream);
+        if (reply->bytesAvailable() > 0) {
+            socket->setProperty(kUpstreamFinishPending, true);
+            return;
+        }
+        *finalized = true;
+        socket->setProperty(kUpstreamFinishPending, false);
+        if (socket->state() == QAbstractSocket::ConnectedState)
+            socket->disconnectFromHost();
+        reply->deleteLater();
+    };
+
     connect(reply, &QNetworkReply::readyRead, client, [this, client, reply, upstream] {
         flushUpstream(client, reply, upstream);
     });
 
-    connect(reply, &QNetworkReply::finished, client, [this, client, reply, upstream] {
-        flushUpstream(client, reply, upstream);
-        if (client->state() == QAbstractSocket::ConnectedState)
-            client->disconnectFromHost();
-        reply->deleteLater();
-    });
+    // 正常流式读取时，flushUpstream 会按发送水位主动停读；水位下降后
+    // bytesWritten 必须继续泵，否则 reply 里剩下的正文会一直停在缓冲里。
+    // finished 之后则走 finish 的收尾分支，避免重复 deleteLater。
+    connect(client, &QTcpSocket::bytesWritten, client,
+            [this, guard, reply, upstream, finalized, finish](qint64) {
+                QTcpSocket *socket = guard.data();
+                if (*finalized || socket == nullptr)
+                    return;
+                if (socket->property(kUpstreamFinishPending).toBool())
+                    finish();
+                else
+                    flushUpstream(socket, reply, upstream);
+            });
+
+    connect(reply, &QNetworkReply::finished, client, finish);
 }
 
 void StreamProxy::flushUpstream(QTcpSocket *client, QNetworkReply *reply, const QUrl &upstream)
@@ -2110,12 +2147,21 @@ void StreamProxy::flushUpstream(QTcpSocket *client, QNetworkReply *reply, const 
         }
     }
 
-    if (!reply->isOpen())
-        return;
+    if (client->bytesToWrite() > kMaxSocketBacklog)
+        return; // 播放器读得慢，等 bytesWritten 降到水位以下再续泵
 
-    const QByteArray chunk = reply->readAll();
-    if (!chunk.isEmpty())
+    // 不能一次 readAll：源站突发时 reply 缓冲可能有几十 MB，直接读空会
+    // 把整段数据塞进 QTcpSocket 的发送缓冲，失去背压意义。这里按剩余
+    // 水位循环读取，单次最多 kCacheWriteChunk，写完即停。
+    while (client->bytesToWrite() <= kMaxSocketBacklog) {
+        const qint64 room = kMaxSocketBacklog - client->bytesToWrite();
+        if (room <= 0)
+            break;
+        const QByteArray chunk = reply->read(qMin<qint64>(room, kCacheWriteChunk));
+        if (chunk.isEmpty())
+            break;
         client->write(chunk);
+    }
 }
 
 /// @brief 从缓存（内存或磁盘）响应客户端 Range 请求。

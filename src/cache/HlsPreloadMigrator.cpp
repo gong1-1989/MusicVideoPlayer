@@ -92,8 +92,18 @@ void HlsPreloadMigrator::fetchNext()
         m_http->stream(
             url, QByteArrayLiteral("bytes=0-0"), headers,
             [self, index](QNetworkReply *ready) {
-                if (!self.isNull())
-                    self->onReply(ready, index);
+                // 迁移器可能已经在切换条目/取消时销毁。此时没有任何对象会
+                // 接收这条迟到的响应，必须由回调自己中止并释放 reply；
+                // 否则共享 HttpClient 会一直持有它直到进程退出，反复取消
+                // 迁移就会累积未释放的连接与缓冲。
+                if (self.isNull()) {
+                    if (ready != nullptr) {
+                        ready->abort();
+                        ready->deleteLater();
+                    }
+                    return;
+                }
+                self->onReply(ready, index);
             },
             m_origin);
     }
