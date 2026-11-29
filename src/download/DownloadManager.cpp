@@ -383,6 +383,12 @@ int DownloadManager::activeCount() const
     return count;
 }
 
+/// @brief 注入播放代理分片解析器；只在播放代理可用时由主窗口设置。
+void DownloadManager::setHlsProxyUrlResolver(HlsProxyUrlResolver resolver)
+{
+    m_hlsProxyUrlResolver = std::move(resolver);
+}
+
 /// @brief 更新同时下载上限，并立即尝试补拉排队任务。
 /// @note 已在下载的任务不打断；调低上限时只影响后续调度，等活跃数自然回落。
 void DownloadManager::setMaxConcurrentDownloads(int max)
@@ -1524,6 +1530,23 @@ void DownloadManager::startJob(const QString &id)
     }
     task->setMaxBytes(job.maxBytes > 0 ? job.maxBytes : NetLimits::kDownloadBytes);
     task->setAllowIncompletePlaylist(job.allowIncomplete);
+    // 手动 HLS 下载与播放/后台整段缓存共用同一个流转代理分片缓存：
+    // 已缓存分片直接命中，未缓存分片由代理统一排队，避免下载先跑一段、
+    // 后台缓存再回源同一段。identity 必须和 HlsCacheBuilder 完全一致。
+    if (m_hlsProxyUrlResolver && job.item.isValid()) {
+        const QUrl origin = job.item.sourceOrigin.isValid()
+                                    && !job.item.sourceOrigin.host().isEmpty()
+                                ? job.item.sourceOrigin
+                                : HeaderPolicy::originFromHeaders(job.headers);
+        const QString identity = MediaCache::cacheIdentity(job.item);
+        if (!identity.isEmpty()) {
+            task->setHlsSegmentUrlMapper(
+                [resolver = m_hlsProxyUrlResolver, headers = job.headers,
+                 identity, origin](const QUrl &segmentUrl) {
+                    return resolver(segmentUrl, headers, QString(), identity, origin);
+                });
+        }
+    }
     // 刚开始写盘前允许按条目里的其他线路换线：网页源的首选地址可能是
     // 播放页/占位 mp4，播放器能靠备用 m3u8 播放，下载不能只试第一条。
     QVector<QUrl> sourceCandidates;

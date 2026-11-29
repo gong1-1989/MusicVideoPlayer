@@ -49,6 +49,10 @@ DownloadController::DownloadController(HttpClient *http, QWidget *dialogParent, 
                 if (m_lyricsDownloader != nullptr)
                     m_lyricsDownloader->enqueue(item, localPath);
             });
+    // 只转发“队列变了”这件事。界面层不需要拿到 DownloadManager，也能在
+    // 任务启动/完成时暂停或恢复同一条目的后台整段缓存。
+    connect(m_manager, &DownloadManager::jobsChanged,
+            this, &DownloadController::downloadQueueChanged);
 
     m_lyricsDownloader = new LyricsDownloader(http, this);
     connect(m_lyricsDownloader, &LyricsDownloader::lyricsFetched,
@@ -89,6 +93,16 @@ void DownloadController::setMediaItemResolver(std::function<MediaItem(const Medi
 void DownloadController::setActiveSourceResolver(std::function<QUrl(const MediaItem &)> resolver)
 {
     m_activeSourceResolver = std::move(resolver);
+}
+
+/// @brief 把手动 HLS 下载的分片请求接入播放器流转代理。
+/// @note 只在播放代理已就绪时由主窗口注入；返回空地址时 DownloadTask 自动直连。
+void DownloadController::setHlsProxyUrlResolver(
+    std::function<QUrl(const QUrl &, const QHash<QString, QString> &,
+                       const QString &, const QString &, const QUrl &)> resolver)
+{
+    if (m_manager != nullptr)
+        m_manager->setHlsProxyUrlResolver(std::move(resolver));
 }
 
 /// @brief 把在线条目加入下载队列，或从已有播放缓存直接生成下载文件。
@@ -294,6 +308,40 @@ bool DownloadController::hasActiveDownloads() const
 int DownloadController::activeDownloadCount() const
 {
     return m_manager != nullptr ? m_manager->activeCount() : 0;
+}
+
+/// @brief 当前队列里是否有同一条影视正在下载。
+/// @note 只算真正占用网络/写盘的状态；用户暂停和排队等待不算，否则后台缓存
+///       会被一个永远不会开始的任务长期压住。
+bool DownloadController::hasActiveDownloadFor(const MediaItem &item) const
+{
+    if (m_manager == nullptr || item.type != MediaType::Video || !item.online)
+        return false;
+    const QString identity = mediaIdentity(item);
+    const QVector<DownloadJob> &jobs = m_manager->jobs();
+    for (const DownloadJob &job : jobs) {
+        if (job.status != DownloadJob::Status::Downloading)
+            continue;
+        if (mediaIdentity(job.item) == identity)
+            return true;
+    }
+    return false;
+}
+
+/// @brief 同一影视条目是否已经有成功下载记录。
+bool DownloadController::hasCompletedDownloadFor(const MediaItem &item) const
+{
+    if (m_manager == nullptr || item.type != MediaType::Video || !item.online)
+        return false;
+    const QString identity = mediaIdentity(item);
+    const QVector<DownloadJob> &jobs = m_manager->jobs();
+    for (const DownloadJob &job : jobs) {
+        if (job.status == DownloadJob::Status::Completed
+            && mediaIdentity(job.item) == identity) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /// @brief 退出前让下载管理器保存快照并停止调度。

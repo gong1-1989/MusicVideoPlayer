@@ -10,6 +10,8 @@
 #include <QVector>
 #include <QUrl>
 
+#include <functional>
+
 class DownloadTask;
 class HttpClient;
 class MediaRemux;
@@ -27,6 +29,15 @@ class DownloadManager : public QObject
 public:
     explicit DownloadManager(HttpClient *http, QObject *parent = nullptr);
     ~DownloadManager() override;
+
+    /// 把真实 HLS 分片地址换成本机流转代理地址；空返回值表示本次回退直连。
+    /// 与 HlsCacheBuilder 共用同一签名和同一缓存 identity，手动下载才能命中
+    /// 播放预取/整段缓存已经拉过的分片，而不是再回源一份。
+    using HlsProxyUrlResolver = std::function<QUrl(
+        const QUrl &url, const QHash<QString, QString> &headers,
+        const QString &cachePath, const QString &cacheIdentity,
+        const QUrl &sourceOrigin)>;
+    void setHlsProxyUrlResolver(HlsProxyUrlResolver resolver);
 
     /// 从播放缓存复用的 HLS 已完成分片。下载任务会先把这段前缀复制到暂存区，
     /// 再用 fingerprint 校验播放列表；不一致时 DownloadTask 会丢弃并从头下载。
@@ -165,6 +176,7 @@ private:
                    const QString &message);
 
     HttpClient *m_http = nullptr;
+    HlsProxyUrlResolver m_hlsProxyUrlResolver;
     QVector<DownloadJob> m_jobs;
     QHash<QString, QPointer<DownloadTask>> m_tasks;
     QHash<QString, MediaRemux *> m_remuxes;

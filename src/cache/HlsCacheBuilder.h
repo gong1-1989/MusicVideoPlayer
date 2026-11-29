@@ -65,6 +65,15 @@ public:
     bool start(const MediaItem &item, const QUrl &sourceUrl = QUrl());
     /// 退出程序：中止任务并保留已下载分片/续传点，下次播放继续缓存。
     void stopForExit();
+    /// 手动下载同一部影视时让出带宽：中止网络任务但保留轨道续传点，
+    /// 等手动下载结束后由 resumeAfterDownload() 继续，不删除已缓存分片。
+    void suspendForDownload(const MediaItem &item, const QUrl &sourceUrl);
+    /// 手动下载结束或暂停后恢复整段缓存；条目/线路已变化时不会误恢复旧任务。
+    void resumeAfterDownload(const MediaItem &item, const QUrl &sourceUrl);
+    /// 条目切换、删除或退出时丢弃“等待手动下载结束”的恢复现场。
+    void cancelPausedForDownload();
+    /// 只丢弃指定条目的暂停现场；别的条目下载完成时不能误伤当前条目。
+    void cancelPausedForItem(const MediaItem &item);
     /// 用户主动取消（如删除条目）：中止任务并清掉未完成的分片/轨道。
     void cancel();
     /// 删除播放列表条目：中止并移除这个条目的未完成与最终正文。
@@ -113,6 +122,8 @@ private:
     void maybeRemux();
     void onRemuxFinished(bool success, const QString &outputPath, const QString &error);
     void finishFailed(const QString &message);
+    /// 停止网络下载/播放列表/转封装，保留轨道文件与续传点；返回是否有活任务。
+    bool stopNetworkWork();
     void abortPlaylistFetch();
     void stopTasksForExit();
     void cancelTasks();
@@ -165,6 +176,12 @@ private:
     UrlResolver m_audioResolver;
     ProxyUrlResolver m_proxyUrlResolver;
     bool m_retainCompletedTrackFiles = false;
+
+    /// 手动下载让路现场：保存当前条目与实际播放线路，下载结束后据此恢复。
+    /// 只保存缓存器自己的条目，不跨条目恢复，避免用户切集后继续下载旧片。
+    MediaItem m_pausedItem;
+    QUrl m_pausedSourceUrl;
+    bool m_pausedForDownload = false;
 
     QUrl m_sourceUrl;
     QUrl m_originUrl;

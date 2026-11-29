@@ -39,6 +39,7 @@
 #include <QFontMetrics>
 #include <QFrame>
 #include <QGuiApplication>
+#include <QHash>
 #include <QKeySequence>
 #include <QLabel>
 #include <QLayoutItem>
@@ -113,15 +114,18 @@ MainWindow::MainWindow(QWidget *parent)
     m_hlsCache->setPlaybackTrackResolvers(
         [this] { return m_player->lastHlsVideoPlaylistUrl(); },
         [this] { return m_player->lastHlsAudioPlaylistUrl(); });
-    // 后台整段缓存不再自己直连分片：每个 HLS 分片都登记到播放器同一个流转
-    // 代理，已经由播放/预取下载过的片直接复用，未下载的片也由代理统一排队。
-    m_hlsCache->setProxyUrlResolver(
+    // 后台整段缓存和手动 HLS 下载都不直连分片，统一登记到播放器同一个
+    // 流转代理：播放已经拉过的片直接复用，未拉过的片由代理排队。两处必须
+    // 共用同一 identity，否则代理会按不同缓存键各存一份，仍然重复回源。
+    const auto hlsProxyUrlResolver =
         [this](const QUrl &url, const QHash<QString, QString> &headers,
                const QString &cachePath, const QString &cacheIdentity,
                const QUrl &sourceOrigin) {
             return m_player->proxyUrlForHlsCache(url, headers, cachePath, cacheIdentity,
                                                  sourceOrigin);
-        });
+        };
+    m_hlsCache->setProxyUrlResolver(hlsProxyUrlResolver);
+    m_downloads->setHlsProxyUrlResolver(hlsProxyUrlResolver);
     // 当前播放仍拿着代理地址时，缓存完成不能立刻删轨道/索引，否则播放会
     // 在 100% 的瞬间退回直连；延迟到切换条目或程序退出再回收。
     m_hlsCache->setRetainCompletedTrackFiles(true);
@@ -191,7 +195,30 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_downloads, &DownloadController::itemDownloaded, this,
             [this](const MediaItem &item, const QString &localPath) {
                 m_playlists->updateDownloadedItem(item, localPath);
+                // 手动下载已经产出完整 MP4，后台整段缓存不再需要继续补；
+                // 只清除这一个条目的“下载结束再恢复”现场，避免完成后又回源。
+                if (m_hlsCache != nullptr)
+                    m_hlsCache->cancelPausedForItem(item);
             });
+    // 下载队列变化时同步缓存压力：当前影视正在手动下载就暂停后台整段缓存，
+    // 下载结束/失败/用户暂停后恢复；已有完整下载则不再恢复，避免重复回源。
+    connect(m_downloads, &DownloadController::downloadQueueChanged, this, [this] {
+        if (m_hlsCache == nullptr)
+            return;
+        const MediaItem current = m_player->currentItem();
+        if (!current.isValid() || current.type != MediaType::Video || !current.online) {
+            m_hlsCache->cancelPausedForDownload();
+            return;
+        }
+        const QUrl source = m_player->activeUpstreamUrl();
+        if (m_downloads->hasActiveDownloadFor(current)) {
+            m_hlsCache->suspendForDownload(current, source);
+        } else if (m_downloads->hasCompletedDownloadFor(current)) {
+            m_hlsCache->cancelPausedForItem(current);
+        } else {
+            m_hlsCache->resumeAfterDownload(current, source);
+        }
+    });
 
     // 播放列表模型、持久化、右键菜单和本地导入统一交给控制器
     PlaylistUi playlistUi;
@@ -324,13 +351,17 @@ MainWindow::MainWindow(QWidget *parent)
                     m_musicVisual->hide();
                     ui->videoWidget->show();
                 }
-                // HLS 影视开始在后台补齐整段缓存。切到音乐/直链视频时不再主动
-                // 取消：后台缓存应继续跑完，真正需要让位时由下一次 HLS start()
-                // 自己取消上一个条目，避免“切歌即丢缓存”。
-                // 必须把播放器实际打开的上游地址交给缓存器：主线路失败换到
-                // 备用 m3u8 时，条目原始 URL 仍可能是分享页/失效线路。
-                if (m_hlsCache != nullptr && item.type == MediaType::Video && item.online)
-                    m_hlsCache->start(item, m_player->activeUpstreamUrl());
+                // 同一部影视正在手动下载时，后台整段缓存先让路：两条链路
+                // 都从网络补齐同一批分片会重复回源。下载结束/暂停后再恢复。
+                if (m_hlsCache != nullptr && item.type == MediaType::Video && item.online) {
+                    if (m_downloads != nullptr && m_downloads->hasActiveDownloadFor(item))
+                        m_hlsCache->suspendForDownload(item, m_player->activeUpstreamUrl());
+                    else if (m_downloads != nullptr
+                             && m_downloads->hasCompletedDownloadFor(item))
+                        m_hlsCache->cancelPausedForItem(item);
+                    else
+                        m_hlsCache->start(item, m_player->activeUpstreamUrl());
+                }
             });
     connect(m_player, &PlaybackController::playbackStateChanged, this,
             [this](QMediaPlayer::PlaybackState state) {

@@ -248,6 +248,7 @@ private slots:
     void downloadRejectsShortHlsSegmentRange();
     void downloadRetriesTransientHlsSegmentErrors();
     void downloadTaskUsesMappedProxyDespitePublicOrigin();
+    void downloadManagerRoutesHlsSegmentsThroughProxy();
     void hlsCacheBuilderUsesActualFallbackSource();
     void downloadResumesFromPartialFileWithRange();
     void downloadRestartsAfterUnsatisfiedRangeTotalMismatch();
@@ -272,6 +273,7 @@ private slots:
     void hlsCacheBuilderCleansRejectedTrackFiles();
     void hlsCacheBuilderDropsPreloadIndexForEncryptedMediaList();
     void hlsCacheBuilderResumesAfterExit();
+    void hlsCacheBuilderSuspendsForDownloadAndResumes();
     void hlsCacheBuilderPreservesResumeOnTrackFailure();
     void hlsCacheBuilderRejectsStaleCompletedTrack();
     void downloadManagerReusesPlaybackCacheThroughStaging();
@@ -760,6 +762,107 @@ void IntegrationTest::downloadTaskUsesMappedProxyDespitePublicOrigin()
     QVERIFY(result.open(QIODevice::ReadOnly));
     QCOMPARE(result.readAll(), segmentBytes);
     QVERIFY(server.requests.size() >= 2);
+}
+
+void IntegrationTest::downloadManagerRoutesHlsSegmentsThroughProxy()
+{
+    if (!MediaRemux::isAvailable())
+        QSKIP("未找到 ffmpeg，跳过下载管理器 HLS 代理回归");
+
+    const QString ffmpeg = MediaRemux::ffmpegExecutable();
+    const QString sourceTs = m_tempDir.filePath(QStringLiteral("manager-proxy-source.ts"));
+    QFile::remove(sourceTs);
+    QProcess generator;
+    generator.start(ffmpeg, {QStringLiteral("-y"), QStringLiteral("-nostdin"),
+                             QStringLiteral("-loglevel"), QStringLiteral("error"),
+                             QStringLiteral("-f"), QStringLiteral("lavfi"),
+                             QStringLiteral("-i"), QStringLiteral("testsrc=size=160x90:rate=25"),
+                             QStringLiteral("-t"), QStringLiteral("1"),
+                             QStringLiteral("-c:v"), QStringLiteral("mpeg2video"),
+                             QStringLiteral("-an"),
+                             QStringLiteral("-f"), QStringLiteral("mpegts"), sourceTs});
+    QVERIFY(generator.waitForFinished(30000));
+    QCOMPARE(generator.exitCode(), 0);
+    QFile tsFile(sourceTs);
+    QVERIFY(tsFile.open(QIODevice::ReadOnly));
+    const QByteArray tsBytes = tsFile.readAll();
+    QVERIFY(tsBytes.size() > 1024);
+
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    // 分片地址故意写成不可达公网主机；只有 DownloadManager 真的把分片
+    // 交给流转代理，下载才可能成功。直连会直接失败。
+    const QByteArray playlist =
+        "#EXTM3U\n"
+        "#EXT-X-VERSION:3\n"
+        "#EXT-X-TARGETDURATION:1\n"
+        "#EXT-X-MEDIA-SEQUENCE:0\n"
+        "#EXTINF:1.0,\n"
+        "https://cdn.example.com/seg0.ts\n"
+        "#EXT-X-ENDLIST\n";
+    server.handler = [playlist, tsBytes](const LocalHttpServer::Request &request,
+                                         QTcpSocket *socket) {
+        if (request.path == QStringLiteral("/hls/index.m3u8")) {
+            LocalHttpServer::respond(socket, 200, playlist, "application/vnd.apple.mpegurl");
+        } else if (request.path == QStringLiteral("/hls/seg0.ts")) {
+            LocalHttpServer::respond(socket, 200, tsBytes, "video/mp2t");
+        } else {
+            LocalHttpServer::respond(socket, 404, {}, "text/plain");
+        }
+    };
+
+    StreamProxy proxy;
+    QVERIFY(proxy.start());
+
+    HttpClient http;
+    DownloadManager manager(&http);
+    int mapperCalls = 0;
+    QString mapperIdentity;
+    manager.setHlsProxyUrlResolver(
+        [&mapperCalls, &mapperIdentity, &proxy,
+         &server](const QUrl &, const QHash<QString, QString> &headers,
+                  const QString &cachePath, const QString &cacheIdentity,
+                  const QUrl &sourceOrigin) {
+            ++mapperCalls;
+            mapperIdentity = cacheIdentity;
+            return proxy.proxyUrlFor(server.url(QStringLiteral("/hls/seg0.ts")), headers,
+                                     cachePath, cacheIdentity, sourceOrigin);
+        });
+
+    MediaItem item;
+    item.type = MediaType::Video;
+    item.title = QStringLiteral("下载代理回归");
+    item.url = server.url(QStringLiteral("/hls/index.m3u8"));
+    item.online = true;
+    MediaCache::removeForItem(item);
+
+    const QString target = m_tempDir.filePath(QStringLiteral("manager-proxy.mp4"));
+    QFile::remove(target);
+    QSignalSpy completed(&manager, &DownloadManager::jobCompleted);
+    const QString id = manager.enqueue(item, item.url, {}, target, true,
+                                       NetLimits::kDownloadBytes);
+    QVERIFY(!id.isEmpty());
+    QTRY_COMPARE_WITH_TIMEOUT(completed.count(), 1, 30000);
+    QVERIFY2(mapperCalls > 0, "下载任务没有把 HLS 分片交给流转代理");
+    // identity 必须与 HlsCacheBuilder 写在缓存元数据里的身份一致，代理才能
+    // 命中同一份分片缓存，而不是按任务 id 再建一套。
+    QCOMPARE(mapperIdentity, MediaCache::cacheIdentity(item));
+
+    int segmentRequests = 0;
+    for (const LocalHttpServer::Request &request : server.requests) {
+        if (request.path == QStringLiteral("/hls/seg0.ts"))
+            ++segmentRequests;
+    }
+    QVERIFY(segmentRequests > 0);
+
+    const QString saved = completed.first().at(1).toString();
+    QFile result(saved);
+    QVERIFY(result.open(QIODevice::ReadOnly));
+    QVERIFY(result.size() > 0);
+
+    manager.shutdownForExit();
+    proxy.shutdown();
+    MediaCache::removeForItem(item);
 }
 
 void IntegrationTest::hlsCacheBuilderUsesActualFallbackSource()
@@ -2434,6 +2537,107 @@ void IntegrationTest::hlsCacheBuilderResumesAfterExit()
     QVERIFY(!QFileInfo::exists(base + QStringLiteral(".video.resume.json")));
     QVERIFY(!QFileInfo::exists(base + QStringLiteral(".partial.json")));
     QVERIFY(!QFileInfo::exists(base + QStringLiteral(".video.ts.mvpdownload")));
+
+    QVERIFY(MediaCache::removeForItem(item));
+}
+
+void IntegrationTest::hlsCacheBuilderSuspendsForDownloadAndResumes()
+{
+    if (!MediaRemux::isAvailable())
+        QSKIP("未找到 ffmpeg，跳过后台缓存让路测试");
+
+    const QString ffmpeg = MediaRemux::ffmpegExecutable();
+    const QString sourceTs = m_tempDir.filePath(QStringLiteral("hls-pause-source.ts"));
+    QFile::remove(sourceTs);
+    QProcess generator;
+    generator.start(ffmpeg, {QStringLiteral("-y"), QStringLiteral("-nostdin"),
+                             QStringLiteral("-loglevel"), QStringLiteral("error"),
+                             QStringLiteral("-f"), QStringLiteral("lavfi"),
+                             QStringLiteral("-i"), QStringLiteral("testsrc=size=160x90:rate=25"),
+                             QStringLiteral("-t"), QStringLiteral("1"),
+                             QStringLiteral("-c:v"), QStringLiteral("mpeg2video"),
+                             QStringLiteral("-an"),
+                             QStringLiteral("-f"), QStringLiteral("mpegts"), sourceTs});
+    QVERIFY(generator.waitForFinished(30000));
+    QCOMPARE(generator.exitCode(), 0);
+    QFile tsFile(sourceTs);
+    QVERIFY(tsFile.open(QIODevice::ReadOnly));
+    const QByteArray tsBytes = tsFile.readAll();
+    QVERIFY(tsBytes.size() > 1024);
+
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    const QByteArray playlist =
+        "#EXTM3U\n"
+        "#EXT-X-VERSION:3\n"
+        "#EXT-X-TARGETDURATION:1\n"
+        "#EXT-X-MEDIA-SEQUENCE:0\n"
+        "#EXTINF:1.0,\n"
+        "seg0.ts\n"
+        "#EXTINF:1.0,\n"
+        "seg1.ts\n"
+        "#EXTINF:1.0,\n"
+        "seg2.ts\n"
+        "#EXT-X-ENDLIST\n";
+    server.handler = [playlist, tsBytes](const LocalHttpServer::Request &request,
+                                         QTcpSocket *socket) {
+        if (request.path == QStringLiteral("/pause-cache/index.m3u8")) {
+            LocalHttpServer::respond(socket, 200, playlist, "application/vnd.apple.mpegurl");
+            return;
+        }
+        // 每片延迟响应，确保测试在只发出第一片时就能触发暂停。
+        LocalHttpServer::respond(socket, 200, tsBytes, "video/mp2t", -1, {}, 250);
+    };
+
+    MediaItem item;
+    item.type = MediaType::Video;
+    item.title = QStringLiteral("缓存让路测试");
+    item.url = server.url(QStringLiteral("/pause-cache/index.m3u8"));
+    item.online = true;
+    MediaCache::removeForItem(item);
+
+    HttpClient http;
+    HlsCacheBuilder builder(&http);
+    bool completed = false;
+    bool failed = false;
+    QString completedPath;
+    QString failureMessage;
+    connect(&builder, &HlsCacheBuilder::completed, &builder,
+            [&](const MediaItem &, const QString &path) {
+                completed = true;
+                completedPath = path;
+            });
+    connect(&builder, &HlsCacheBuilder::failed, &builder,
+            [&](const MediaItem &, const QString &message) {
+                failed = true;
+                failureMessage = message;
+            });
+
+    QVERIFY(builder.start(item));
+    auto segmentRequests = [&server]() {
+        int count = 0;
+        for (const LocalHttpServer::Request &request : server.requests) {
+            if (request.path.startsWith(QByteArrayLiteral("/pause-cache/seg")))
+                ++count;
+        }
+        return count;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(segmentRequests() >= 1, 5000);
+
+    builder.suspendForDownload(item, item.url);
+    const int requestsWhenPaused = segmentRequests();
+    QTest::qWait(600);
+    // 暂停后不能继续发起新分片，也不能误报完成/失败。
+    QVERIFY(segmentRequests() <= requestsWhenPaused + 1);
+    QVERIFY(!completed);
+    QVERIFY(!failed);
+
+    builder.resumeAfterDownload(item, item.url);
+    QTRY_VERIFY_WITH_TIMEOUT(completed || failed, 30000);
+    QVERIFY2(!failed, qPrintable(failureMessage));
+    QVERIFY(completed);
+    QCOMPARE(MediaCache::completeFileForItem(item), completedPath);
+    QVERIFY(!QFileInfo::exists(completedPath + QStringLiteral(".video.resume.json")));
 
     QVERIFY(MediaCache::removeForItem(item));
 }

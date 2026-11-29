@@ -3,9 +3,11 @@
 
 #include "media/MediaItem.h"
 
+#include <QHash>
 #include <QObject>
 #include <QPointer>
 #include <QString>
+#include <QUrl>
 
 #include <functional>
 
@@ -31,6 +33,11 @@ public:
     /// 不能重新去请求已经失败的主线路。返回空表示没有可用覆盖地址。
     void setActiveSourceResolver(std::function<QUrl(const MediaItem &)> resolver);
 
+    /// 把手动 HLS 下载的分片请求接到播放器流转代理，和播放/整段缓存共用缓存。
+    void setHlsProxyUrlResolver(
+        std::function<QUrl(const QUrl &, const QHash<QString, QString> &,
+                           const QString &, const QString &, const QUrl &)> resolver);
+
     void download(const MediaItem &item);
     void openManager();
     /// 读取设置并应用同时下载路数；智能推荐会按当前 CPU/网络重新计算。
@@ -38,11 +45,20 @@ public:
 
     bool hasActiveDownloads() const;
     int activeDownloadCount() const;
+    /// 当前队列里是否有同一影视条目正在下载。主窗口据此暂停后台整段缓存，
+    /// 避免播放缓存和手动下载同时回源同一集、互相抢带宽。
+    bool hasActiveDownloadFor(const MediaItem &item) const;
+    /// 同一影视条目是否已经成功下载。手动下载完成后后台整段缓存不再需要
+    /// 继续补，主窗口据此丢弃“下载结束再恢复缓存”的现场。
+    bool hasCompletedDownloadFor(const MediaItem &item) const;
     void prepareForExit();
 
 signals:
     void statusMessage(const QString &message);
     void itemDownloaded(const MediaItem &item, const QString &localPath);
+    /// 队列状态变化（启动、暂停、完成、失败、移除）。只暴露变化，不把
+    /// DownloadManager 本身泄漏给界面层。
+    void downloadQueueChanged();
 
 private:
     QWidget *lyricsMessageParent() const;

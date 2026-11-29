@@ -131,6 +131,10 @@ bool HlsCacheBuilder::start(const MediaItem &item, const QUrl &sourceUrl)
         cleanupRetainedTracks();
     }
 
+    // 任何显式 start 都表示现在就要缓存；上一部片“等手动下载结束再恢复”
+    // 的现场已经失效。resumeAfterDownload() 会先清标记再调用 start，不会误清。
+    cancelPausedForDownload();
+
     // 切换条目时保留上一条目的半成品，不再用 cancel() 删除它。
     stopForExit();
 
@@ -1285,6 +1289,103 @@ void HlsCacheBuilder::resetSessionState()
 ///       下次播放续传，不能调用 cleanupPartial()。
 void HlsCacheBuilder::stopForExit()
 {
+    const bool hadWork = stopNetworkWork();
+    if (hadWork) {
+        qCInfo(lcHlsCache) << "退出中止 HLS 后台缓存，保留已下载分片："
+                           << m_item.displayName()
+                           << "videoBytes=" << m_videoResume.bytesWritten
+                           << "audioBytes=" << m_audioResume.bytesWritten;
+    }
+    cancelPausedForDownload();
+    resetSessionState();
+}
+
+/// @brief 手动下载同一部影视时暂停后台整段缓存，但保留可续传现场。
+/// @note 只暂停缓存器自己正在缓存的条目；手动下载的是别的条目时不打断当前缓存。
+void HlsCacheBuilder::suspendForDownload(const MediaItem &item, const QUrl &sourceUrl)
+{
+    if (!item.online || item.type != MediaType::Video || !item.isValid())
+        return;
+
+    const QUrl actualSource = sourceUrl.isValid() && !sourceUrl.isEmpty()
+                                  ? sourceUrl
+                                  : preferredPlaybackUrl(item);
+    if (m_pausedForDownload) {
+        if (mediaIdentity(m_pausedItem) == mediaIdentity(item)) {
+            if (m_pausedSourceUrl.isEmpty() && !actualSource.isEmpty())
+                m_pausedSourceUrl = actualSource;
+            return;
+        }
+        // 用户切到另一部片后才发起下载：旧片的恢复现场不能继续保留。
+        cancelPausedForDownload();
+    }
+
+    // 当前缓存的是别的条目时，不替手动下载让路；等该条目自己开始播放再说。
+    if ((m_active || m_videoTask != nullptr || m_audioTask != nullptr || m_remux != nullptr)
+        && mediaIdentity(m_item) != mediaIdentity(item)) {
+        return;
+    }
+
+    m_pausedItem = item;
+    m_pausedSourceUrl = actualSource;
+    m_pausedForDownload = true;
+    const bool hadWork = stopNetworkWork();
+    if (hadWork) {
+        qCInfo(lcHlsCache) << "手动下载占用带宽，暂停 HLS 后台缓存："
+                           << item.displayName()
+                           << "videoBytes=" << m_videoResume.bytesWritten
+                           << "audioBytes=" << m_audioResume.bytesWritten;
+    }
+    resetSessionState();
+}
+
+/// @brief 手动下载结束/暂停后恢复同一部影视的后台整段缓存。
+/// @note 用户已经切走、条目不再是当前播放项或缓存已完整时直接丢弃现场。
+void HlsCacheBuilder::resumeAfterDownload(const MediaItem &item, const QUrl &sourceUrl)
+{
+    if (!m_pausedForDownload)
+        return;
+    if (!item.online || item.type != MediaType::Video || !item.isValid()
+        || mediaIdentity(m_pausedItem) != mediaIdentity(item)) {
+        cancelPausedForDownload();
+        return;
+    }
+    if (!MediaCache::completeFileForItem(item).isEmpty()) {
+        cancelPausedForDownload();
+        return;
+    }
+
+    const MediaItem resumeItem = m_pausedItem;
+    QUrl resumeSource = m_pausedSourceUrl;
+    if ((!resumeSource.isValid() || resumeSource.isEmpty()) && sourceUrl.isValid())
+        resumeSource = sourceUrl;
+    m_pausedForDownload = false;
+    m_pausedItem = MediaItem();
+    m_pausedSourceUrl = QUrl();
+    start(resumeItem, resumeSource);
+}
+
+/// @brief 丢弃“等待手动下载结束再恢复”的现场，不影响正在运行的缓存任务。
+void HlsCacheBuilder::cancelPausedForDownload()
+{
+    m_pausedForDownload = false;
+    m_pausedItem = MediaItem();
+    m_pausedSourceUrl = QUrl();
+}
+
+/// @brief 只丢弃指定条目的暂停现场，供“别的下载完成”通知使用。
+void HlsCacheBuilder::cancelPausedForItem(const MediaItem &item)
+{
+    if (m_pausedForDownload && item.isValid()
+        && mediaIdentity(m_pausedItem) == mediaIdentity(item)) {
+        cancelPausedForDownload();
+    }
+}
+
+/// @brief 只中止网络侧工作，不清 m_item；调用方负责日志与 resetSessionState()。
+/// @return 中止前是否存在下载任务、播放列表请求或转封装。
+bool HlsCacheBuilder::stopNetworkWork()
+{
     const bool hadWork = m_active || m_videoTask != nullptr || m_audioTask != nullptr
                          || m_remux != nullptr;
     m_active = false;
@@ -1294,14 +1395,7 @@ void HlsCacheBuilder::stopForExit()
     abortPlaylistFetch();
     stopMigrations();
     stopTasksForExit();
-
-    if (hadWork) {
-        qCInfo(lcHlsCache) << "退出中止 HLS 后台缓存，保留已下载分片："
-                           << m_item.displayName()
-                           << "videoBytes=" << m_videoResume.bytesWritten
-                           << "audioBytes=" << m_audioResume.bytesWritten;
-    }
-    resetSessionState();
+    return hadWork;
 }
 
 /// @brief 退出专用：DownloadTask 补精确检查点后保留 `.mvpdownload`，转码器直接终止。
@@ -1450,6 +1544,7 @@ void HlsCacheBuilder::removeTrackResume(const QString &basePath)
 ///       已完成正文不在 m_bodyPath 上，因此 cancel 不会误删完整缓存。
 void HlsCacheBuilder::cancel()
 {
+    cancelPausedForDownload();
     m_active = false;
     m_stage = Stage::Idle;
     ++m_generation;
