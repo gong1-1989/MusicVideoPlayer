@@ -1,6 +1,7 @@
 /// @file SearchCoordinator.cpp
 /// @brief 多源并发搜索调度：单源/全局预算、结果归并、失败汇总与取消。
 #include "net/SearchCoordinator.h"
+#include "util/Logging.h"
 
 #include "net/ConfigSearchProvider.h"
 #include "net/ExternalSearchProvider.h"
@@ -85,7 +86,7 @@ void SearchCoordinator::search(const QString &keyword, int limitPerSource, Searc
     m_queue = sourcesForScope(enabled, scope);
 
     if (m_queue.isEmpty()) {
-        qCWarning(lcSearch) << "没有启用的搜索源，范围：" << int(scope);
+        MVP_LOG_WARNING(lcSearch) << "没有启用的搜索源，范围：" << int(scope);
         // 有启用源但被范围筛空时，提示要启用对应类型的源，而不是笼统说“没有源”。
         QString reason;
         if (scope == SearchScope::Music)
@@ -114,7 +115,7 @@ void SearchCoordinator::search(const QString &keyword, int limitPerSource, Searc
     emit searchStarted();
     m_elapsed.start();
     const int budget = globalBudgetForLimit();
-    qCInfo(lcSearch) << "并发搜索开始：" << m_total << "个源，关键词" << keyword
+    MVP_LOG_INFO(lcSearch) << "并发搜索开始：" << m_total << "个源，关键词" << keyword
                      << "全局预算" << budget << "ms";
     m_globalTimer->start(budget);
     startAll();
@@ -148,7 +149,7 @@ void SearchCoordinator::launchNextSources()
             // 历史配置里残留的内置源（如已下线的 B站）没有实现类，跳过它并说明原因
             m_errors[index] = QStringLiteral("%1（程序已不支持该内置源，已跳过）").arg(config.name);
             ++m_done;
-            qCWarning(lcSearch) << "跳过不支持的内置源：" << config.name;
+            MVP_LOG_WARNING(lcSearch) << "跳过不支持的内置源：" << config.name;
             continue;
         }
 
@@ -177,7 +178,7 @@ void SearchCoordinator::launchNextSources()
                 });
         connect(timer, &QTimer::timeout, this, [this, provider] { onSourceTimeout(provider); });
 
-        qCInfo(lcSearch) << "启动源：" << task.name << "预算" << task.timeoutMs << "ms";
+        MVP_LOG_INFO(lcSearch) << "启动源：" << task.name << "预算" << task.timeoutMs << "ms";
         timer->start(task.timeoutMs);
         // 同步完成的源会在这里回调 onProviderFinished；m_launching 让回调不再递归补位。
         provider->search(m_keyword, m_limit);
@@ -287,7 +288,7 @@ void SearchCoordinator::onSourceTimeout(SearchProviderBase *provider)
     // 空出一个并发位就补下一个源；m_launching 期间由外层启动循环继续。
     launchNextSources();
 
-    qCWarning(lcSearch) << "源超时：" << task.name << "预算" << task.timeoutMs << "ms，累计"
+    MVP_LOG_WARNING(lcSearch) << "源超时：" << task.name << "预算" << task.timeoutMs << "ms，累计"
                         << m_done << "/" << m_total;
     emit searchPartial(mergedItems(), mergedFiltered(), m_done, m_total);
 
@@ -331,7 +332,7 @@ void SearchCoordinator::onGlobalTimeout()
         }
     }
     m_done = m_total;
-    qCWarning(lcSearch) << "全局预算用尽，跳过未完成源" << pending.size() << "个";
+    MVP_LOG_WARNING(lcSearch) << "全局预算用尽，跳过未完成源" << pending.size() << "个";
     emit searchPartial(mergedItems(), mergedFiltered(), m_done, m_total);
     finishSearch();
 }
@@ -365,7 +366,7 @@ void SearchCoordinator::onProviderFinished(SearchProviderBase *provider,
     ++m_done;
     launchNextSources();
 
-    qCInfo(lcSearch) << "源完成：" << task.name << items.size() << "条，过滤" << filtered
+    MVP_LOG_INFO(lcSearch) << "源完成：" << task.name << items.size() << "条，过滤" << filtered
                      << "条，累计" << m_done << "/" << m_total << "用时"
                      << m_elapsed.elapsed() << "ms";
     emit searchPartial(mergedItems(), mergedFiltered(), m_done, m_total);
@@ -432,7 +433,7 @@ void SearchCoordinator::finishSearch()
     const QVector<MediaItem> items = mergedItems();
     const int filtered = mergedFiltered();
     const QStringList failed = failedSources();
-    qCInfo(lcSearch) << "搜索完成：" << items.size() << "条，过滤" << filtered
+    MVP_LOG_INFO(lcSearch) << "搜索完成：" << items.size() << "条，过滤" << filtered
                      << "条，失败源" << failed << "，总用时" << m_elapsed.elapsed() << "ms";
     emit searchSucceeded(items, filtered, failed);
     emit searchFinished();

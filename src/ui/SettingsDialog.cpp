@@ -1,6 +1,7 @@
 /// @file SettingsDialog.cpp
 /// @brief 系统设置页的控件绑定、草稿提交与保存流程实现。
 #include "ui/SettingsDialog.h"
+#include "util/Logging.h"
 
 #include "download/DownloadConcurrency.h"
 #include "net/SourceRegistry.h"
@@ -448,7 +449,7 @@ void SettingsDialog::accept()
     if (m_shortcutWidget != nullptr)
         AppShortcuts::storeBindings(m_shortcutWidget->bindings());
 
-    qCInfo(lcSettings) << "系统设置已保存：主题" << m_theme->currentData().toString()
+    MVP_LOG_INFO(lcSettings) << "系统设置已保存：主题" << m_theme->currentData().toString()
                        << "字号" << m_fontSize->currentData().toInt() << "px"
                        << "窗口" << m_windowSize->currentData().toString()
                        << "单源条数" << m_searchLimit->currentData().toInt()

@@ -1,6 +1,7 @@
 /// @file ConfigSearchProvider.cpp
 /// @brief 配置驱动搜索源的请求、解析与二次详情实现。
 #include "net/ConfigSearchProvider.h"
+#include "util/Logging.h"
 
 #include "net/ConfigMapper.h"
 #include "net/HttpClient.h"
@@ -139,7 +140,7 @@ void ConfigSearchProvider::search(const QString &keyword, int limit)
         headers.insert(QStringLiteral("Cookie"), m_config.cookie);
     headers = HeaderPolicy::sanitizedForTarget(requestUrl, headers, m_originUrl);
 
-    qCInfo(lcProvider) << "搜索" << m_config.id << HttpClient::redactUrl(requestUrl);
+    MVP_LOG_INFO(lcProvider) << "搜索" << m_config.id << HttpClient::redactUrl(requestUrl);
 
     if (m_config.method == QLatin1String("POST")) {
         QHash<QString, QString> bodyVars = vars;
@@ -215,7 +216,7 @@ void ConfigSearchProvider::onReplyFinished()
 
     if (!HttpClient::isHttpSuccess(reply)) {
         const QString error = HttpClient::describeError(reply);
-        qCWarning(lcProvider) << m_config.id << "搜索失败：HTTP" << httpStatus
+        MVP_LOG_WARNING(lcProvider) << m_config.id << "搜索失败：HTTP" << httpStatus
                               << "用时" << elapsedMs << "ms：" << error;
         emit finished(m_config.id, {}, 0, error);
         return;
@@ -225,18 +226,18 @@ void ConfigSearchProvider::onReplyFinished()
     const QByteArray payload =
         HttpClient::readAllLimited(reply, NetLimits::kJsonBytes, &tooLarge);
     if (tooLarge) {
-        qCWarning(lcProvider) << m_config.id << "搜索响应超过"
+        MVP_LOG_WARNING(lcProvider) << m_config.id << "搜索响应超过"
                               << NetLimits::kJsonBytes << "字节上限";
         emit finished(m_config.id, {}, 0, tr("响应超过 2 MB 上限"));
         return;
     }
     // 成功路径也把状态码/字节数/耗时写进日志，排障时不必再猜响应大小
-    qCInfo(lcProvider) << m_config.id << "搜索响应 HTTP" << httpStatus << payload.size()
+    MVP_LOG_INFO(lcProvider) << m_config.id << "搜索响应 HTTP" << httpStatus << payload.size()
                        << "字节，用时" << elapsedMs << "ms";
     QJsonParseError parseError{};
     const QJsonDocument document = QJsonDocument::fromJson(payload, &parseError);
     if (parseError.error != QJsonParseError::NoError) {
-        qCWarning(lcProvider) << m_config.id << "返回的不是 JSON：" << parseError.errorString()
+        MVP_LOG_WARNING(lcProvider) << m_config.id << "返回的不是 JSON：" << parseError.errorString()
                               << payload.size() << "字节，Content-Type："
                               << reply->header(QNetworkRequest::ContentTypeHeader).toString();
         emit finished(m_config.id, {}, 0, tr("响应不是 JSON 数据"));
@@ -247,7 +248,7 @@ void ConfigSearchProvider::onReplyFinished()
                                                : QJsonValue(document.object());
     const QJsonValue itemsValue = valueAtPath(root, m_config.itemsPath);
     if (!itemsValue.isArray()) {
-        qCWarning(lcProvider) << m_config.id << "结果路径不是数组：" << m_config.itemsPath;
+        MVP_LOG_WARNING(lcProvider) << m_config.id << "结果路径不是数组：" << m_config.itemsPath;
         emit finished(m_config.id, {}, 0,
                       tr("找不到结果路径“%1”").arg(m_config.itemsPath));
         return;
@@ -463,7 +464,7 @@ void ConfigSearchProvider::launchDetails()
 
         const QUrl requestUrl(renderTemplate(m_config.detailUrlTemplate, vars));
         if (!NetworkAddressPolicy::isHttpMediaUrl(requestUrl)) {
-            qCWarning(lcProvider) << m_config.id << "详情地址不是 HTTP(S)："
+            MVP_LOG_WARNING(lcProvider) << m_config.id << "详情地址不是 HTTP(S)："
                                   << HttpClient::redactUrl(requestUrl);
             ++m_filtered;
             continue;
@@ -522,7 +523,7 @@ void ConfigSearchProvider::onDetailFinished(QNetworkReply *reply, int index, qin
     const int httpStatus =
         reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     if (!HttpClient::isHttpSuccess(reply)) {
-        qCWarning(lcProvider) << m_config.id << "详情请求失败：HTTP" << httpStatus
+        MVP_LOG_WARNING(lcProvider) << m_config.id << "详情请求失败：HTTP" << httpStatus
                               << "用时" << elapsedMs << "ms："
                               << HttpClient::describeError(reply);
         ++m_filtered;
@@ -534,18 +535,18 @@ void ConfigSearchProvider::onDetailFinished(QNetworkReply *reply, int index, qin
     const QByteArray payload =
         HttpClient::readAllLimited(reply, NetLimits::kJsonBytes, &tooLarge);
     if (tooLarge) {
-        qCWarning(lcProvider) << m_config.id << "详情响应超过"
+        MVP_LOG_WARNING(lcProvider) << m_config.id << "详情响应超过"
                               << NetLimits::kJsonBytes << "字节上限";
         ++m_filtered;
         launchDetails();
         return;
     }
-    qCInfo(lcProvider) << m_config.id << "详情" << index << "HTTP" << httpStatus
+    MVP_LOG_INFO(lcProvider) << m_config.id << "详情" << index << "HTTP" << httpStatus
                        << payload.size() << "字节，用时" << elapsedMs << "ms";
     QJsonParseError parseError{};
     const QJsonDocument document = QJsonDocument::fromJson(payload, &parseError);
     if (parseError.error != QJsonParseError::NoError) {
-        qCWarning(lcProvider) << m_config.id << "详情返回的不是 JSON：" << parseError.errorString();
+        MVP_LOG_WARNING(lcProvider) << m_config.id << "详情返回的不是 JSON：" << parseError.errorString();
         ++m_filtered;
         launchDetails();
         return;
@@ -603,7 +604,7 @@ void ConfigSearchProvider::finishSearch()
     for (const QVector<MediaItem> &bucket : m_detailBuckets)
         m_result += bucket;
 
-    qCInfo(lcProvider) << m_config.id << "解析完成" << m_result.size() << "条，过滤"
+    MVP_LOG_INFO(lcProvider) << m_config.id << "解析完成" << m_result.size() << "条，过滤"
                        << m_filtered << "条";
     const QVector<MediaItem> result = m_result;
     const int filtered = m_filtered;

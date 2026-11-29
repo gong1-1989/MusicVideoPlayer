@@ -1,6 +1,7 @@
 /// @file MusicVisualWidget.cpp
 /// @brief 音乐动感视图的绘制与频谱状态实现。
 #include "ui/MusicVisualWidget.h"
+#include "util/Logging.h"
 
 #include "audio/AudioSpectrumAnalyzer.h"
 #include "settings/AppSettings.h"
@@ -137,7 +138,7 @@ MusicVisualWidget::MusicVisualWidget(QWidget *parent)
                 // 播放器音频缓冲不可用时清空真实频谱，绘制层回退到拟真动画。
                 m_audioSpectrum.clear();
                 m_audioSpectrumAge = 1000;
-                qCWarning(lcMusicVisual) << reason;
+                MVP_LOG_WARNING(lcMusicVisual) << "音频可视化不可用：" << reason;
             });
 
     if (parent != nullptr) {

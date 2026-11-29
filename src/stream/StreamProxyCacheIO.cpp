@@ -2,6 +2,7 @@
 /// @note 内存/磁盘两种缓存正文的切片、追加、打开与元数据落盘集中在这里；
 ///       请求路由和预取状态机仍留在 StreamProxy.cpp。
 #include "stream/StreamProxy.h"
+#include "util/Logging.h"
 
 #include "cache/MediaCache.h"
 
@@ -31,7 +32,7 @@ qint64 StreamProxy::cacheSlice(CacheEntry &entry, qint64 offset, qint64 length,
     if (entry.file == nullptr || !entry.file->isOpen())
         return 0;
     if (!entry.file->seek(offset)) {
-        qCWarning(lcProxyCacheIO) << "流转缓存文件定位失败" << entry.filePath << offset;
+        MVP_LOG_WARNING(lcProxyCacheIO) << "流转缓存文件定位失败" << entry.filePath << offset;
         return 0;
     }
     out->resize(static_cast<int>(length));
@@ -57,12 +58,12 @@ bool StreamProxy::appendCacheData(CacheEntry &entry, const QByteArray &chunk)
     if (entry.file == nullptr || !entry.file->isOpen())
         return false;
     if (!entry.file->seek(entry.dataSize)) {
-        qCWarning(lcProxyCacheIO) << "流转缓存文件追加定位失败" << entry.filePath;
+        MVP_LOG_WARNING(lcProxyCacheIO) << "流转缓存文件追加定位失败" << entry.filePath;
         return false;
     }
     const qint64 written = entry.file->write(chunk);
     if (written != chunk.size()) {
-        qCWarning(lcProxyCacheIO) << "流转缓存文件写入失败" << entry.filePath << written
+        MVP_LOG_WARNING(lcProxyCacheIO) << "流转缓存文件写入失败" << entry.filePath << written
                            << "/" << chunk.size();
         return false;
     }
@@ -84,20 +85,20 @@ qint64 StreamProxy::openCacheFile(CacheEntry &entry, const QString &path,
 
     std::unique_ptr<QFile> file(new QFile(path));
     if (!file->open(QIODevice::ReadWrite)) {
-        qCWarning(lcProxyCacheIO) << "流转缓存文件无法打开" << path << file->errorString();
+        MVP_LOG_WARNING(lcProxyCacheIO) << "流转缓存文件无法打开" << path << file->errorString();
         return -1;
     }
 
     qint64 actual = file->size();
     if (existingBytes <= 0) {
         if (!file->resize(0)) {
-            qCWarning(lcProxyCacheIO) << "流转缓存文件截断失败" << path;
+            MVP_LOG_WARNING(lcProxyCacheIO) << "流转缓存文件截断失败" << path;
             return -1;
         }
         actual = 0;
     } else if (actual > existingBytes) {
         if (!file->resize(existingBytes)) {
-            qCWarning(lcProxyCacheIO) << "流转缓存文件尾部截断失败" << path;
+            MVP_LOG_WARNING(lcProxyCacheIO) << "流转缓存文件尾部截断失败" << path;
             return -1;
         }
         actual = existingBytes;

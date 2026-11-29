@@ -1,6 +1,7 @@
 /// @file LyricsDownloader.cpp
 /// @brief 下载完成后抓取歌词并生成同名 .lrc 旁车文本。
 #include "lyrics/LyricsDownloader.h"
+#include "util/Logging.h"
 
 #include "lyrics/LrcParser.h"
 #include "lyrics/LyricsText.h"
@@ -49,12 +50,12 @@ void LyricsDownloader::enqueue(const MediaItem &item, const QString &audioPath)
 
     const QUrl url = item.lyricUrl;
     if (!url.isValid() || url.isEmpty()) {
-        qCDebug(lcLyricsDownload) << "条目没有歌词地址，跳过：" << displayName(item);
+        MVP_LOG_DEBUG(lcLyricsDownload) << "条目没有歌词地址，跳过：" << displayName(item);
         return;
     }
     if (!url.isLocalFile() && url.scheme() != QLatin1String("http")
         && url.scheme() != QLatin1String("https")) {
-        qCDebug(lcLyricsDownload) << "歌词地址协议不支持，跳过：" << url.toString();
+        MVP_LOG_DEBUG(lcLyricsDownload) << "歌词地址协议不支持，跳过：" << url.toString();
         return;
     }
 
@@ -182,7 +183,7 @@ void LyricsDownloader::finishReply(QNetworkReply *reply)
 
     if (!HttpClient::isHttpSuccess(reply)) {
         const QString message = HttpClient::describeError(reply);
-        qCWarning(lcLyricsDownload) << "歌词下载失败：" << displayName(pending.item)
+        MVP_LOG_WARNING(lcLyricsDownload) << "歌词下载失败：" << displayName(pending.item)
                                     << message;
         emit lyricsFailed(pending.item, message);
         pump();
@@ -194,10 +195,10 @@ void LyricsDownloader::finishReply(QNetworkReply *reply)
         HttpClient::readAllLimited(reply, NetLimits::kJsonBytes, &tooLarge);
     if (tooLarge) {
         const QString message = tr("歌词响应超过 2 MB 上限");
-        qCWarning(lcLyricsDownload) << message << displayName(pending.item);
+        MVP_LOG_WARNING(lcLyricsDownload) << message << displayName(pending.item);
         emit lyricsFailed(pending.item, message);
     } else if (payload.isEmpty()) {
-        qCDebug(lcLyricsDownload) << "歌词响应为空，跳过：" << displayName(pending.item);
+        MVP_LOG_DEBUG(lcLyricsDownload) << "歌词响应为空，跳过：" << displayName(pending.item);
     } else {
         deliver(pending, payload);
     }
@@ -209,7 +210,7 @@ void LyricsDownloader::deliver(const Pending &pending, const QByteArray &payload
     const QVector<LrcLine> lines = LyricsText::parsePayload(payload);
     if (lines.isEmpty()) {
         // 接口返回“无歌词”或只有元信息时不生成空文件，也不当作失败。
-        qCDebug(lcLyricsDownload) << "没有可用歌词行，跳过：" << displayName(pending.item);
+        MVP_LOG_DEBUG(lcLyricsDownload) << "没有可用歌词行，跳过：" << displayName(pending.item);
         return;
     }
 

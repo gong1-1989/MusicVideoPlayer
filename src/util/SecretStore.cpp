@@ -1,6 +1,7 @@
 /// @file SecretStore.cpp
 /// @brief 搜索源凭据的 Windows DPAPI 加密与兼容读取实现。
 #include "util/SecretStore.h"
+#include "util/Logging.h"
 
 #include <QByteArray>
 #include <QLoggingCategory>
@@ -74,7 +75,7 @@ QString protectForStorage(const QString &plainText, const QString &label)
                                      &entropy, nullptr, nullptr,
                                      CRYPTPROTECT_UI_FORBIDDEN, &out);
     if (!ok) {
-        qCWarning(lcSecret) << "凭据加密失败" << label << "错误码" << GetLastError();
+        MVP_LOG_WARNING(lcSecret) << "凭据加密失败" << label << "错误码" << GetLastError();
         return QString();
     }
 
@@ -84,7 +85,7 @@ QString protectForStorage(const QString &plainText, const QString &label)
     return QString::fromLatin1(kProtectedPrefix) + QString::fromLatin1(cipher.toBase64());
 #else
     Q_UNUSED(label);
-    qCWarning(lcSecret) << "当前平台没有凭据加密能力，源凭据不会写入磁盘";
+    MVP_LOG_WARNING(lcSecret) << "当前平台没有凭据加密能力，源凭据不会写入磁盘";
     return QString();
 #endif
 }
@@ -120,7 +121,7 @@ QString revealStored(const QString &storedValue, const QString &label)
                                        CRYPTPROTECT_UI_FORBIDDEN, &out);
     if (!ok) {
         // 换机器/换 Windows 用户后旧密文解不开，按空凭据处理，不把密文当 Cookie 发出去。
-        qCWarning(lcSecret) << "凭据解密失败，已按空值处理" << label << "错误码" << GetLastError();
+        MVP_LOG_WARNING(lcSecret) << "凭据解密失败，已按空值处理" << label << "错误码" << GetLastError();
         return QString();
     }
 
@@ -130,7 +131,7 @@ QString revealStored(const QString &storedValue, const QString &label)
     return QString::fromUtf8(plain);
 #else
     Q_UNUSED(label);
-    qCWarning(lcSecret) << "当前平台没有凭据解密能力，已忽略加密值";
+    MVP_LOG_WARNING(lcSecret) << "当前平台没有凭据解密能力，已忽略加密值";
     return QString();
 #endif
 }

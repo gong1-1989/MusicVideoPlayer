@@ -60,6 +60,8 @@ qt_add_library(mvp_core STATIC
     src/util/HtmlText.cpp
     src/util/MediaExtensions.h
     src/util/MediaExtensions.cpp
+    src/util/Logging.h
+    src/util/Logging.cpp
     src/util/NetworkAddressPolicy.h
     src/util/NetworkAddressPolicy.cpp
     src/util/PageMediaExtractor.h
@@ -299,6 +301,15 @@ mvp_enable_warnings(mvp_tests)
 # 核心测试里的 HLS 预取用例会故意制造不完整分片，Qt Test 达到默认
 # 警告上限后会中止后续断言；放宽上限，保证 260 条 LRU 容量断言完整执行。
 add_test(NAME mvp_core_logic COMMAND mvp_tests -maxwarnings 100000)
+
+# 日志：中文级别、源码位置、模块名，以及“每次启动一个文件、最多保留 10 个”
+add_executable(mvp_logging_tests tests/test_logging.cpp)
+target_link_libraries(mvp_logging_tests PRIVATE
+    mvp_core
+    Qt6::Test
+)
+mvp_enable_warnings(mvp_logging_tests)
+add_test(NAME mvp_logging COMMAND mvp_logging_tests)
 
 # 更新清单：版本号、HTTPS 限制、SHA-256 格式、镜像过滤和下载地址顺序
 add_executable(mvp_update_tests tests/test_update.cpp)

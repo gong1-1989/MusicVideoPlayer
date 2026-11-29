@@ -1,4 +1,5 @@
 #include "net/MediaPageResolver.h"
+#include "util/Logging.h"
 
 #include "net/HttpClient.h"
 #include "net/NetLimits.h"
@@ -157,7 +158,7 @@ void MediaPageResolver::resolve(const MediaItem &item, Callback callback)
     QHash<QString, QString> headers =
         HeaderPolicy::sanitizedForTarget(pageUrl, item.headers, item.sourceOrigin);
 
-    qCInfo(lcPageResolver) << "解析播放页" << HttpClient::redactUrl(pageUrl)
+    MVP_LOG_INFO(lcPageResolver) << "解析播放页" << HttpClient::redactUrl(pageUrl)
                            << item.displayName();
     QPointer<MediaPageResolver> self(this);
     m_http->fetch(
@@ -174,7 +175,7 @@ void MediaPageResolver::finishResolve(QNetworkReply *reply, const MediaItem &ori
                                       const QUrl &pageUrl, const Callback &callback)
 {
     auto fail = [&](const QString &reason) {
-        qCWarning(lcPageResolver) << "播放页解析失败" << HttpClient::redactUrl(pageUrl)
+        MVP_LOG_WARNING(lcPageResolver) << "播放页解析失败" << HttpClient::redactUrl(pageUrl)
                                   << reason;
         if (callback)
             callback(original, reason);
@@ -219,7 +220,7 @@ void MediaPageResolver::finishResolve(QNetworkReply *reply, const MediaItem &ori
     // 原播放页不能留作备用线路：它永远是 HTML，重试只会再失败一次。
     resolved.alternateUrls.removeAll(pageUrl.toString());
     resolved.alternateUrls.removeAll(media.toString());
-    qCInfo(lcPageResolver) << "播放页解析完成" << HttpClient::redactUrl(pageUrl)
+    MVP_LOG_INFO(lcPageResolver) << "播放页解析完成" << HttpClient::redactUrl(pageUrl)
                            << "->" << HttpClient::redactUrl(media);
     if (callback)
         callback(resolved, QString());

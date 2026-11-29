@@ -4,6 +4,7 @@
 ///          并行下载轨道 → FFmpeg 转封装 → 写入缓存元数据。每次 start/cancel/
 ///          失败都会递增 generation，用于丢弃迟到的网络/下载回调。
 #include "cache/HlsCacheBuilder.h"
+#include "util/Logging.h"
 
 #include "cache/MediaCache.h"
 #include "cache/HlsPreloadMigrator.h"
@@ -152,7 +153,7 @@ bool HlsCacheBuilder::start(const MediaItem &item, const QUrl &sourceUrl)
         return false;
 
     if (!MediaCache::completeFileForItem(item).isEmpty()) {
-        qCDebug(lcHlsCache) << "HLS 完整缓存已存在，跳过：" << item.displayName();
+        MVP_LOG_DEBUG(lcHlsCache) << "HLS 完整缓存已存在，跳过：" << item.displayName();
         return false;
     }
 
@@ -181,7 +182,7 @@ bool HlsCacheBuilder::start(const MediaItem &item, const QUrl &sourceUrl)
     // 完成前没有旁车 JSON，必须靠这个身份标记让下次启动找回同一目录；
     // 否则非空目录会被当成冲突，改选 " (2)" 后从头下载。
     if (!MediaCache::writePartialIdentity(m_bodyPath, MediaCache::cacheIdentity(item))) {
-        qCWarning(lcHlsCache) << "无法写入未完成缓存身份标记，跳过本次后台缓存："
+        MVP_LOG_WARNING(lcHlsCache) << "无法写入未完成缓存身份标记，跳过本次后台缓存："
                               << item.displayName();
         return false;
     }
@@ -216,7 +217,7 @@ bool HlsCacheBuilder::start(const MediaItem &item, const QUrl &sourceUrl)
         if (!QFileInfo::exists(path))
             continue;
         if (!QFile::remove(path))
-            qCWarning(lcHlsCache) << "无法删除旧版公共轨道文件：" << path;
+            MVP_LOG_WARNING(lcHlsCache) << "无法删除旧版公共轨道文件：" << path;
     }
     const TrackResume &videoIndexResume = m_videoResume;
     const TrackResume &audioIndexResume = m_audioResume;
@@ -258,7 +259,7 @@ bool HlsCacheBuilder::start(const MediaItem &item, const QUrl &sourceUrl)
     m_lastOverallPct = -1;
     m_lastProgressMs = 0;
 
-    qCInfo(lcHlsCache) << "开始后台缓存 HLS：" << item.displayName()
+    MVP_LOG_INFO(lcHlsCache) << "开始后台缓存 HLS：" << item.displayName()
                        << HttpClient::redactUrl(m_sourceUrl);
     fetchPlaylist(m_sourceUrl, [this](const QByteArray &body, const QUrl &finalUrl,
                                       const QString &error) {
@@ -403,9 +404,9 @@ void HlsCacheBuilder::onMasterReady(const QByteArray &body, const QUrl &finalUrl
         HlsPreloadIndex::instance().openJournal(QString());
         if (!m_bodyPath.isEmpty())
             QFile::remove(m_bodyPath + QStringLiteral(".preload.jsonl"));
-        qCInfo(lcHlsCache) << "加密媒体列表不使用分片预加载索引";
+        MVP_LOG_INFO(lcHlsCache) << "加密媒体列表不使用分片预加载索引";
     }
-    qCInfo(lcHlsCache) << "源是媒体列表，直接缓存："
+    MVP_LOG_INFO(lcHlsCache) << "源是媒体列表，直接缓存："
                        << (track.singleFile ? "单文件 BYTERANGE" : "普通分片")
                        << "分片数" << track.segmentCount;
     startDownloads();
@@ -464,7 +465,7 @@ void HlsCacheBuilder::onVariantTick()
 
     if (now - m_variantStartedMs >= 10000) {
         m_variantTimer->stop();
-        qCWarning(lcHlsCache) << "未能稳定识别播放码率，回退主列表第一个变体";
+        MVP_LOG_WARNING(lcHlsCache) << "未能稳定识别播放码率，回退主列表第一个变体";
         selectVariant(QUrl(), QString());
     }
 }
@@ -516,7 +517,7 @@ void HlsCacheBuilder::selectVariant(const QUrl &videoUrl, const QString &audioGr
     if (!found) {
         chosen = m_master.variants.first();
         group = chosen.audioGroup;
-        qCWarning(lcHlsCache) << "播放器码率不在主列表，回退第一个变体"
+        MVP_LOG_WARNING(lcHlsCache) << "播放器码率不在主列表，回退第一个变体"
                               << HttpClient::redactUrl(chosen.url);
     }
     m_videoPlaylistUrl = chosen.url;
@@ -542,10 +543,10 @@ void HlsCacheBuilder::selectVariant(const QUrl &videoUrl, const QString &audioGr
     }
     m_hasAudio = m_audioPlaylistUrl.isValid() && !m_audioPlaylistUrl.isEmpty();
 
-    qCInfo(lcHlsCache) << "跟随当前播放码率：" << variantLabel(chosen)
+    MVP_LOG_INFO(lcHlsCache) << "跟随当前播放码率：" << variantLabel(chosen)
                        << HttpClient::redactUrl(m_videoPlaylistUrl);
     if (m_hasAudio) {
-        qCInfo(lcHlsCache) << "独立音轨：" << HttpClient::redactUrl(m_audioPlaylistUrl);
+        MVP_LOG_INFO(lcHlsCache) << "独立音轨：" << HttpClient::redactUrl(m_audioPlaylistUrl);
     }
 
     m_stage = Stage::FetchingVideoPlaylist;
@@ -600,10 +601,10 @@ void HlsCacheBuilder::onVideoPlaylistReady(const QByteArray &body, const QUrl &f
         HlsPreloadIndex::instance().openJournal(QString());
         if (!m_bodyPath.isEmpty())
             QFile::remove(m_bodyPath + QStringLiteral(".preload.jsonl"));
-        qCInfo(lcHlsCache) << "加密视频轨不使用分片预加载索引";
+        MVP_LOG_INFO(lcHlsCache) << "加密视频轨不使用分片预加载索引";
     }
 
-    qCInfo(lcHlsCache) << "视频轨：" << trackSourceLabel(m_videoDirect)
+    MVP_LOG_INFO(lcHlsCache) << "视频轨：" << trackSourceLabel(m_videoDirect)
                        << "分片数" << track.segmentCount
                        << HttpClient::redactUrl(m_videoSource);
 
@@ -659,10 +660,10 @@ void HlsCacheBuilder::onAudioPlaylistReady(const QByteArray &body, const QUrl &f
         HlsPreloadIndex::instance().openJournal(QString());
         if (!m_bodyPath.isEmpty())
             QFile::remove(m_bodyPath + QStringLiteral(".preload.jsonl"));
-        qCInfo(lcHlsCache) << "加密音轨不使用分片预加载索引";
+        MVP_LOG_INFO(lcHlsCache) << "加密音轨不使用分片预加载索引";
     }
 
-    qCInfo(lcHlsCache) << "音轨：" << trackSourceLabel(m_audioDirect)
+    MVP_LOG_INFO(lcHlsCache) << "音轨：" << trackSourceLabel(m_audioDirect)
                        << "分片数" << track.segmentCount
                        << HttpClient::redactUrl(m_audioSource);
     startDownloads();
@@ -727,17 +728,17 @@ void HlsCacheBuilder::startDownloads()
         m_videoPct = 100;
         m_videoTotal = QFileInfo(videoTarget).size();
         m_videoReceived = m_videoTotal;
-        qCInfo(lcHlsCache) << "复用上次已下载完成的视频轨：" << videoTarget;
+        MVP_LOG_INFO(lcHlsCache) << "复用上次已下载完成的视频轨：" << videoTarget;
     } else {
         if (m_videoResume.valid && m_videoResume.completed && !videoSegmentCountMatches) {
-            qCInfo(lcHlsCache) << "已完成视频轨与当前播放列表分片数不一致，重新下载"
+            MVP_LOG_INFO(lcHlsCache) << "已完成视频轨与当前播放列表分片数不一致，重新下载"
                                << m_videoResume.segmentCount << m_videoTrack.segmentCount;
         } else if (m_videoResume.valid && m_videoResume.completed
                    && !videoFingerprintMatches) {
-            qCInfo(lcHlsCache) << "已完成视频轨分片结构与当前播放列表不一致，重新下载";
+            MVP_LOG_INFO(lcHlsCache) << "已完成视频轨分片结构与当前播放列表不一致，重新下载";
         } else if (m_videoResume.valid && m_videoResume.completed && !videoFileMatches
                    && videoFile.exists()) {
-            qCInfo(lcHlsCache) << "已完成视频轨长度与续传记录不一致，重新下载"
+            MVP_LOG_INFO(lcHlsCache) << "已完成视频轨长度与续传记录不一致，重新下载"
                                << videoFile.size() << m_videoResume.bytesWritten;
         }
         if (!startTrack(true, m_videoSource, videoBase))
@@ -771,19 +772,19 @@ void HlsCacheBuilder::startDownloads()
             m_audioPct = 100;
             m_audioTotal = QFileInfo(audioTarget).size();
             m_audioReceived = m_audioTotal;
-            qCInfo(lcHlsCache) << "复用上次已下载完成的音轨：" << audioTarget;
+            MVP_LOG_INFO(lcHlsCache) << "复用上次已下载完成的音轨：" << audioTarget;
         } else {
             if (m_audioResume.valid && m_audioResume.completed
                 && !audioSegmentCountMatches) {
-                qCInfo(lcHlsCache) << "已完成音轨与当前播放列表分片数不一致，重新下载"
+                MVP_LOG_INFO(lcHlsCache) << "已完成音轨与当前播放列表分片数不一致，重新下载"
                                    << m_audioResume.segmentCount
                                    << m_audioTrack.segmentCount;
             } else if (m_audioResume.valid && m_audioResume.completed
                        && !audioFingerprintMatches) {
-                qCInfo(lcHlsCache) << "已完成音轨分片结构与当前播放列表不一致，重新下载";
+                MVP_LOG_INFO(lcHlsCache) << "已完成音轨分片结构与当前播放列表不一致，重新下载";
             } else if (m_audioResume.valid && m_audioResume.completed && !audioFileMatches
                        && audioFile.exists()) {
-                qCInfo(lcHlsCache) << "已完成音轨长度与续传记录不一致，重新下载"
+                MVP_LOG_INFO(lcHlsCache) << "已完成音轨长度与续传记录不一致，重新下载"
                                    << audioFile.size() << m_audioResume.bytesWritten;
             }
             if (!startTrack(false, m_audioSource, audioBase))
@@ -860,12 +861,12 @@ bool HlsCacheBuilder::startTrack(bool video, const QUrl &source, const QString &
         && !resume.fingerprint.isEmpty()) {
         task->setResumeState(resume.bytesWritten, resume.segmentIndex, true);
         task->setResumeFingerprint(resume.fingerprint);
-        qCInfo(lcHlsCache) << "HLS 轨道续传：" << basePath
+        MVP_LOG_INFO(lcHlsCache) << "HLS 轨道续传：" << basePath
                            << "bytes=" << resume.bytesWritten
                            << "segments=" << resume.segmentIndex << "/" << resume.segmentCount;
     } else if (!hlsTrack && resume.bytesWritten > 0) {
         task->setResumeState(resume.bytesWritten, 0, false);
-        qCInfo(lcHlsCache) << "单文件轨道续传：" << basePath
+        MVP_LOG_INFO(lcHlsCache) << "单文件轨道续传：" << basePath
                            << "bytes=" << resume.bytesWritten;
     }
     connect(task, &DownloadTask::targetPathChanged, this,
@@ -977,24 +978,24 @@ void HlsCacheBuilder::maybeStartMigration(bool video, const QString &fingerprint
         || resume.segmentIndex <= 0 || resume.segmentIndex > segments.size())
         return;
     if (resume.fingerprint.isEmpty() || resume.fingerprint != fingerprint) {
-        qCInfo(lcHlsCache) << "旧缓存迁移跳过：续传指纹与当前播放列表不一致"
+        MVP_LOG_INFO(lcHlsCache) << "旧缓存迁移跳过：续传指纹与当前播放列表不一致"
                            << (video ? "视频轨" : "音轨");
         return;
     }
     if (resume.segmentCount != segments.size()) {
-        qCInfo(lcHlsCache) << "旧缓存迁移跳过：续传分片数与当前播放列表不一致"
+        MVP_LOG_INFO(lcHlsCache) << "旧缓存迁移跳过：续传分片数与当前播放列表不一致"
                            << resume.segmentCount << segments.size();
         return;
     }
     if (track.singleFile || track.encrypted
         || (video ? m_videoHasByteRange : m_audioHasByteRange)) {
-        qCInfo(lcHlsCache) << "旧缓存迁移跳过：加密、单文件或 BYTERANGE 无法取得"
+        MVP_LOG_INFO(lcHlsCache) << "旧缓存迁移跳过：加密、单文件或 BYTERANGE 无法取得"
                               "与落盘一致的分片边界"
                            << (video ? "视频轨" : "音轨");
         return;
     }
     if (HlsPreloadIndex::instance().countTrack(m_identity, target) > 0) {
-        qCInfo(lcHlsCache) << "旧缓存已有分片索引，跳过迁移" << (video ? "视频轨" : "音轨");
+        MVP_LOG_INFO(lcHlsCache) << "旧缓存已有分片索引，跳过迁移" << (video ? "视频轨" : "音轨");
         return;
     }
     if (!slot.isNull())
@@ -1004,12 +1005,12 @@ void HlsCacheBuilder::maybeStartMigration(bool video, const QString &fingerprint
     if (!QFileInfo::exists(trackPath) && QFileInfo::exists(target))
         trackPath = target;
     if (!QFileInfo::exists(trackPath)) {
-        qCInfo(lcHlsCache) << "旧缓存迁移跳过：找不到旧轨道文件" << trackPath;
+        MVP_LOG_INFO(lcHlsCache) << "旧缓存迁移跳过：找不到旧轨道文件" << trackPath;
         return;
     }
     const qint64 actualBytes = QFileInfo(trackPath).size();
     if (actualBytes < resume.bytesWritten) {
-        qCWarning(lcHlsCache) << "旧缓存迁移跳过：轨道文件短于续传记录"
+        MVP_LOG_WARNING(lcHlsCache) << "旧缓存迁移跳过：轨道文件短于续传记录"
                               << actualBytes << resume.bytesWritten;
         return;
     }
@@ -1029,7 +1030,7 @@ void HlsCacheBuilder::maybeStartMigration(bool video, const QString &fingerprint
         m_videoMigrator = migrator;
     else
         m_audioMigrator = migrator;
-    qCInfo(lcHlsCache) << "开始安全迁移旧 HLS 缓存：" << (video ? "视频轨" : "音轨")
+    MVP_LOG_INFO(lcHlsCache) << "开始安全迁移旧 HLS 缓存：" << (video ? "视频轨" : "音轨")
                        << "分片数" << resume.segmentIndex << "字节" << resume.bytesWritten
                        << trackPath;
     migrator->start();
@@ -1052,14 +1053,14 @@ void HlsCacheBuilder::onMigrationFinished(bool video, qint64 generation,
     if (!m_active || generation != m_generation)
         return;
     if (!error.isEmpty()) {
-        qCWarning(lcHlsCache) << "旧缓存安全迁移失败：" << (video ? "视频轨" : "音轨")
+        MVP_LOG_WARNING(lcHlsCache) << "旧缓存安全迁移失败：" << (video ? "视频轨" : "音轨")
                               << error;
         return;
     }
     if (entries.isEmpty())
         return;
     HlsPreloadIndex::instance().recordMany(m_identity, entries);
-    qCInfo(lcHlsCache) << "旧缓存安全迁移完成，已建立分片索引："
+    MVP_LOG_INFO(lcHlsCache) << "旧缓存安全迁移完成，已建立分片索引："
                        << (video ? "视频轨" : "音轨") << entries.size() << "片";
 }
 
@@ -1205,7 +1206,7 @@ void HlsCacheBuilder::maybeRemux()
 
     m_remux = new MediaRemux(this);
     connect(m_remux, &MediaRemux::finished, this, &HlsCacheBuilder::onRemuxFinished);
-    qCInfo(lcHlsCache) << "轨道下载完成，开始转封装：" << m_item.displayName()
+    MVP_LOG_INFO(lcHlsCache) << "轨道下载完成，开始转封装：" << m_item.displayName()
                        << (m_hasAudio ? "含独立音轨" : "单轨");
     m_remux->remuxToMp4(m_videoPath, m_hasAudio ? m_audioPath : QString(), m_bodyPath);
 }
@@ -1263,7 +1264,7 @@ void HlsCacheBuilder::onRemuxFinished(bool success, const QString &outputPath,
     const MediaItem item = m_item;
     const QString cachePath = outputPath;
     resetSessionState();
-    qCInfo(lcHlsCache) << "HLS 影视缓存完成：" << item.displayName()
+    MVP_LOG_INFO(lcHlsCache) << "HLS 影视缓存完成：" << item.displayName()
                        << cachePath << total << "字节";
     emit progressChanged(item, 100, tr("影视缓存完成"));
     emit completed(item, cachePath);
@@ -1291,7 +1292,7 @@ void HlsCacheBuilder::stopForExit()
 {
     const bool hadWork = stopNetworkWork();
     if (hadWork) {
-        qCInfo(lcHlsCache) << "退出中止 HLS 后台缓存，保留已下载分片："
+        MVP_LOG_INFO(lcHlsCache) << "退出中止 HLS 后台缓存，保留已下载分片："
                            << m_item.displayName()
                            << "videoBytes=" << m_videoResume.bytesWritten
                            << "audioBytes=" << m_audioResume.bytesWritten;
@@ -1331,7 +1332,7 @@ void HlsCacheBuilder::suspendForDownload(const MediaItem &item, const QUrl &sour
     m_pausedForDownload = true;
     const bool hadWork = stopNetworkWork();
     if (hadWork) {
-        qCInfo(lcHlsCache) << "手动下载占用带宽，暂停 HLS 后台缓存："
+        MVP_LOG_INFO(lcHlsCache) << "手动下载占用带宽，暂停 HLS 后台缓存："
                            << item.displayName()
                            << "videoBytes=" << m_videoResume.bytesWritten
                            << "audioBytes=" << m_audioResume.bytesWritten;
@@ -1439,7 +1440,7 @@ HlsCacheBuilder::TrackResume HlsCacheBuilder::loadTrackResume(const QString &bas
     QJsonParseError error;
     const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &error);
     if (error.error != QJsonParseError::NoError || !document.isObject()) {
-        qCWarning(lcHlsCache) << "HLS 续传状态无法解析，将从头缓存：" << basePath
+        MVP_LOG_WARNING(lcHlsCache) << "HLS 续传状态无法解析，将从头缓存：" << basePath
                               << error.errorString();
         return resume;
     }
@@ -1463,7 +1464,7 @@ HlsCacheBuilder::TrackResume HlsCacheBuilder::loadTrackResume(const QString &bas
             || cleanTarget.compare(cleanBase + QStringLiteral(".ts"), Qt::CaseInsensitive) == 0
             || cleanTarget.compare(cleanBase + QStringLiteral(".mp4"), Qt::CaseInsensitive) == 0;
         if (baseDir != targetDir || !nameMatches) {
-            qCWarning(lcHlsCache) << "HLS 续传目标与轨道基名不匹配，忽略状态："
+            MVP_LOG_WARNING(lcHlsCache) << "HLS 续传目标与轨道基名不匹配，忽略状态："
                                   << resume.targetPath;
             // 目标路径不可信时不能只清 targetPath 而保留 bytesWritten/序号：
             // startTrack 会拿旧进度去续新基名文件，把另一条轨道或旧缺陷文件
@@ -1499,12 +1500,12 @@ void HlsCacheBuilder::saveTrackResume(const QString &basePath, const TrackResume
 
     QSaveFile file(resumeStatePath(basePath));
     if (!file.open(QIODevice::WriteOnly)) {
-        qCWarning(lcHlsCache) << "无法写入 HLS 续传状态：" << file.errorString();
+        MVP_LOG_WARNING(lcHlsCache) << "无法写入 HLS 续传状态：" << file.errorString();
         return;
     }
     const QByteArray body = QJsonDocument(object).toJson(QJsonDocument::Compact);
     if (file.write(body) != body.size() || !file.commit())
-        qCWarning(lcHlsCache) << "HLS 续传状态提交失败：" << file.errorString();
+        MVP_LOG_WARNING(lcHlsCache) << "HLS 续传状态提交失败：" << file.errorString();
 }
 
 /// @brief 续传目标不可信时，清掉该轨道自己的成品、半成品和状态。
@@ -1527,10 +1528,10 @@ void HlsCacheBuilder::cleanupRejectedTrackFiles(const QString &basePath)
         // 先作废进程内索引，再删物理文件；否则旧索引还会指到已删除的切片。
         HlsPreloadIndex::instance().clearTrack(path);
         if (QFileInfo::exists(path) && !QFile::remove(path))
-            qCWarning(lcHlsCache) << "无法删除失效续传轨道的旧文件：" << path;
+            MVP_LOG_WARNING(lcHlsCache) << "无法删除失效续传轨道的旧文件：" << path;
     }
     removeTrackResume(basePath);
-    qCInfo(lcHlsCache) << "续传目标不匹配，已清理本轨道旧文件：" << basePath;
+    MVP_LOG_INFO(lcHlsCache) << "续传目标不匹配，已清理本轨道旧文件：" << basePath;
 }
 
 /// @brief 删除轨道续传状态；完成落盘或用户删除条目后调用。
@@ -1616,7 +1617,7 @@ void HlsCacheBuilder::retainCurrentTrackFiles()
     m_retainedVideoPath = m_videoPath;
     m_retainedAudioPath = m_audioPath;
     if (!m_retainedBasePath.isEmpty()) {
-        qCInfo(lcHlsCache) << "缓存完成，保留当前会话分片索引："
+        MVP_LOG_INFO(lcHlsCache) << "缓存完成，保留当前会话分片索引："
                            << m_retainedBasePath;
     }
 }
@@ -1627,7 +1628,7 @@ void HlsCacheBuilder::cleanupRetainedTracks()
     if (m_retainedBasePath.isEmpty())
         return;
     cleanupTrackFilesAt(m_retainedBasePath, m_retainedVideoPath, m_retainedAudioPath);
-    qCInfo(lcHlsCache) << "清理延迟保留的缓存轨道：" << m_retainedBasePath;
+    MVP_LOG_INFO(lcHlsCache) << "清理延迟保留的缓存轨道：" << m_retainedBasePath;
     m_retainedBasePath.clear();
     m_retainedVideoPath.clear();
     m_retainedAudioPath.clear();
@@ -1756,6 +1757,6 @@ void HlsCacheBuilder::finishFailed(const QString &message)
     stopTasksForExit();
     cleanupPartial(true, false);
     resetSessionState();
-    qCWarning(lcHlsCache) << "HLS 影视缓存失败：" << item.displayName() << message;
+    MVP_LOG_WARNING(lcHlsCache) << "HLS 影视缓存失败：" << item.displayName() << message;
     emit failed(item, message);
 }

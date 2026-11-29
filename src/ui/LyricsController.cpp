@@ -1,6 +1,7 @@
 /// @file LyricsController.cpp
 /// @brief 歌词加载、缓存服务桥接与当前行高亮定位。
 #include "ui/LyricsController.h"
+#include "util/Logging.h"
 
 #include "lyrics/LyricsService.h"
 #include "media/MediaItem.h"
@@ -31,7 +32,7 @@ LyricsController::LyricsController(HttpClient *http, QObject *parent)
                 updatePosition(m_lastPosition);
             });
     connect(m_service, &LyricsService::lyricsFailed, this, [](const QString &message) {
-        qCWarning(lcLyricsUi) << "歌词加载失败：" << message;
+        MVP_LOG_WARNING(lcLyricsUi) << "歌词加载失败：" << message;
     });
 }
 

@@ -1,6 +1,7 @@
 /// @file MainWindow.cpp
 /// @brief 主窗口装配：控制器创建、界面自适应、快捷键、设置/下载入口与关闭流程。
 #include "ui/MainWindow.h"
+#include "util/Logging.h"
 #include "ui_MainWindow.h"
 
 #include "core/PlaylistModel.h"
@@ -438,7 +439,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_update, &UpdateController::checkCompleted, this,
             [this](bool updateAvailable, const QString &error) {
                 if (!error.isEmpty()) {
-                    qCInfo(lcWindow) << "检查更新失败：" << error;
+                    MVP_LOG_INFO(lcWindow) << "检查更新失败：" << error;
                     return;
                 }
                 if (!updateAvailable)
@@ -544,7 +545,7 @@ void MainWindow::rebuildShortcuts()
         // 设置对话框已经拦截重复；这里再兜底一次，防止手工改配置文件后
         // 同一个键同时触发多个动作。
         if (used.contains(sequence)) {
-            qCWarning(lcWindow) << "快捷键重复，已跳过：" << sequence << action.label;
+            MVP_LOG_WARNING(lcWindow) << "快捷键重复，已跳过：" << sequence << action.label;
             continue;
         }
         used.insert(sequence);
@@ -735,7 +736,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     m_player->shutdownStreamProxy();
     const int cleanedPreviewCaches = m_playlists->cleanupPreviewCaches();
     if (cleanedPreviewCaches > 0)
-        qCInfo(lcWindow) << "已清理临时条目缓存数" << cleanedPreviewCaches;
+        MVP_LOG_INFO(lcWindow) << "已清理临时条目缓存数" << cleanedPreviewCaches;
 
     m_settings->save();
     QMainWindow::closeEvent(event);
@@ -1021,13 +1022,13 @@ bool MainWindow::playSearchItem(const MediaItem &item)
     // 也会绕过代理的请求头与缓存边界。
     if (!playable.isValid() || playable.url.isRelative() || !httpUrl) {
         ui->label_status->setText(tr("搜索结果缺少可播放地址，换一个来源或重新搜索试试"));
-        qCWarning(lcWindow) << "搜索结果地址无效" << playable.title
+        MVP_LOG_WARNING(lcWindow) << "搜索结果地址无效" << playable.title
                             << HttpClient::redactUrl(playable.url);
         return false;
     }
 
     m_pendingSearchPlayIdentity = mediaIdentity(playable);
-    qCInfo(lcWindow) << "播放搜索结果" << playable.displayName()
+    MVP_LOG_INFO(lcWindow) << "播放搜索结果" << playable.displayName()
                      << (playable.online ? "网络" : "本地")
                      << HttpClient::redactUrl(playable.url);
     m_playlists->playItem(playable);
@@ -1054,7 +1055,7 @@ void MainWindow::openLocalFiles(const QStringList &files)
         } else if (MediaExtensions::isDownloadVideoSuffix(suffix)) {
             videoFiles.append(info.absoluteFilePath());
         } else {
-            qCWarning(lcWindow) << "忽略不支持的本地媒体文件" << raw;
+            MVP_LOG_WARNING(lcWindow) << "忽略不支持的本地媒体文件" << raw;
             continue;
         }
         if (supportedPaths.isEmpty())
@@ -1118,7 +1119,7 @@ void MainWindow::startDownload(const MediaItem &item)
     }
     m_pageResolver->resolve(item, [this](const MediaItem &resolved, const QString &error) {
         if (!error.isEmpty()) {
-            qCWarning(lcWindow) << "下载前解析播放页失败" << resolved.displayName()
+            MVP_LOG_WARNING(lcWindow) << "下载前解析播放页失败" << resolved.displayName()
                                 << error;
             ui->label_status->setText(tr("无法解析下载地址：%1").arg(error));
             return;
@@ -1159,7 +1160,7 @@ void MainWindow::continueDownloadCollection()
             item, [this](const MediaItem &resolved, const QString &error) {
                 if (!error.isEmpty()) {
                     ++m_downloadBatchFailed;
-                    qCWarning(lcWindow) << "整组下载解析失败" << resolved.displayName()
+                    MVP_LOG_WARNING(lcWindow) << "整组下载解析失败" << resolved.displayName()
                                         << error;
                 } else if (!resolved.online) {
                     ++m_downloadBatchLocal;

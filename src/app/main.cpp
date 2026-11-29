@@ -1,10 +1,11 @@
 /// @file main.cpp
-/// @brief 程序入口：日志落盘与轮转、单实例锁与激活、主题、启动页和主窗口。
+/// @brief 程序入口：统一日志、单实例锁与激活、主题、启动页和主窗口。
 #include "ui/MainWindow.h"
 #include "ui/ThemeManager.h"
 
 #include "storage/StoragePaths.h"
 #include "update/UpdateCache.h"
+#include "util/Logging.h"
 #include "Version.h"
 
 #include <QApplication>
@@ -24,189 +25,18 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
-#include <QLoggingCategory>
 #include <QMessageBox>
-#include <QMutex>
-#include <QMutexLocker>
 #include <QPainter>
 #include <QPixmap>
 #include <QProcess>
 #include <QScreen>
 #include <QSplashScreen>
 #include <QStyleFactory>
+#include <QSysInfo>
 #include <QThread>
 #include <QTimer>
 
 namespace {
-
-QMutex g_logMutex;
-QFile *g_logFile = nullptr;
-QString g_logPath;
-int g_writesSinceCheck = 0;
-qint64 g_unflushedBytes = 0;
-qint64 g_lastOpenAttemptMs = 0;
-QElapsedTimer g_lastFlush;
-constexpr qint64 kMaxLogBytes = 8LL * 1024 * 1024;
-constexpr int kRotateCheckEvery = 512;
-/// INFO/DEBUG 最多攒这么久或这么多字节再落盘；WARN/ERROR 仍然立即 flush。
-constexpr int kFlushIntervalMs = 250;
-constexpr qint64 kFlushBytes = 64LL * 1024;
-
-/// 日志只保留当前文件 + 一个 .1 备份，避免长期运行把磁盘写满。
-/// 轮转失败时保持原文件继续追加，不因为日志问题影响主流程。
-/// @brief 轮转日志：当前文件改名为 .1，旧 .1 先移到 .old 再清理。
-/// @param path 当前日志路径。
-/// @return 轮转成功返回 true；备份改名失败时保持原文件可继续追加。
-bool rotateLog(const QString &path)
-{
-    const QString backup = path + QStringLiteral(".1");
-    const QString stale = backup + QStringLiteral(".old");
-    // 先把旧备份挪到临时名，避免“先删旧备份再 rename”在第二步失败时
-    // 连最后一份可用日志也丢掉；current→.1 失败时再把旧 .1 放回去。
-    QFile::remove(stale);
-    const bool hadBackup = QFile::exists(backup);
-    if (hadBackup && !QFile::rename(backup, stale))
-        return false;
-    if (!QFile::rename(path, backup)) {
-        if (hadBackup)
-            QFile::rename(stale, backup);
-        return false;
-    }
-    if (hadBackup)
-        QFile::remove(stale);
-    return true;
-}
-
-/// @brief 全局 Qt 消息处理器：格式化后写入程序目录 log/，并同步输出到 stderr。
-/// @param type 消息级别。
-/// @param context 源码文件与行号上下文。
-/// @param message 消息正文。
-/// @note 格式化在锁外完成；WARN 及以上立即 flush，INFO/DEBUG 按 250ms 或 64KB 批量落盘；
-///       文件达到 8MB 后轮转，保留一个 .1 备份。日志目录不可写时每 5 秒才重试一次。
-void messageHandler(QtMsgType type, const QMessageLogContext &context, const QString &message)
-{
-    const char *level = "INFO";
-    bool urgent = false;
-    switch (type) {
-    case QtDebugMsg:
-        level = "DEBUG";
-        break;
-    case QtInfoMsg:
-        level = "INFO";
-        break;
-    case QtWarningMsg:
-        level = "WARN";
-        urgent = true;
-        break;
-    case QtCriticalMsg:
-        level = "ERROR";
-        urgent = true;
-        break;
-    case QtFatalMsg:
-        level = "FATAL";
-        urgent = true;
-        break;
-    }
-
-    // 格式化在锁外完成，锁只保护文件句柄和轮转状态，网络线程不必排队拼字符串。
-    QString line = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
-    line += QStringLiteral(" [") + QLatin1String(level) + QStringLiteral("] ");
-    line += message;
-    if (context.file != nullptr) {
-        line += QStringLiteral(" (") + QString::fromUtf8(context.file)
-              + QLatin1Char(':') + QString::number(context.line) + QLatin1Char(')');
-    }
-    line += QLatin1Char('\n');
-    const QByteArray utf8 = line.toUtf8();
-
-    {
-        QMutexLocker locker(&g_logMutex);
-
-        if (g_logFile == nullptr) {
-            const qint64 now = QDateTime::currentMSecsSinceEpoch();
-            // 日志路径不可写时不要每条日志都尝试打开；5 秒重试一次即可。
-            if (now - g_lastOpenAttemptMs >= 5000) {
-                g_lastOpenAttemptMs = now;
-
-                // 日志统一放在程序目录下的 log/，便于便携部署与现场取证
-                const QString appDir = QCoreApplication::applicationDirPath();
-                const QString localDir = QDir(appDir).filePath(QStringLiteral("log"));
-                QDir().mkpath(localDir);
-                const QString localPath =
-                    QDir(localDir).filePath(QStringLiteral("MusicVideoPlayer.log"));
-
-                if (QFileInfo(localPath).size() >= kMaxLogBytes)
-                    rotateLog(localPath);
-
-                g_logFile = new QFile(localPath);
-                if (!g_logFile->open(QIODevice::WriteOnly | QIODevice::Append
-                                     | QIODevice::Text)) {
-                    fprintf(stderr, "日志文件打开失败：%s\n", qPrintable(localPath));
-                    delete g_logFile;
-                    g_logFile = nullptr;
-                } else {
-                    g_logPath = localPath;
-                }
-                g_lastFlush.start();
-            }
-        }
-
-        if (g_logFile != nullptr && g_logFile->isOpen() && !g_logPath.isEmpty()) {
-            g_logFile->write(utf8);
-            g_unflushedBytes += utf8.size();
-            ++g_writesSinceCheck;
-
-            // 长会话里也要检查轮转；先 flush 再按真实文件大小判断，避免缓冲把大小算小。
-            bool rotateCheck = g_writesSinceCheck >= kRotateCheckEvery;
-            if (rotateCheck) {
-                g_writesSinceCheck = 0;
-                if (g_logFile->size() + g_unflushedBytes >= kMaxLogBytes) {
-                    g_logFile->flush();
-                    g_unflushedBytes = 0;
-                    g_logFile->close();
-                    // 轮转失败就继续用原文件追加，不丢日志
-                    rotateLog(g_logPath);
-                    g_logFile->setFileName(g_logPath);
-                    if (!g_logFile->open(QIODevice::WriteOnly | QIODevice::Append
-                                         | QIODevice::Text)) {
-                        // 重新打开失败时不能留下“句柄存在但已关闭”的假状态：
-                        // 否则后续写入全部进入 isOpen()==false 分支，且再也不会重试。
-                        fprintf(stderr, "日志轮转后打开失败：%s\n", qPrintable(g_logPath));
-                        delete g_logFile;
-                        g_logFile = nullptr;
-                        g_logPath.clear();
-                        g_unflushedBytes = 0;
-                        g_lastOpenAttemptMs = QDateTime::currentMSecsSinceEpoch();
-                    }
-                }
-            }
-
-            if (g_logFile == nullptr || !g_logFile->isOpen())
-                return;
-
-            // WARN 及以上立即落盘；INFO/DEBUG 按时间或字节批量 flush，避免每个分片回调同步磁盘写。
-            if (urgent || g_unflushedBytes >= kFlushBytes
-                || g_lastFlush.elapsed() >= kFlushIntervalMs) {
-                g_logFile->flush();
-                g_unflushedBytes = 0;
-                g_lastFlush.restart();
-            }
-        }
-    }
-
-    fprintf(stderr, "%s", line.toLocal8Bit().constData());
-}
-
-/// 退出前把 INFO/DEBUG 缓冲落盘；句柄是静态的、进程退出时不会被析构。
-/// @brief 退出前把 INFO/DEBUG 缓冲落盘（静态句柄不会在进程退出时自动析构）。
-void flushLogFile()
-{
-    QMutexLocker locker(&g_logMutex);
-    if (g_logFile != nullptr && g_logFile->isOpen()) {
-        g_logFile->flush();
-        g_unflushedBytes = 0;
-    }
-}
 
 /// 上次更新在替换文件阶段中断时，启动阶段交给更新助手按备份回滚。
 /// 必须在单实例锁之后、主窗口构造之前执行；失败只写日志，不阻塞启动。
@@ -229,7 +59,7 @@ bool recoverInterruptedUpdate()
                                 ? runCopy
                                 : QDir(appDir).filePath(QStringLiteral("mvp_updater.exe"));
     if (!QFileInfo(sourceUpdater).isFile()) {
-        qWarning() << "发现未完成的更新标记，但程序目录和 Data/update 都缺少"
+        MVP_LOG_WARNING(lcApp) << "发现未完成的更新标记，但程序目录和 Data/update 都缺少"
                    << "更新助手，无法自动回滚：" << marker;
         return false;
     }
@@ -237,14 +67,14 @@ bool recoverInterruptedUpdate()
     // 回滚可能覆盖本进程已加载的 Qt/MinGW DLL，不能在主程序内部同步执行。
     // 先复制到 Data/update，拉起独立助手，由它等待本进程退出后再回滚。
     if (!QDir().mkpath(updateDir)) {
-        qWarning() << "无法创建更新工作目录，跳过自动回滚：" << updateDir;
+        MVP_LOG_WARNING(lcApp) << "无法创建更新工作目录，跳过自动回滚：" << updateDir;
         return false;
     }
     const QString runUpdater =
         QDir(updateDir).filePath(QStringLiteral("mvp_updater_recover_%1.exe")
                                      .arg(QCoreApplication::applicationPid()));
     if (!QFile::copy(sourceUpdater, runUpdater)) {
-        qWarning() << "无法复制更新助手到临时目录，跳过自动回滚";
+        MVP_LOG_WARNING(lcApp) << "无法复制更新助手到临时目录，跳过自动回滚";
         return false;
     }
 
@@ -254,10 +84,10 @@ bool recoverInterruptedUpdate()
         QString::number(QCoreApplication::applicationPid()),
         QStringLiteral("--silent")};
     if (!QProcess::startDetached(runUpdater, arguments, appDir)) {
-        qWarning() << "无法启动更新助手执行回滚";
+        MVP_LOG_WARNING(lcApp) << "无法启动更新助手执行回滚";
         return false;
     }
-    qInfo() << "检测到未完成的更新，退出主程序并交给更新助手回滚";
+    MVP_LOG_INFO(lcApp) << "检测到未完成的更新，退出主程序并交给更新助手回滚";
     return true;
 }
 
@@ -271,7 +101,7 @@ void cleanupUpdateCacheOnStartup()
     const int backups = UpdateCache::pruneBackups(0);
     const int stale = UpdateCache::removeStaleFiles();
     if (versions > 0 || backups > 0 || stale > 0) {
-        qInfo() << "启动清理更新缓存：旧版本目录" << versions
+        MVP_LOG_INFO(lcApp) << "启动清理更新缓存：旧版本目录" << versions
                 << "个，旧备份" << backups << "份，残留文件" << stale
                 << "个，当前占用" << UpdateCache::bytes() << "字节";
     }
@@ -340,7 +170,7 @@ bool notifyRunningInstance(const QStringList &files)
             socket.disconnectFromServer();
             return true;
         }
-        qWarning() << "唤醒已有实例失败（第" << attempt + 1 << "次）："
+        MVP_LOG_WARNING(lcApp) << "唤醒已有实例失败（第" << attempt + 1 << "次）："
                    << socket.errorString() << "服务名：" << activationServerName();
         socket.abort();
         QThread::msleep(150);
@@ -445,14 +275,15 @@ int main(int argc, char *argv[])
     QCoreApplication::setApplicationVersion(QString::fromLatin1(MVP_VERSION));
     app.setWindowIcon(QIcon(QStringLiteral(":/icons/app-icon.png")));
 
-    QLoggingCategory::setFilterRules(QStringLiteral("mvp.*.debug=false"));
+    // 先安装统一日志处理器，但暂时只写 stderr；拿到单实例锁后再创建本次启动的
+    // 独立日志文件，避免第二实例和第一实例并发写同一个文件。
+    Logging::install();
 
     // “右键 → 打开方式”传入的文件路径；拿到锁失败时要转交给已运行实例。
     const QStringList startupFiles = localFilesFromArguments();
 
     if (!QDir().mkpath(StoragePaths::dataDir())) {
-        fprintf(stderr, "无法创建数据目录，程序退出：%s\n",
-                qPrintable(StoragePaths::dataDir()));
+        MVP_LOG_ERROR(lcApp) << "无法创建数据目录，程序退出：" << StoragePaths::dataDir();
         return 1;
     }
 
@@ -460,9 +291,9 @@ int main(int argc, char *argv[])
     // playlists.json/downloads.json/sources.json，后退出者会覆盖先退出者的修改。
     QLockFile instanceLock(StoragePaths::dataFile(QStringLiteral("MusicVideoPlayer.lock")));
     if (!instanceLock.tryLock(0)) {
-        // 第二实例不安装日志 handler，避免和第一实例并发写同一个日志文件。
-        fprintf(stderr, "单实例锁已被占用，数据目录：%s\n",
-                qPrintable(StoragePaths::dataDir()));
+        // 第二实例不打开日志文件，避免和第一实例并发写同一个文件；
+        // bootstrap 处理器会把这些信息写到 stderr。
+        MVP_LOG_WARNING(lcApp) << "单实例锁已被占用，数据目录：" << StoragePaths::dataDir();
         if (!notifyRunningInstance(startupFiles)
             && QGuiApplication::platformName() != QLatin1String("offscreen")) {
             QMessageBox::information(
@@ -474,13 +305,24 @@ int main(int argc, char *argv[])
         return 0;
     }
 
-    qInstallMessageHandler(messageHandler);
-    qAddPostRoutine(flushLogFile);
-    qInfo() << "单实例锁已获取，数据目录：" << StoragePaths::dataDir()
-            << "激活服务名：" << activationServerName();
+    // 拿到单实例锁后才创建本次启动的独立日志文件；旧文件只按时间保留，
+    // 单个会话不再按大小切分。
+    Logging::attachFile(
+        QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("log")),
+        StoragePaths::dataFile(QStringLiteral("log")));
+    qAddPostRoutine(Logging::flush);
+    MVP_LOG_INFO(lcApp) << "日志会话开始：版本=" << QCoreApplication::applicationVersion()
+                        << "进程=" << QCoreApplication::applicationPid()
+                        << "级别=" << Logging::levelName(Logging::minimumLevel())
+                        << "日志文件=" << Logging::currentLogPath()
+                        << "数据目录=" << StoragePaths::dataDir()
+                        << "操作系统=" << QSysInfo::prettyProductName()
+                        << "Qt=" << qVersion();
+    MVP_LOG_INFO(lcApp) << "单实例锁已获取，数据目录：" << StoragePaths::dataDir()
+                        << "激活服务名：" << activationServerName();
 
     if (recoverInterruptedUpdate()) {
-        flushLogFile();
+        Logging::flush();
         return 0;
     }
 
@@ -490,7 +332,7 @@ int main(int argc, char *argv[])
 
     // 即使没有新日志，也按秒把 INFO/DEBUG 缓冲落盘，方便现场实时看日志。
     QTimer logFlushTimer;
-    QObject::connect(&logFlushTimer, &QTimer::timeout, &app, [] { flushLogFile(); });
+    QObject::connect(&logFlushTimer, &QTimer::timeout, &app, [] { Logging::flush(); });
     logFlushTimer.start(1000);
 
     // Fusion 对样式表的支持最完整，Windows 原生风格会覆盖掉部分 QSS 效果
@@ -507,9 +349,9 @@ int main(int argc, char *argv[])
     QLocalServer activationServer;
     QLocalServer::removeServer(activationServerName());
     if (activationServer.listen(activationServerName()))
-        qInfo() << "单实例激活服务已监听：" << activationServerName();
+        MVP_LOG_INFO(lcApp) << "单实例激活服务已监听：" << activationServerName();
     else
-        qWarning() << "单实例激活服务启动失败：" << activationServer.errorString()
+        MVP_LOG_WARNING(lcApp) << "单实例激活服务启动失败：" << activationServer.errorString()
                    << "服务名：" << activationServerName();
     QObject::connect(&activationServer, &QLocalServer::newConnection, &app, [&] {
         while (activationServer.hasPendingConnections()) {
@@ -590,5 +432,10 @@ int main(int argc, char *argv[])
     filesToOpen.append(pendingOpenFiles);
     if (!filesToOpen.isEmpty())
         window.openLocalFiles(filesToOpen);
+
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [] {
+        MVP_LOG_INFO(lcApp) << "程序退出，准备刷新日志";
+        Logging::flush();
+    });
     return app.exec();
 }

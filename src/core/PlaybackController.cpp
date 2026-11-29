@@ -1,4 +1,5 @@
 #include "core/PlaybackController.h"
+#include "util/Logging.h"
 
 #include "cache/MediaCache.h"
 #include "net/HttpClient.h"
@@ -53,9 +54,9 @@ PlaybackController::PlaybackController(QObject *parent)
                Qt::BlockingQueuedConnection);
     m_proxyReady = invoked && startResult;
     if (!m_proxyReady)
-        qCWarning(lcPlayer) << "流转服务不可用，在线播放可能因 403 失败";
+        MVP_LOG_WARNING(lcPlayer) << "流转服务不可用，在线播放可能因 403 失败";
     else
-        qCInfo(lcPlayer) << "流转代理已运行在独立线程";
+        MVP_LOG_INFO(lcPlayer) << "流转代理已运行在独立线程";
 
     m_player->setAudioOutput(m_audio);
     setVolumePercent(60);
@@ -90,7 +91,7 @@ PlaybackController::PlaybackController(QObject *parent)
             && m_resumeAttemptCount > 0) {
             const qint64 target = m_pendingResumeMs;
             if (resumeTargetReached(position, target)) {
-                qCInfo(lcPlayer) << "视频进度已恢复" << currentItem().displayName()
+                MVP_LOG_INFO(lcPlayer) << "视频进度已恢复" << currentItem().displayName()
                                  << position;
                 clearPendingResume();
             } else {
@@ -141,7 +142,7 @@ PlaybackController::PlaybackController(QObject *parent)
                 // 而不是在本次运行内一直复用同一个失效地址。
                 if (m_pageResolver != nullptr)
                     m_pageResolver->invalidate(failedItem.url);
-                qCWarning(lcPlayer) << "播放出错：" << text << "条目" << failedItem.displayName()
+                MVP_LOG_WARNING(lcPlayer) << "播放出错：" << text << "条目" << failedItem.displayName()
                                     << "源" << failedItem.sourceId << "地址"
                                     << HttpClient::redactUrl(preferredPlaybackUrl(failedItem));
 
@@ -157,7 +158,7 @@ PlaybackController::PlaybackController(QObject *parent)
                 // 不是“这一条根本打不开”。此时自动 next 会表现为“没播完就跳歌”，
                 // 因此停在当前曲目并保留错误提示，让用户自己决定重试或换歌。
                 if (m_playAttemptStarted) {
-                    qCWarning(lcPlayer) << "播放中途失败，保留当前曲目，不自动切歌";
+                    MVP_LOG_WARNING(lcPlayer) << "播放中途失败，保留当前曲目，不自动切歌";
                     m_playAttemptStarted = false;
                     m_player->stop();
                     return;
@@ -168,14 +169,14 @@ PlaybackController::PlaybackController(QObject *parent)
                 if (++m_consecutiveErrors < rowCount()) {
                     QTimer::singleShot(0, this, &PlaybackController::next);
                 } else {
-                    qCWarning(lcPlayer) << "连续播放失败" << m_consecutiveErrors << "次，停止自动跳过";
+                    MVP_LOG_WARNING(lcPlayer) << "连续播放失败" << m_consecutiveErrors << "次，停止自动跳过";
                     m_player->stop();
                 }
             });
 
     connect(m_proxy, &StreamProxy::sourceUnavailable, this,
             [this](const QUrl &upstream, const QString &contentType, int statusCode) {
-                qCWarning(lcPlayer) << "音源不可用：" << HttpClient::redactUrl(upstream)
+                MVP_LOG_WARNING(lcPlayer) << "音源不可用：" << HttpClient::redactUrl(upstream)
                                    << "状态" << statusCode << "类型" << contentType;
                 // 只记录原因，不在这里 emit：QMediaPlayer 随后一定会发 errorOccurred，
                 // 否则同一次失败会在界面弹两次。状态码和 Content-Type 一起展示，
@@ -226,10 +227,10 @@ void PlaybackController::shutdownStreamProxy()
                },
                Qt::QueuedConnection);
     if (!queued)
-        qCWarning(lcPlayer) << "无法投递流转代理关闭任务，线程保持运行";
+        MVP_LOG_WARNING(lcPlayer) << "无法投递流转代理关闭任务，线程保持运行";
 
     if (!proxyThread->wait(3000)) {
-        qCWarning(lcPlayer) << "流转代理线程未在 3 秒内退出，放弃强制终止";
+        MVP_LOG_WARNING(lcPlayer) << "流转代理线程未在 3 秒内退出，放弃强制终止";
         proxyThread->setParent(nullptr);
         // 线程析构会 delete 仍属于该线程的 StreamProxy；这里让线程在真正
         // 退出后再自删，避免 PlaybackController 重建后遗留一个无人回收的
@@ -368,7 +369,7 @@ bool PlaybackController::tryResolvePageMedia(int row, int serial, bool autoAdvan
     if (m_pageResolver->cachedMediaUrl(requestItem.url, &cached))
         return false;
 
-    qCInfo(lcPlayer) << "播放前解析网页播放页" << requestItem.displayName()
+    MVP_LOG_INFO(lcPlayer) << "播放前解析网页播放页" << requestItem.displayName()
                      << HttpClient::redactUrl(requestItem.url);
     m_pageResolver->resolve(requestItem, [this, serial, row, autoAdvance](
                                                 const MediaItem &resolved,
@@ -376,7 +377,7 @@ bool PlaybackController::tryResolvePageMedia(int row, int serial, bool autoAdvan
         if (serial != m_pageResolveSerial)
             return;
         if (!error.isEmpty()) {
-            qCWarning(lcPlayer) << "网页播放页解析失败" << error
+            MVP_LOG_WARNING(lcPlayer) << "网页播放页解析失败" << error
                                 << HttpClient::redactUrl(resolved.url);
             // 失败时不能继续把 HTML 当视频流交给播放器：先切到该行并清空
             // source，错误弹窗才能按“刚点的条目”匹配到，而不是沿用上一首。
@@ -386,7 +387,7 @@ bool PlaybackController::tryResolvePageMedia(int row, int serial, bool autoAdvan
             emit errorOccurred(tr("无法播放：%1").arg(error));
             return;
         }
-        qCInfo(lcPlayer) << "网页播放页解析完成" << resolved.displayName()
+        MVP_LOG_INFO(lcPlayer) << "网页播放页解析完成" << resolved.displayName()
                          << HttpClient::redactUrl(resolved.url);
         playRowInternal(row, autoAdvance);
     });
@@ -411,7 +412,7 @@ bool PlaybackController::tryNextFallback()
     }
 
     m_forcedNextUrl = m_fallbackUrls.takeFirst();
-    qCInfo(lcPlayer) << "主线路启动失败，改用备用线路："
+    MVP_LOG_INFO(lcPlayer) << "主线路启动失败，改用备用线路："
                      << HttpClient::redactUrl(m_forcedNextUrl)
                      << "剩余" << m_fallbackUrls.size() << "条"
                      << "条目" << current.displayName();
@@ -500,7 +501,7 @@ void PlaybackController::playRowInternal(int row, bool autoAdvance)
         m_pendingResumeIdentity = mediaIdentity(item);
         m_resumeAttemptCount = 0;
         m_resumeClock.start();
-        qCInfo(lcPlayer) << "准备恢复视频进度" << item.displayName() << item.positionMs;
+        MVP_LOG_INFO(lcPlayer) << "准备恢复视频进度" << item.displayName() << item.positionMs;
     }
 
     // 加载优先级：本地文件 > 完整本地缓存 > 断点续传缓存 > 网络。
@@ -515,7 +516,7 @@ void PlaybackController::playRowInternal(int row, bool autoAdvance)
     if (playbackItem.online
         && !NetworkAddressPolicy::allowsMediaTarget(playbackUrl, playbackItem.sourceOrigin)) {
         const QString reason = tr("媒体地址指向本机或内网，已拒绝播放");
-        qCWarning(lcPlayer) << reason << HttpClient::redactUrl(playbackUrl)
+        MVP_LOG_WARNING(lcPlayer) << reason << HttpClient::redactUrl(playbackUrl)
                             << "源站" << playbackItem.sourceOrigin.toString();
         emit errorOccurred(reason);
         m_player->setSource(QUrl());
@@ -569,7 +570,7 @@ void PlaybackController::playRowInternal(int row, bool autoAdvance)
     m_player->setSource(source);
     m_player->play();
     m_sourcePlayRequested = true;
-    qCInfo(lcPlayer) << "开始播放" << row << item.displayName() << sourceKind
+    MVP_LOG_INFO(lcPlayer) << "开始播放" << row << item.displayName() << sourceKind
                      << HttpClient::redactUrl(source);
     emit currentItemChanged(item, row);
 }
@@ -667,7 +668,7 @@ void PlaybackController::seek(qint64 ms)
     // 这里只记录用户最后一次目标，等媒体真正可定位时再执行一次。
     if (!m_mediaReady) {
         m_deferredSeekMs = ms;
-        qCInfo(lcPlayer) << "媒体未就绪，暂存定位目标" << ms;
+        MVP_LOG_INFO(lcPlayer) << "媒体未就绪，暂存定位目标" << ms;
         return;
     }
 
@@ -812,7 +813,7 @@ void PlaybackController::onMediaStatusChanged(QMediaPlayer::MediaStatus status)
     if (expectedDuration > 0 && endPosition + 5000 < expectedDuration) {
         if (m_earlyEndRecoveries < 3) {
             ++m_earlyEndRecoveries;
-            qCWarning(lcPlayer) << "提前结束，疑似源被截断" << finishedItem.displayName()
+            MVP_LOG_WARNING(lcPlayer) << "提前结束，疑似源被截断" << finishedItem.displayName()
                                 << "位置" << endPosition << "总时长" << expectedDuration
                                 << "第" << m_earlyEndRecoveries << "次续播";
             const QString finishedIdentity = mediaIdentity(finishedItem);
@@ -828,7 +829,7 @@ void PlaybackController::onMediaStatusChanged(QMediaPlayer::MediaStatus status)
                 m_player->play();
             });
         } else {
-            qCWarning(lcPlayer) << "多次原地续播仍提前结束，停止并保留当前曲目";
+            MVP_LOG_WARNING(lcPlayer) << "多次原地续播仍提前结束，停止并保留当前曲目";
             m_player->stop();
         }
         return;
@@ -881,7 +882,7 @@ void PlaybackController::saveCurrentVideoPosition()
     // 用专用入口写进度：updateItem 是“搜索刷新”，按设计不碰 positionMs，
     // 之前把进度塞进 updateItem 会被静默丢弃，导致只有退出时才像保存了。
     if (m_playlist->updatePlaybackPosition(m_row, savedPosition, duration)) {
-        qCInfo(lcPlayer) << "已写入列表视频进度" << item.displayName() << savedPosition;
+        MVP_LOG_INFO(lcPlayer) << "已写入列表视频进度" << item.displayName() << savedPosition;
         emit currentItemPositionUpdated(m_row);
     }
 }
@@ -940,13 +941,13 @@ void PlaybackController::applyPendingResume()
     // 判定恢复成功，新 source 会从 0 播放并覆盖真实进度。
     const qint64 position = m_player->position();
     if (m_resumeAttemptCount > 0 && resumeTargetReached(position, target)) {
-        qCInfo(lcPlayer) << "视频进度已恢复" << item.displayName() << position;
+        MVP_LOG_INFO(lcPlayer) << "视频进度已恢复" << item.displayName() << position;
         clearPendingResume();
         return;
     }
 
     if (m_resumeClock.isValid() && m_resumeClock.elapsed() > 15000) {
-        qCWarning(lcPlayer) << "视频进度恢复超时，放弃并从头播放"
+        MVP_LOG_WARNING(lcPlayer) << "视频进度恢复超时，放弃并从头播放"
                             << item.displayName() << "目标" << target
                             << "当前" << position;
         clearPendingResume();
@@ -954,7 +955,7 @@ void PlaybackController::applyPendingResume()
     }
 
     ++m_resumeAttemptCount;
-    qCInfo(lcPlayer) << "请求恢复视频进度" << item.displayName() << target
+    MVP_LOG_INFO(lcPlayer) << "请求恢复视频进度" << item.displayName() << target
                      << "第" << m_resumeAttemptCount << "次";
     seek(target);
     // 不在 seek() 里清任务：由 positionChanged 确认真正到达目标；

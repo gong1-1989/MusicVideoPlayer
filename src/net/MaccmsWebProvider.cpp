@@ -1,6 +1,7 @@
 /// @file MaccmsWebProvider.cpp
 /// @brief 苹果 CMS 网页影视源：站点探测、多策略搜索、详情解析与并发取直链。
 #include "net/MaccmsWebProvider.h"
+#include "util/Logging.h"
 
 #include "net/HttpClient.h"
 #include "net/NetLimits.h"
@@ -509,7 +510,7 @@ void MaccmsWebProvider::requestHtml(
                       // 先判 HTTP 状态再读正文：404/500 的大错误页不应先被
                       // 读进内存，也不该让“超过上限”覆盖真实状态码。
                       if (!HttpClient::isHttpSuccess(reply)) {
-                          qCDebug(lcWeb) << "请求失败"
+                          MVP_LOG_DEBUG(lcWeb) << "请求失败"
                                        << HttpClient::redactUrl(reply->url())
                                        << HttpClient::describeError(reply);
                           reply->deleteLater();
@@ -520,7 +521,7 @@ void MaccmsWebProvider::requestHtml(
                       const QByteArray raw =
                           HttpClient::readAllLimited(reply, NetLimits::kHtmlBytes, &tooLarge);
                       if (tooLarge) {
-                          qCWarning(lcWeb) << "页面超过" << NetLimits::kHtmlBytes
+                          MVP_LOG_WARNING(lcWeb) << "页面超过" << NetLimits::kHtmlBytes
                                            << "字节上限："
                                            << HttpClient::redactUrl(reply->url());
                           reply->deleteLater();
@@ -528,7 +529,7 @@ void MaccmsWebProvider::requestHtml(
                           return;
                       }
                       if (raw.isEmpty()) {
-                          qCDebug(lcWeb) << "页面为空："
+                          MVP_LOG_DEBUG(lcWeb) << "页面为空："
                                        << HttpClient::redactUrl(reply->url());
                           reply->deleteLater();
                           callback(false, QString());
@@ -653,7 +654,7 @@ void MaccmsWebProvider::trySuggest()
                           return;
                       }
                       self->m_suggestUsed = true;
-                      qCInfo(lcWeb) << "suggest 命中" << self->m_candidates.size() << "条"
+                      MVP_LOG_INFO(lcWeb) << "suggest 命中" << self->m_candidates.size() << "条"
                                  << self->m_root;
                       if (self->m_validationMode) {
                           self->finishCandidateValidation();
@@ -878,7 +879,7 @@ void MaccmsWebProvider::afterSearch(const QString &html, int strategy)
             break;
     }
 
-    qCInfo(lcWeb) << "网页源搜索命中" << m_candidates.size() << "条" << m_root;
+    MVP_LOG_INFO(lcWeb) << "网页源搜索命中" << m_candidates.size() << "条" << m_root;
     if (m_validationMode) {
         finishCandidateValidation();
         return;
@@ -923,7 +924,7 @@ void MaccmsWebProvider::finishCandidateValidation()
         item.online = true;
         m_slots.append(qMakePair(i, item));
     }
-    qCInfo(lcWeb) << "网页源试搜命中" << m_slots.size() << "条" << m_root;
+    MVP_LOG_INFO(lcWeb) << "网页源试搜命中" << m_slots.size() << "条" << m_root;
     finish(QString());
 }
 
@@ -1049,7 +1050,7 @@ void MaccmsWebProvider::processJob(const QSharedPointer<Job> &job)
             self->finishJob(job, false, MediaItem(), tr("详情页里没有播放入口"));
             return;
         }
-        qCInfo(lcWeb) << "详情解析" << job->candidate.title << "线路"
+        MVP_LOG_INFO(lcWeb) << "详情解析" << job->candidate.title << "线路"
                    << job->candidate.playLines.size();
         job->lineIndex = 0;
         self->processPlay(job);
@@ -1325,7 +1326,7 @@ void MaccmsWebProvider::deliverMedia(const QSharedPointer<Job> &job, const QUrl 
     if (item.quality.isEmpty())
         item.quality = inferQuality(item.title, MediaType::Video);
 
-    qCInfo(lcWeb) << "取到直链" << item.title << HttpClient::redactUrl(media);
+    MVP_LOG_INFO(lcWeb) << "取到直链" << item.title << HttpClient::redactUrl(media);
     finishJob(job, true, item);
 }
 
@@ -1346,7 +1347,7 @@ void MaccmsWebProvider::finishJob(const QSharedPointer<Job> &job, bool ok, const
         ++m_filtered;
         if (m_firstFailure.isEmpty())
             m_firstFailure = reason;
-        qCInfo(lcWeb) << "跳过" << job->candidate.title << reason;
+        MVP_LOG_INFO(lcWeb) << "跳过" << job->candidate.title << reason;
     }
     // 已完成一条就发一次当前快照：网页源详情/播放页并发抓取，
     // 不能等最慢的那条线路结束才把已经拿到的直链交给界面。
@@ -1392,7 +1393,7 @@ void MaccmsWebProvider::finish(const QString &error)
     for (const QPair<int, MediaItem> &slot : m_slots)
         m_items.append(slot.second);
 
-    qCInfo(lcWeb) << "网页源" << m_config.id << "结果" << m_items.size() << "条，跳过"
+    MVP_LOG_INFO(lcWeb) << "网页源" << m_config.id << "结果" << m_items.size() << "条，跳过"
                   << m_filtered << "条" << (error.isEmpty() ? QStringLiteral("成功") : error);
     emit finished(m_config.id, m_items, m_filtered, error);
 }

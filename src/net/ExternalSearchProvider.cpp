@@ -1,6 +1,7 @@
 /// @file ExternalSearchProvider.cpp
 /// @brief 外部命令解析器搜索源的进程管理与输出解析实现。
 #include "net/ExternalSearchProvider.h"
+#include "util/Logging.h"
 #include "net/NetLimits.h"
 #include "util/NetworkAddressPolicy.h"
 
@@ -133,7 +134,7 @@ void ExternalSearchProvider::search(const QString &keyword, int limit)
     const int timeoutMs = m_config.timeoutMs > 0 ? m_config.timeoutMs : 8000;
     m_timer->start(qMax(1000, timeoutMs));
 
-    qCInfo(lcExternal) << "启动外部解析器" << m_config.command << arguments;
+    MVP_LOG_INFO(lcExternal) << "启动外部解析器" << m_config.command << arguments;
     m_process->start(resolveCommand(m_config.command), arguments);
 }
 
@@ -200,7 +201,7 @@ void ExternalSearchProvider::parseOutput(const QByteArray &output)
     const QJsonDocument document = QJsonDocument::fromJson(output, &parseError);
     if (parseError.error != QJsonParseError::NoError) {
         // 解析器输出可能包含带签名的 streamUrl，失败日志只记录大小和错误位置。
-        qCWarning(lcExternal) << "解析器输出不是 JSON：输出" << output.size()
+        MVP_LOG_WARNING(lcExternal) << "解析器输出不是 JSON：输出" << output.size()
                               << "字节，错误" << parseError.errorString()
                               << "位置" << parseError.offset;
         finish(tr("解析器输出不是 JSON"));
@@ -278,7 +279,7 @@ void ExternalSearchProvider::parseOutput(const QByteArray &output)
         result.append(item);
     }
 
-    qCInfo(lcExternal) << m_config.id << "外部解析器返回" << result.size() << "条，过滤"
+    MVP_LOG_INFO(lcExternal) << m_config.id << "外部解析器返回" << result.size() << "条，过滤"
                        << m_filtered << "条";
     // 先置完成位再发信号：finished 的同步槽可能立刻发起第二次搜索，
     // 旧顺序会看到 m_done=false，造成重入或旧输出覆盖新搜索。

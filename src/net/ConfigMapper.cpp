@@ -1,6 +1,7 @@
 /// @file ConfigMapper.cpp
 /// @brief 配置驱动搜索源的 JSON 映射纯函数实现。
 #include "net/ConfigMapper.h"
+#include "util/Logging.h"
 
 #include "util/HtmlText.h"
 #include "util/NetworkAddressPolicy.h"
@@ -103,7 +104,7 @@ bool ruleMatchesAtDepth(const QJsonValue &item, const QJsonObject &rule, int dep
     if (rule.isEmpty())
         return false;
     if (depth > kMaxRuleDepth) {
-        qCWarning(lcMapper) << "规则嵌套超过" << kMaxRuleDepth << "层，按不匹配处理";
+        MVP_LOG_WARNING(lcMapper) << "规则嵌套超过" << kMaxRuleDepth << "层，按不匹配处理";
         return false;
     }
 
@@ -162,7 +163,7 @@ bool ruleMatchesAtDepth(const QJsonValue &item, const QJsonObject &rule, int dep
     if (op == QLatin1String("contains"))
         return actual.toString().contains(expected.toString(), Qt::CaseInsensitive);
 
-    qCWarning(lcMapper) << "未知的过滤操作符：" << op;
+    MVP_LOG_WARNING(lcMapper) << "未知的过滤操作符：" << op;
     return false;
 }
 

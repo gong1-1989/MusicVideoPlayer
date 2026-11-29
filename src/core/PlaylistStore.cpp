@@ -1,6 +1,7 @@
 /// @file PlaylistStore.cpp
 /// @brief 播放列表主文件/快照的读写、损坏恢复与保存阻断实现。
 #include "core/PlaylistStore.h"
+#include "util/Logging.h"
 #include "storage/StoragePaths.h"
 
 #include <QDateTime>
@@ -75,7 +76,7 @@ bool writeFile(const QString &path, const QByteArray &payload)
         }
     }
 
-    qCWarning(lcStore) << "播放列表写入失败：" << path << "：" << lastError;
+    MVP_LOG_WARNING(lcStore) << "播放列表写入失败：" << path << "：" << lastError;
     return false;
 }
 
@@ -257,7 +258,7 @@ LoadResult loadAll()
                 : QStringLiteral(
                       "播放列表文件超过 32MB 上限，未加载；为避免覆盖，当前禁止保存。文件：%1")
                       .arg(primary);
-            qCCritical(lcStore) << "播放列表未能读取，禁止保存：" << primary << "：" << read.error;
+            MVP_LOG_ERROR(lcStore) << "播放列表未能读取，禁止保存：" << primary << "：" << read.error;
             return result;
         }
 
@@ -268,13 +269,13 @@ LoadResult loadAll()
             result.message = QStringLiteral(
                 "播放列表读取失败，且无法备份原文件；为避免覆盖，当前禁止保存。文件：%1")
                 .arg(primary);
-            qCCritical(lcStore) << "播放列表读取失败且无法备份，禁止保存：" << primary
+            MVP_LOG_ERROR(lcStore) << "播放列表读取失败且无法备份，禁止保存：" << primary
                                 << "：" << read.error;
             return result;
         }
 
         result.corruptBackupPath = corrupt;
-        qCWarning(lcStore) << "播放列表无法读取，原文件已备份为" << corrupt
+        MVP_LOG_WARNING(lcStore) << "播放列表无法读取，原文件已备份为" << corrupt
                            << "，原因：" << read.error;
     } else {
         result.fileMissing = true;
@@ -293,7 +294,7 @@ LoadResult loadAll()
                 "播放列表主文件不可用，已从最近一次成功保存的快照恢复：音乐 %1 首，视频 %2 个")
                 .arg(result.music.size())
                 .arg(result.video.size());
-            qCInfo(lcStore) << "播放列表已从快照恢复：" << snapshot;
+            MVP_LOG_INFO(lcStore) << "播放列表已从快照恢复：" << snapshot;
             return result;
         }
         // 主文件不可用、快照也存在但读不了（占用/权限/超限）时，快照仍可能
@@ -305,7 +306,7 @@ LoadResult loadAll()
                 "播放列表主文件不可用，且最近一次快照无法读取；为避免覆盖最后一份有效数据，"
                 "当前禁止保存。主文件：%1；快照：%2（%3）")
                 .arg(primary, snapshot, read.error);
-            qCCritical(lcStore) << "播放列表快照未能读取，禁止保存：" << snapshot
+            MVP_LOG_ERROR(lcStore) << "播放列表快照未能读取，禁止保存：" << snapshot
                                 << "：" << read.error;
             return result;
         }
@@ -325,11 +326,11 @@ LoadResult loadAll()
                       "播放列表快照内容损坏，已备份为 %1；当前显示空列表，"
                       "为避免写入空文件，已禁止保存。")
                       .arg(corrupt);
-            qCCritical(lcStore) << "播放列表快照损坏，禁止保存：" << snapshot
+            MVP_LOG_ERROR(lcStore) << "播放列表快照损坏，禁止保存：" << snapshot
                                 << "：" << read.error;
             return result;
         }
-        qCWarning(lcStore) << "播放列表快照也无法读取：" << snapshot
+        MVP_LOG_WARNING(lcStore) << "播放列表快照也无法读取：" << snapshot
                            << "，原因：" << read.error;
     }
 
@@ -371,16 +372,16 @@ bool saveAll(const QVector<MediaItem> &music, const QVector<MediaItem> &video)
 
     const QString primary = primaryPath();
     if (!writeFile(primary, payload)) {
-        qCWarning(lcStore) << "播放列表保存失败：" << primary;
+        MVP_LOG_WARNING(lcStore) << "播放列表保存失败：" << primary;
         return false;
     }
 
     // 主文件写成功后再刷新快照；快照失败不影响本次主文件已经落盘。
     const QString snapshot = snapshotPath();
     if (!writeFile(snapshot, payload))
-        qCWarning(lcStore) << "播放列表快照写入失败：" << snapshot;
+        MVP_LOG_WARNING(lcStore) << "播放列表快照写入失败：" << snapshot;
 
-    qCInfo(lcStore) << "播放列表已保存（音乐" << music.size() << "条、视频" << video.size()
+    MVP_LOG_INFO(lcStore) << "播放列表已保存（音乐" << music.size() << "条、视频" << video.size()
                     << "条）到" << primary;
     return true;
 }
@@ -406,13 +407,13 @@ bool resetAfterCorruption(QString *backedUpPaths)
         return false;
 
     if (!saveAll({}, {})) {
-        qCWarning(lcStore) << "重建空播放列表失败，损坏文件备份已保留";
+        MVP_LOG_WARNING(lcStore) << "重建空播放列表失败，损坏文件备份已保留";
         return false;
     }
 
     if (backedUpPaths != nullptr)
         *backedUpPaths = moved.join(QLatin1Char('\n'));
-    qCInfo(lcStore) << "用户确认清空损坏播放列表，备份路径：" << moved;
+    MVP_LOG_INFO(lcStore) << "用户确认清空损坏播放列表，备份路径：" << moved;
     return true;
 }
 

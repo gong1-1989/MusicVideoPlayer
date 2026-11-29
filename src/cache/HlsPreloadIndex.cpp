@@ -1,4 +1,5 @@
 #include "cache/HlsPreloadIndex.h"
+#include "util/Logging.h"
 
 #include "media/MediaItem.h"
 
@@ -190,7 +191,7 @@ void HlsPreloadIndex::clearTrack(const QString &targetPath)
     }
     source.close();
     if (!target.commit())
-        qCWarning(lcPreloadIndex) << "重写 HLS 预加载索引失败：" << m_journalPath;
+        MVP_LOG_WARNING(lcPreloadIndex) << "重写 HLS 预加载索引失败：" << m_journalPath;
 }
 
 bool HlsPreloadIndex::find(const QString &identity, const QUrl &url, const QByteArray &range,

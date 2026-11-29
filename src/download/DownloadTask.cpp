@@ -1,6 +1,7 @@
 /// @file DownloadTask.cpp
 /// @brief 单文件下载任务实现：直链续传、HLS 分片合并、长度校验与临时文件提交。
 #include "download/DownloadTask.h"
+#include "util/Logging.h"
 
 #include "core/FileNameUtils.h"
 #include "media/MediaItem.h"
@@ -142,7 +143,7 @@ bool DownloadTask::openTargetFile()
     if (actual < m_bytesWritten) {
         // 状态文件和实际临时文件不一致时不能盲目续传；必须真正截断，
         // 否则新响应比旧文件短时尾部会残留，最终长度校验还会通过。
-        qCWarning(lcDownload) << "临时文件比续传点短，改为从头下载 actual=" << actual
+        MVP_LOG_WARNING(lcDownload) << "临时文件比续传点短，改为从头下载 actual=" << actual
                               << "resume=" << m_bytesWritten;
         if (!m_file->resize(0)) {
             fail(tr("无法清空临时文件：%1").arg(m_file->errorString()), true);
@@ -204,7 +205,7 @@ bool DownloadTask::restartFromZeroAfterRangeMismatch(const QString &reason)
     if (m_restartedFromZero)
         return false;
     m_restartedFromZero = true;
-    qCWarning(lcDownload) << "续传响应与本地进度不一致，改为从头重试：" << reason;
+    MVP_LOG_WARNING(lcDownload) << "续传响应与本地进度不一致，改为从头重试：" << reason;
 
     if (!m_reply.isNull()) {
         QNetworkReply *reply = m_reply.data();
@@ -346,7 +347,7 @@ bool DownloadTask::switchToNextSource(QNetworkReply *reply, const QString &reaso
         if (m_isHls && !looksLikeHls(candidate))
             continue;
 
-        qCWarning(lcDownload) << "下载地址不可用，切换备用线路：" << reason
+        MVP_LOG_WARNING(lcDownload) << "下载地址不可用，切换备用线路：" << reason
                               << HttpClient::redactUrl(m_url) << "->"
                               << HttpClient::redactUrl(candidate);
         if (reply != nullptr) {
@@ -495,7 +496,7 @@ void DownloadTask::onHeaders(QNetworkReply *reply)
                 m_reply = nullptr;
                 reply->deleteLater();
                 m_expectedBytes = total;
-                qCInfo(lcDownload) << "续传点已到文件末尾，直接提交临时文件" << total;
+                MVP_LOG_INFO(lcDownload) << "续传点已到文件末尾，直接提交临时文件" << total;
                 commitFile();
                 return;
             }
@@ -640,13 +641,13 @@ void DownloadTask::beginDirectMediaReply(QNetworkReply *reply,
             m_expectedBytes = total >= 0
                 ? total
                 : (end >= 0 ? end + 1 : -1);
-            qCInfo(lcDownload) << "从已有临时文件续传，偏移" << m_bytesWritten;
+            MVP_LOG_INFO(lcDownload) << "从已有临时文件续传，偏移" << m_bytesWritten;
         } else {
             // 服务器忽略 Range，只能从头写；清空临时文件避免前半段重复。
             resetTargetFile();
             if (m_done)
                 return;
-            qCWarning(lcDownload) << "服务器不支持 Range，已从头重新下载";
+            MVP_LOG_WARNING(lcDownload) << "服务器不支持 Range，已从头重新下载";
             m_expectedBytes = (length.isValid() && identityEncoding)
                                   ? length.toLongLong()
                                   : -1;
@@ -750,7 +751,7 @@ void DownloadTask::onPlaylistFinished(QNetworkReply *reply)
         return;
     }
 
-    qCInfo(lcDownload) << "HLS 播放列表解析完成，分片数：" << m_hls.segments.size();
+    MVP_LOG_INFO(lcDownload) << "HLS 播放列表解析完成，分片数：" << m_hls.segments.size();
 
     const QString fingerprint = computePlaylistFingerprint();
     emit playlistFingerprint(fingerprint);
@@ -759,7 +760,7 @@ void DownloadTask::onPlaylistFinished(QNetworkReply *reply)
     // 续传必须属于同一份分片结构。旧状态没有指纹时不能冒险拼接；
     // CDN 重新切片/换码率后，即使分片数没变，旧前缀和新分片也可能不是同一时间线。
     if (resumeIndex > 0 && m_resumeFingerprint != fingerprint) {
-        qCWarning(lcDownload) << "HLS 分片结构已变化，改为从头下载 resume=" << resumeIndex
+        MVP_LOG_WARNING(lcDownload) << "HLS 分片结构已变化，改为从头下载 resume=" << resumeIndex
                               << "fingerprintChanged=" << !m_resumeFingerprint.isEmpty();
         resetTargetFile();
         if (m_done)
@@ -767,7 +768,7 @@ void DownloadTask::onPlaylistFinished(QNetworkReply *reply)
         resumeIndex = 0;
         m_hls.resumeSegmentIndex = 0;
     } else if (resumeIndex > m_hls.segments.size()) {
-        qCWarning(lcDownload) << "播放列表分片数少于续传序号，改为从头下载 resume="
+        MVP_LOG_WARNING(lcDownload) << "播放列表分片数少于续传序号，改为从头下载 resume="
                               << resumeIndex << "count=" << m_hls.segments.size();
         resetTargetFile();
         if (m_done)
@@ -1087,7 +1088,7 @@ void DownloadTask::startSegmentRequest(const HlsDownloadSession::Segment &segmen
     }
     const QUrl policyOrigin = mappedToLocalProxy ? QUrl() : m_originUrl;
     if (mappedToLocalProxy) {
-        qCDebug(lcDownload) << "HLS 分片改走本机流转代理，跳过代理地址的源站校验："
+        MVP_LOG_DEBUG(lcDownload) << "HLS 分片改走本机流转代理，跳过代理地址的源站校验："
                             << HttpClient::redactUrl(requestUrl);
     }
     m_http->stream(requestUrl, segment.range, headers, [self, segment, segmentToken](QNetworkReply *reply) {
@@ -1250,7 +1251,7 @@ bool DownloadTask::retrySegmentAfterTransientFailure(const QString &reason)
 
     const int delayMs =
         kHlsSegmentRetryBaseDelayMs * (1 << (m_hls.segmentAttempt - 1));
-    qCWarning(lcDownload) << "HLS 分片瞬时失败，准备第" << m_hls.segmentAttempt
+    MVP_LOG_WARNING(lcDownload) << "HLS 分片瞬时失败，准备第" << m_hls.segmentAttempt
                           << "次重试：" << reason
                           << "分片" << HttpClient::redactUrl(m_hls.currentSegment.url);
     const HlsDownloadSession::Segment segment = m_hls.currentSegment;
@@ -1338,7 +1339,7 @@ void DownloadTask::onSegmentKeyFinished(QNetworkReply *reply,
 
     m_hls.keyCache.insert(cacheKey, key);
     m_hls.currentKey = key;
-    qCInfo(lcDownload) << "已获取 AES-128 密钥："
+    MVP_LOG_INFO(lcDownload) << "已获取 AES-128 密钥："
                        << HttpClient::redactUrl(segment.key.url);
     ready();
 }
@@ -1670,7 +1671,7 @@ void DownloadTask::commitFile()
         return;
     }
 
-    qCInfo(lcDownload) << "下载完成，已保存到" << m_filePath
+    MVP_LOG_INFO(lcDownload) << "下载完成，已保存到" << m_filePath
                        << (m_isHls ? "（HLS 分片已合并）" : "");
     emit succeeded(m_filePath);
     finish();
@@ -1713,7 +1714,7 @@ void DownloadTask::fail(const QString &message, bool removePartial)
         QFile::remove(partialPath());
     }
 
-    qCWarning(lcDownload) << "下载失败：" << message;
+    MVP_LOG_WARNING(lcDownload) << "下载失败：" << message;
     emit failed(message);
     emit finished();
     deleteLater();

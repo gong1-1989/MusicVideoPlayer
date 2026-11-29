@@ -1,6 +1,7 @@
 /// @file SourceProbe.cpp
 /// @brief 搜索源探查器：抓首页候选入口、按规则识别接口/网页型源，并试搜验真。
 #include "net/SourceProbe.h"
+#include "util/Logging.h"
 
 #include "net/ConfigSearchProvider.h"
 #include "net/HttpClient.h"
@@ -1041,7 +1042,7 @@ void Prober::recordAttempt(const QString &url, int status, const QString &note)
     attempt.status = status;
     attempt.note = note;
     m_result.attempts.append(attempt);
-    qCInfo(lcProbe) << "试探" << status << note
+    MVP_LOG_INFO(lcProbe) << "试探" << status << note
                     << HttpClient::redactUrl(QUrl(url));
 }
 
@@ -1462,7 +1463,7 @@ void Prober::validate(const SourceConfig &config, const QString &keyword)
 /// @brief 第 pass 轮验证：失败则按诊断结果调整字段后再试。
 void Prober::startValidation(const SourceConfig &config, const QString &keyword, int pass)
 {
-    qCInfo(lcProbe) << "校验配置" << config.id << config.name << "第" << pass << "轮";
+    MVP_LOG_INFO(lcProbe) << "校验配置" << config.id << config.name << "第" << pass << "轮";
 
     ConfigSearchProvider *provider = new ConfigSearchProvider(config, m_http, this);
     m_validator = provider;
@@ -1549,7 +1550,7 @@ void Prober::startValidation(const SourceConfig &config, const QString &keyword,
                 }
                 m_validationPasses = 1;
                 m_validationNote = tr("第三关键词仍无结果，仅首轮命中，建议手工确认");
-                qCInfo(lcProbe) << config.id << "第三关键词没有命中，按首轮结果接受";
+                MVP_LOG_INFO(lcProbe) << config.id << "第三关键词没有命中，按首轮结果接受";
                 acceptConfig(config, m_validationFirstItems);
             });
     provider->search(keyword, 10);

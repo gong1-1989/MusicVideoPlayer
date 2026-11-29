@@ -1,6 +1,7 @@
 /// @file SourceRegistry.cpp
 /// @brief 搜索源配置的加载、校验、内置保护与持久化实现。
 #include "net/SourceRegistry.h"
+#include "util/Logging.h"
 #include "storage/StoragePaths.h"
 #include "util/HeaderPolicy.h"
 
@@ -694,7 +695,7 @@ bool SourceRegistry::load()
     }
 
     if (unreadable) {
-        qCWarning(lcRegistry) << m_lastError;
+        MVP_LOG_WARNING(lcRegistry) << "源操作失败：" << m_lastError;
         return false;
     }
 
@@ -708,18 +709,18 @@ bool SourceRegistry::load()
                 if (corruptBackup.isEmpty()) {
                     m_lastError = tr("源配置已损坏（%1），且无法备份原文件；未覆盖原文件。")
                                       .arg(parseErrorReason);
-                    qCWarning(lcRegistry) << m_lastError;
+                    MVP_LOG_WARNING(lcRegistry) << "源操作失败：" << m_lastError;
                     return false;
                 }
                 m_lastError = tr("源配置已损坏（%1），原文件已备份为 %2。")
                                   .arg(parseErrorReason, QFileInfo(corruptBackup).fileName());
-                qCWarning(lcRegistry) << m_lastError;
+                MVP_LOG_WARNING(lcRegistry) << "源操作失败：" << m_lastError;
             }
             selectedPath = primary;
             selectedArray = backupArray;
             restoredFromBackup = true;
             m_lastError = tr("已从最近一次成功保存的备份恢复源配置。");
-            qCInfo(lcRegistry) << m_lastError;
+            MVP_LOG_INFO(lcRegistry) << m_lastError;
         } else {
             // 备份文件存在但读不出来时，它可能是用户自定义源的最后一份数据。
             // 不能直接写预置源把 sources.json.bak 覆盖掉；先改名保留损坏内容，
@@ -729,28 +730,28 @@ bool SourceRegistry::load()
                 if (corruptBackup.isEmpty()) {
                     m_lastError = tr("源配置备份无法读取（%1），且无法备份；未覆盖原文件。")
                                       .arg(backupReason);
-                    qCWarning(lcRegistry) << m_lastError;
+                    MVP_LOG_WARNING(lcRegistry) << "源操作失败：" << m_lastError;
                     return false;
                 }
                 m_lastError = tr("源配置备份无法读取（%1），已备份为 %2。")
                                   .arg(backupReason, QFileInfo(corruptBackup).fileName());
-                qCWarning(lcRegistry) << m_lastError;
+                MVP_LOG_WARNING(lcRegistry) << "源操作失败：" << m_lastError;
             }
             if (!parseErrorReason.isEmpty()) {
                 const QString corruptBackup = backupCorruptFile(primary);
                 if (corruptBackup.isEmpty()) {
                     m_lastError = tr("源配置已损坏（%1），且无法备份原文件；未覆盖原文件。")
                                       .arg(parseErrorReason);
-                    qCWarning(lcRegistry) << m_lastError;
+                    MVP_LOG_WARNING(lcRegistry) << "源操作失败：" << m_lastError;
                     return false;
                 }
                 m_lastError = tr("源配置已损坏（%1），原文件已备份为 %2。")
                                   .arg(parseErrorReason, QFileInfo(corruptBackup).fileName());
-                qCWarning(lcRegistry) << m_lastError;
+                MVP_LOG_WARNING(lcRegistry) << "源操作失败：" << m_lastError;
             }
 
             m_sources = seedSources();
-            qCInfo(lcRegistry) << "已写入预置源：" << m_sources.size() << "个";
+            MVP_LOG_INFO(lcRegistry) << "已写入预置源：" << m_sources.size() << "个";
             const QString corruptMessage = m_lastError;
             if (!save()) {
                 if (!corruptMessage.isEmpty())
@@ -780,18 +781,18 @@ bool SourceRegistry::load()
         // 已下线的 bilibili 内置源：旧配置里残留的条目直接剔除并回写文件
         if (config.id.startsWith(QLatin1String("bilibili"))
             || config.provider.startsWith(QLatin1String("bilibili"))) {
-            qCInfo(lcRegistry) << "移除已下线源：" << config.id << config.name;
+            MVP_LOG_INFO(lcRegistry) << "移除已下线源：" << config.id << config.name;
             dirty = true;
             continue;
         }
         // 已下线的示例/试验源（web_studioslob、movie_example）一并清理。
         if (isRetiredSeedId(config.id)) {
-            qCInfo(lcRegistry) << "移除已下线示例源：" << config.id << config.name;
+            MVP_LOG_INFO(lcRegistry) << "移除已下线示例源：" << config.id << config.name;
             dirty = true;
             continue;
         }
         if (config.id.isEmpty() || seenIds.contains(config.id)) {
-            qCWarning(lcRegistry) << "重复/空 sourceId，已剔除：" << config.id << config.name;
+            MVP_LOG_WARNING(lcRegistry) << "重复/空 sourceId，已剔除：" << config.id << config.name;
             dirty = true;
             continue;
         }
@@ -802,16 +803,16 @@ bool SourceRegistry::load()
         if (builtinChanged) {
             dirty = true;
             if (protectedConfig.builtin)
-                qCWarning(lcRegistry) << "内置源 ID 被外部配置改写，已恢复预置实现："
+                MVP_LOG_WARNING(lcRegistry) << "内置源 ID 被外部配置改写，已恢复预置实现："
                                       << protectedConfig.id;
             else
-                qCWarning(lcRegistry) << "非预置源声明 builtin，已清除标记：" << config.id;
+                MVP_LOG_WARNING(lcRegistry) << "非预置源声明 builtin，已清除标记：" << config.id;
         }
         config = protectedConfig;
         seenIds.insert(config.id);
         if (!ok) {
             config.enabled = false;
-            qCWarning(lcRegistry) << "源配置无效，已停用：" << config.id << config.name;
+            MVP_LOG_WARNING(lcRegistry) << "源配置无效，已停用：" << config.id << config.name;
         }
         m_sources.append(config);
     }
@@ -829,7 +830,7 @@ bool SourceRegistry::load()
         if (!exists) {
             m_sources.append(seed);
             dirty = true;
-            qCInfo(lcRegistry) << "补入缺失的内置源：" << seed.id;
+            MVP_LOG_INFO(lcRegistry) << "补入缺失的内置源：" << seed.id;
         }
     }
     if (dirty) {
@@ -844,7 +845,7 @@ bool SourceRegistry::load()
         m_lastError = loadMessage;
     }
 
-    qCInfo(lcRegistry) << "已加载" << m_sources.size() << "个搜索源，来自" << storagePath();
+    MVP_LOG_INFO(lcRegistry) << "已加载" << m_sources.size() << "个搜索源，来自" << storagePath();
     return true;
 }
 
@@ -892,12 +893,12 @@ bool SourceRegistry::save()
         // 主文件提交成功后再刷新快照；备份失败不影响本次保存结果，
         // 但下次主文件损坏时就少了一层恢复手段，因此必须留日志。
         if (!writeTarget(backupPath()))
-            qCWarning(lcRegistry) << "源配置快照写入失败：" << backupPath();
+            MVP_LOG_WARNING(lcRegistry) << "源配置快照写入失败：" << backupPath();
         return true;
     }
 
     m_lastError = tr("无法写入源配置：%1").arg(errors.join(QStringLiteral("；")));
-    qCWarning(lcRegistry) << m_lastError;
+    MVP_LOG_WARNING(lcRegistry) << "源操作失败：" << m_lastError;
     return false;
 }
 
@@ -979,12 +980,12 @@ bool SourceRegistry::upsert(const SourceConfig &config)
 {
     if (config.id.trimmed().isEmpty()) {
         m_lastError = tr("源配置缺少 id，未保存");
-        qCWarning(lcRegistry) << m_lastError;
+        MVP_LOG_WARNING(lcRegistry) << "源操作失败：" << m_lastError;
         return false;
     }
     if (isRetiredSeedId(config.id)) {
         m_lastError = tr("示例源 %1 已下线，不能重新添加").arg(config.id);
-        qCWarning(lcRegistry) << m_lastError;
+        MVP_LOG_WARNING(lcRegistry) << "源操作失败：" << m_lastError;
         return false;
     }
 
@@ -993,9 +994,9 @@ bool SourceRegistry::upsert(const SourceConfig &config)
     bool builtinChanged = false;
     const SourceConfig safeConfig = protectBuiltinConfig(config, &builtinChanged);
     if (builtinChanged && safeConfig.builtin)
-        qCWarning(lcRegistry) << "内置源不可改写实现，已恢复预置配置：" << safeConfig.id;
+        MVP_LOG_WARNING(lcRegistry) << "内置源不可改写实现，已恢复预置配置：" << safeConfig.id;
     else if (builtinChanged)
-        qCWarning(lcRegistry) << "非预置源不能声明 builtin，已清除标记：" << safeConfig.id;
+        MVP_LOG_WARNING(lcRegistry) << "非预置源不能声明 builtin，已清除标记：" << safeConfig.id;
 
     const QVector<SourceConfig> old = m_sources;
     QVector<SourceConfig> next = m_sources;
@@ -1027,7 +1028,7 @@ bool SourceRegistry::remove(const QString &id)
         if (m_sources.at(i).id != id)
             continue;
         if (m_sources.at(i).builtin) {
-            qCWarning(lcRegistry) << "内置源不可删除：" << id;
+            MVP_LOG_WARNING(lcRegistry) << "内置源不可删除：" << id;
             return false;
         }
         const QVector<SourceConfig> old = m_sources;
@@ -1078,14 +1079,14 @@ bool SourceRegistry::replaceAll(const QVector<SourceConfig> &sources)
         const QString id = input.id.trimmed();
         if (id.isEmpty()) {
             m_lastError = tr("有源缺少 id，整表未保存");
-            qCWarning(lcRegistry) << m_lastError;
+            MVP_LOG_WARNING(lcRegistry) << "源操作失败：" << m_lastError;
             return false;
         }
         if (isRetiredSeedId(id))
             continue;
         if (ids.contains(id)) {
             m_lastError = tr("源 id 重复：%1，整表未保存").arg(id);
-            qCWarning(lcRegistry) << m_lastError;
+            MVP_LOG_WARNING(lcRegistry) << "源操作失败：" << m_lastError;
             return false;
         }
         ids.insert(id);
@@ -1093,9 +1094,9 @@ bool SourceRegistry::replaceAll(const QVector<SourceConfig> &sources)
         bool builtinChanged = false;
         SourceConfig config = protectBuiltinConfig(input, &builtinChanged);
         if (builtinChanged && config.builtin)
-            qCWarning(lcRegistry) << "内置源 ID 被改写，已恢复预置实现：" << config.id;
+            MVP_LOG_WARNING(lcRegistry) << "内置源 ID 被改写，已恢复预置实现：" << config.id;
         else if (builtinChanged)
-            qCWarning(lcRegistry) << "非预置源声明 builtin，已清除标记：" << config.id;
+            MVP_LOG_WARNING(lcRegistry) << "非预置源声明 builtin，已清除标记：" << config.id;
         next.append(config);
     }
     // 内置源不可删除：整表里漏掉的预置源按默认配置补回，避免通过整表提交绕过限制。
@@ -1104,7 +1105,7 @@ bool SourceRegistry::replaceAll(const QVector<SourceConfig> &sources)
             continue;
         next.append(seed);
         ids.insert(seed.id);
-        qCWarning(lcRegistry) << "整表提交缺少内置源，已补回：" << seed.id;
+        MVP_LOG_WARNING(lcRegistry) << "整表提交缺少内置源，已补回：" << seed.id;
     }
 
     const QVector<SourceConfig> old = m_sources;

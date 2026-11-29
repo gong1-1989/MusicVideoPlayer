@@ -1,6 +1,7 @@
 /// @file AppSettings.cpp
 /// @brief 应用设置的键名、默认值、范围收口与兼容读取实现。
 #include "settings/AppSettings.h"
+#include "util/Logging.h"
 
 #include "download/DownloadConcurrency.h"
 #include "storage/StoragePaths.h"
@@ -119,7 +120,7 @@ void migrateLegacyDownloadDirOnce()
         root.insert(QStringLiteral("download"), download);
     }
     if (!saveAppConfig(root)) {
-        qWarning() << "无法创建配置文件，下载目录暂用默认值：" << appConfigPath();
+        MVP_LOG_WARNING(lcApp) << "无法创建配置文件，下载目录暂用默认值：" << appConfigPath();
         return;
     }
 
@@ -437,7 +438,7 @@ void setDownloadDir(const QString &dir)
         root.insert(QStringLiteral("download"), download);
 
     if (!saveAppConfig(root))
-        qWarning() << "保存下载目录失败：" << appConfigPath();
+        MVP_LOG_WARNING(lcApp) << "保存下载目录失败：" << appConfigPath();
 }
 
 bool removePlaybackCacheAfterDownload()

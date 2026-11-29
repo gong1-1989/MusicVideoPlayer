@@ -1,6 +1,7 @@
 /// @file ThemeManager.cpp
 /// @brief 主题元数据、QSS 加载与字号缩放实现。
 #include "ui/ThemeManager.h"
+#include "util/Logging.h"
 
 #include "ui/WindowChrome.h"
 
@@ -107,21 +108,21 @@ void ThemeManager::loadUserThemes()
     for (const QFileInfo &info : files) {
         QFile file(info.absoluteFilePath());
         if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            qCWarning(lcTheme) << "无法读取主题配置：" << info.absoluteFilePath();
+            MVP_LOG_WARNING(lcTheme) << "无法读取主题配置：" << info.absoluteFilePath();
             continue;
         }
 
         QJsonParseError error{};
         const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &error);
         if (error.error != QJsonParseError::NoError || !doc.isObject()) {
-            qCWarning(lcTheme) << "主题配置不是合法 JSON：" << info.fileName();
+            MVP_LOG_WARNING(lcTheme) << "主题配置不是合法 JSON：" << info.fileName();
             continue;
         }
 
         const QJsonObject object = doc.object();
         const QString id = object.value(QStringLiteral("id")).toString().trimmed();
         if (!isValidThemeId(id)) {
-            qCWarning(lcTheme) << "主题 id 非法（仅允许字母数字/下划线/连字符）："
+            MVP_LOG_WARNING(lcTheme) << "主题 id 非法（仅允许字母数字/下划线/连字符）："
                                << info.fileName() << id;
             continue;
         }
@@ -131,7 +132,7 @@ void ThemeManager::loadUserThemes()
             qssName = id + QStringLiteral(".qss");
         // 只接受 JSON 同目录下的相对文件名，避免配置把样式指到任意系统路径。
         if (QFileInfo(qssName).isAbsolute() || qssName.contains(QStringLiteral(".."))) {
-            qCWarning(lcTheme) << "主题 QSS 必须是同目录相对路径：" << info.fileName();
+            MVP_LOG_WARNING(lcTheme) << "主题 QSS 必须是同目录相对路径：" << info.fileName();
             continue;
         }
         const QString qssPath = dir.filePath(qssName);
@@ -166,11 +167,11 @@ void ThemeManager::loadUserThemes()
             continue;
 
         if (!qssExists) {
-            qCWarning(lcTheme) << "主题缺少 QSS 文件，已跳过：" << info.fileName() << qssName;
+            MVP_LOG_WARNING(lcTheme) << "主题缺少 QSS 文件，已跳过：" << info.fileName() << qssName;
             continue;
         }
         m_themes.append({id, name, qssPath, fade, accent, border});
-        qCInfo(lcTheme) << "已加载用户主题：" << id << name << qssPath;
+        MVP_LOG_INFO(lcTheme) << "已加载用户主题：" << id << name << qssPath;
     }
 }
 
@@ -228,7 +229,7 @@ bool ThemeManager::apply(const QString &id)
 
     QFile file(theme.qssPath);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        qCWarning(lcTheme) << "主题样式文件缺失：" << theme.qssPath;
+        MVP_LOG_WARNING(lcTheme) << "主题样式文件缺失：" << theme.qssPath;
         return false;
     }
 
@@ -247,7 +248,7 @@ bool ThemeManager::apply(const QString &id)
         }
     }
 
-    qCInfo(lcTheme) << "已应用主题：" << theme.id
+    MVP_LOG_INFO(lcTheme) << "已应用主题：" << theme.id
                     << "界面字号：" << AppSettings::uiFontSizePx() << "px";
     emit themeChanged(theme);
     return true;

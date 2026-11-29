@@ -1,6 +1,7 @@
 /// @file PlaylistController.cpp
 /// @brief 音乐/视频两个播放列表的恢复、保存、导入、增删与右键菜单。
 #include "ui/PlaylistController.h"
+#include "util/Logging.h"
 
 #include "cache/MediaCache.h"
 #include "cache/LyricsCache.h"
@@ -269,7 +270,7 @@ void PlaylistController::restore()
     bool resetToEmpty = false;
 
     if (m_storageBlocked) {
-        qCCritical(lcPlaylist) << "播放列表未能安全读取，禁止保存：" << loadResult.message;
+        MVP_LOG_ERROR(lcPlaylist) << "播放列表未能安全读取，禁止保存：" << loadResult.message;
         // 损坏文件已被改名备份时不能再提示“原文件未被覆盖”；否则用户会去
         // 原路径找一个已经不存在的文件。
         const QString detail = loadResult.corruptBackupPath.isEmpty()
@@ -343,12 +344,12 @@ void PlaylistController::restore()
         if (imported) {
             canMarkMigrated = PlaylistStore::saveAll(music, video);
             if (canMarkMigrated) {
-                qCInfo(lcPlaylist) << "已把旧 QSettings 播放列表迁移到 Data/playlists.json";
+                MVP_LOG_INFO(lcPlaylist) << "已把旧 QSettings 播放列表迁移到 Data/playlists.json";
             } else {
                 // 迁移内容已经显示在界面里，但没写进主文件；必须标脏，
                 // 否则用户直接退出时 m_dirty 仍为 false，列表会在下次启动消失。
                 setDirty(true);
-                qCWarning(lcPlaylist) << "播放列表迁移失败，保留旧 QSettings 数据待下次重试";
+                MVP_LOG_WARNING(lcPlaylist) << "播放列表迁移失败，保留旧 QSettings 数据待下次重试";
             }
         }
         if (canMarkMigrated) {
@@ -444,7 +445,7 @@ void PlaylistController::scheduleSave()
         if (generation != m_saveGeneration)
             return;
         if (!save())
-            qCWarning(lcPlaylist) << "视频进度写入播放列表失败，等待下次保存重试";
+            MVP_LOG_WARNING(lcPlaylist) << "视频进度写入播放列表失败，等待下次保存重试";
     });
 }
 
@@ -455,7 +456,7 @@ bool PlaylistController::save()
     // 任何同步保存都让排队中的防抖保存失效。
     ++m_saveGeneration;
     if (m_storageBlocked) {
-        qCWarning(lcPlaylist) << "播放列表未能安全读取，拒绝保存";
+        MVP_LOG_WARNING(lcPlaylist) << "播放列表未能安全读取，拒绝保存";
         emit statusMessage(tr("播放列表未能安全读取，已禁止保存以避免覆盖原文件；请检查 Data/playlists.json 后重启"));
         return false;
     }
@@ -466,7 +467,7 @@ bool PlaylistController::save()
         return true;
     }
 
-    qCWarning(lcPlaylist) << "播放列表保存失败";
+    MVP_LOG_WARNING(lcPlaylist) << "播放列表保存失败";
     // 不丢用户刚做的修改：界面保留，页签标 *，右键菜单提供重试。
     setDirty(true);
     emit statusMessage(tr("播放列表保存失败：无法写入数据目录（可能是磁盘空间不足或目录不可写）；修改仍保留，可在列表右键“重试保存”"));
@@ -502,7 +503,7 @@ bool PlaylistController::retrySave()
     }
     if (!PlaylistStore::saveAll(persistentItems(m_musicModel->items()),
                                 persistentItems(m_videoModel->items()))) {
-        qCWarning(lcPlaylist) << "播放列表重试保存仍失败";
+        MVP_LOG_WARNING(lcPlaylist) << "播放列表重试保存仍失败";
         emit statusMessage(tr("播放列表仍未保存：数据目录写入失败，修改继续保留"));
         return false;
     }
@@ -730,7 +731,7 @@ void PlaylistController::addLocalFiles(MediaType type, const QStringList &files)
     } else {
         emit statusMessage(tr("列表中已存在相同文件"));
     }
-    qCInfo(lcPlaylist) << "加载本地文件" << (type == MediaType::Music ? "音乐" : "视频") << "共"
+    MVP_LOG_INFO(lcPlaylist) << "加载本地文件" << (type == MediaType::Music ? "音乐" : "视频") << "共"
                        << files.size() << "个，新增" << added << "个，跳过专用格式"
                        << skippedFiles.size() << "个";
 }
@@ -742,7 +743,7 @@ bool PlaylistController::updateDownloadedItem(const MediaItem &source, const QSt
     const QFileInfo info(localPath);
     // 只判断 exists 会把 0 字节的半成品/占位文件当成下载成功，随后播放必失败。
     if (!info.exists() || info.size() <= 0) {
-        qCWarning(lcPlaylist) << "下载结果不是可用文件" << localPath
+        MVP_LOG_WARNING(lcPlaylist) << "下载结果不是可用文件" << localPath
                               << (info.exists() ? info.size() : -1);
         return false;
     }
@@ -773,7 +774,7 @@ bool PlaylistController::updateDownloadedItem(const MediaItem &source, const QSt
             item.streamScope.clear();
             if (model->updateItem(row, item)) {
                 changed = true;
-                qCInfo(lcPlaylist) << "下载完成后列表条目已改为本地来源" << item.title
+                MVP_LOG_INFO(lcPlaylist) << "下载完成后列表条目已改为本地来源" << item.title
                                    << localUrl.toLocalFile();
             }
         }
@@ -1017,7 +1018,7 @@ int PlaylistController::cleanupPreviewCaches()
             if (lyricsRemoved && mediaRemoved) {
                 ++cleaned;
             } else {
-                qCWarning(lcPlaylist) << "临时条目缓存清理失败：" << item.title
+                MVP_LOG_WARNING(lcPlaylist) << "临时条目缓存清理失败：" << item.title
                                       << "歌词" << lyricsRemoved
                                       << "播放缓存" << mediaRemoved;
             }
@@ -1034,13 +1035,13 @@ void PlaylistController::removeCacheAfterPlayback(const MediaItem &item, int att
     // 歌词和播放缓存同属一个条目：删除列表条目后两者都没有再命中的可能。
     // 歌词正文较小、不依赖播放器句柄，先删；失败也不阻塞播放缓存重试。
     if (!LyricsCache::removeForItem(item))
-        qCWarning(lcPlaylist) << "歌词缓存删除失败：" << item.title;
+        MVP_LOG_WARNING(lcPlaylist) << "歌词缓存删除失败：" << item.title;
 
     if (MediaCache::removeForItem(item))
         return;
     // attempt 从 0 开始，>=9 时共尝试 0..9 十次（约 4.5 秒），避免无限重试。
     if (attempt >= 9) {
-        qCWarning(lcPlaylist) << "播放缓存删除失败，文件句柄可能仍被占用：" << item.title;
+        MVP_LOG_WARNING(lcPlaylist) << "播放缓存删除失败，文件句柄可能仍被占用：" << item.title;
         return;
     }
     // 播放器停止后底层 FFmpeg demuxer 可能还会短暂持有文件句柄；

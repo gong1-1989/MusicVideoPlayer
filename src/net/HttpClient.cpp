@@ -1,6 +1,7 @@
 /// @file HttpClient.cpp
 /// @brief 统一 HTTP 客户端：请求头安全过滤、手动重定向前跟随、响应体上限与 URL 脱敏。
 #include "net/HttpClient.h"
+#include "util/Logging.h"
 
 #include <QLoggingCategory>
 #include <QNetworkAccessManager>
@@ -48,7 +49,7 @@ void abortReplyIfOverLimit(QNetworkReply *reply)
         return;
 
     reply->setProperty(kLimitExceededProperty, true);
-    qCWarning(lcHttp) << "响应接收超过" << limit << "字节上限，主动中止："
+    MVP_LOG_WARNING(lcHttp) << "响应接收超过" << limit << "字节上限，主动中止："
                       << HttpClient::redactUrl(reply->url());
     reply->abort();
 }
@@ -128,7 +129,7 @@ QNetworkRequest buildRequest(const QUrl &url, const QHash<QString, QString> &ext
             // 解析不出可信的 scheme+host 时直接丢弃该头，不能把原始值
             // 回退发送：配置里的相对地址也可能带着签名 query。
             if (safe.isEmpty()) {
-                qCWarning(lcHttp) << "忽略无法安全压缩的 Referer";
+                MVP_LOG_WARNING(lcHttp) << "忽略无法安全压缩的 Referer";
                 continue;
             }
             text = safe;
@@ -136,14 +137,14 @@ QNetworkRequest buildRequest(const QUrl &url, const QHash<QString, QString> &ext
             const QUrl originValue(text.trimmed());
             const QString safe = HeaderPolicy::originHeaderValue(originValue);
             if (safe.isEmpty()) {
-                qCWarning(lcHttp) << "忽略无法安全压缩的 Origin";
+                MVP_LOG_WARNING(lcHttp) << "忽略无法安全压缩的 Origin";
                 continue;
             }
             text = safe;
         }
         const QByteArray value = text.toUtf8();
         if (!isSafeHeader(key, value)) {
-            qCWarning(lcHttp) << "忽略非法请求头：" << key;
+            MVP_LOG_WARNING(lcHttp) << "忽略非法请求头：" << key;
             continue;
         }
         if (key.compare(QLatin1String("User-Agent"), Qt::CaseInsensitive) == 0) {
@@ -179,9 +180,9 @@ QNetworkReply *HttpClient::get(const QUrl &url, const QByteArray &range,
                                const QHash<QString, QString> &headers, qint64 maxBytes,
                                const QUrl &sourceOrigin)
 {
-    qCDebug(lcHttp) << "GET" << redactUrl(url) << "分段" << range;
+    MVP_LOG_DEBUG(lcHttp) << "GET" << redactUrl(url) << "分段" << range;
     if (!NetworkAddressPolicy::allowsMediaTarget(url, sourceOrigin)) {
-        qCWarning(lcHttp) << "拒绝本机/内网 GET（源站"
+        MVP_LOG_WARNING(lcHttp) << "拒绝本机/内网 GET（源站"
                           << redactUrl(sourceOrigin) << "）：" << redactUrl(url);
         return nullptr;
     }
@@ -206,9 +207,9 @@ QNetworkReply *HttpClient::postJson(const QUrl &url, const QByteArray &body,
                                     const QHash<QString, QString> &headers, qint64 maxBytes,
                                     const QUrl &sourceOrigin)
 {
-    qCDebug(lcHttp) << "POST" << redactUrl(url) << "请求体" << body.size() << "字节";
+    MVP_LOG_DEBUG(lcHttp) << "POST" << redactUrl(url) << "请求体" << body.size() << "字节";
     if (!NetworkAddressPolicy::allowsMediaTarget(url, sourceOrigin)) {
-        qCWarning(lcHttp) << "拒绝本机/内网 POST（源站"
+        MVP_LOG_WARNING(lcHttp) << "拒绝本机/内网 POST（源站"
                           << redactUrl(sourceOrigin) << "）：" << redactUrl(url);
         return nullptr;
     }
@@ -322,7 +323,7 @@ void HttpClient::fetchInternal(const QUrl &url, const QByteArray &range,
                                qint64 maxBytes, const QUrl &sourceOrigin)
 {
     if (hop > kMaxRedirects || !NetworkAddressPolicy::isHttpMediaUrl(url)) {
-        qCWarning(lcHttp) << "重定向链被拒绝：" << redactUrl(url) << "第" << hop << "跳";
+        MVP_LOG_WARNING(lcHttp) << "重定向链被拒绝：" << redactUrl(url) << "第" << hop << "跳";
         onReady(nullptr);
         return;
     }
@@ -331,7 +332,7 @@ void HttpClient::fetchInternal(const QUrl &url, const QByteArray &range,
     // 127.0.0.1、192.168.x.x 等本机/内网地址。sourceOrigin 为空的旧调用
     // 保持兼容，由调用方在拿不到源站信息时自行 fail closed。
     if (!NetworkAddressPolicy::allowsMediaTarget(url, sourceOrigin)) {
-        qCWarning(lcHttp) << "拒绝本机/内网目标（源站"
+        MVP_LOG_WARNING(lcHttp) << "拒绝本机/内网目标（源站"
                           << redactUrl(sourceOrigin) << "）：" << redactUrl(url);
         onReady(nullptr);
         return;
@@ -345,7 +346,7 @@ void HttpClient::fetchInternal(const QUrl &url, const QByteArray &range,
     if (!range.isEmpty())
         request.setRawHeader("Range", range);
 
-    qCDebug(lcHttp) << "拉取" << redactUrl(url) << "分段" << range << "第" << hop << "跳";
+    MVP_LOG_DEBUG(lcHttp) << "拉取" << redactUrl(url) << "分段" << range << "第" << hop << "跳";
 
     QNetworkReply *reply = trackReply(m_nam->get(request), maxBytes);
     auto delivered = std::make_shared<bool>(false);
@@ -377,7 +378,7 @@ void HttpClient::fetchInternal(const QUrl &url, const QByteArray &range,
             onReady(nullptr);
             return;
         }
-        qCInfo(lcHttp) << "重定向" << status << redactUrl(url) << "->" << redactUrl(next);
+        MVP_LOG_INFO(lcHttp) << "重定向" << status << redactUrl(url) << "->" << redactUrl(next);
         const QHash<QString, QString> nextHeaders = headersForRedirect(headers, url, next);
         fetchInternal(next, range, nextHeaders, onReady, hop + 1, deliverOnHeaders,
                       maxBytes, sourceOrigin);

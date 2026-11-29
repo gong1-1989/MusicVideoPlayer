@@ -1,4 +1,5 @@
 #include "update/UpdateService.h"
+#include "util/Logging.h"
 
 #include "net/HttpClient.h"
 #include "net/NetLimits.h"
@@ -128,7 +129,7 @@ void UpdateService::tryNext(const QStringList &manifestUrls, const QString &curr
                 return;
             }
 
-            qCInfo(lcUpdate) << "更新清单检查成功：" << url.host()
+            MVP_LOG_INFO(lcUpdate) << "更新清单检查成功：" << url.host()
                              << "版本" << manifest.version
                              << "当前版本" << currentVersion
                              << "有新版本" << available;

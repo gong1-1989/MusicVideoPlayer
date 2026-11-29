@@ -1,6 +1,7 @@
 /// @file FullscreenController.cpp
 /// @brief 全屏窗口、控制条浮层与光标自动隐藏实现。
 #include "ui/FullscreenController.h"
+#include "util/Logging.h"
 
 #include "settings/AppShortcuts.h"
 #include "ui/PanelOverlayController.h"
@@ -346,7 +347,7 @@ void FullscreenController::hideControls()
     // 控制条和鼠标一起收起，全屏观影时不再有箭头停在画面中央。
     m_lastMouseGlobalPos = QCursor::pos();
     setCursorHidden(true);
-    qInfo() << "全屏控制条已隐藏，光标隐藏状态：" << m_cursorOverrideActive;
+    MVP_LOG_INFO(lcApp) << "全屏控制条已隐藏，光标隐藏状态：" << m_cursorOverrideActive;
 }
 
 /// @brief 统一隐藏/恢复全屏光标。
@@ -397,7 +398,7 @@ void FullscreenController::setCursorHidden(bool hidden)
 
     if (!m_cursorOverrideActive)
         return;
-    qInfo() << "全屏光标恢复显示";
+    MVP_LOG_INFO(lcApp) << "全屏光标恢复显示";
     m_cursorOverrideActive = false;
     QGuiApplication::restoreOverrideCursor();
     m_window->setCursor(Qt::ArrowCursor);

@@ -1,6 +1,7 @@
 /// @file StreamProxy.cpp
 /// @brief 本地流转服务实现：令牌化上游地址、Range 分片缓存、HLS 播放列表改写与拖动预取。
 #include "stream/StreamProxy.h"
+#include "util/Logging.h"
 #include "cache/HlsPreloadIndex.h"
 #include "cache/MediaCache.h"
 #include "stream/HlsSeekWindow.h"
@@ -248,12 +249,12 @@ bool StreamProxy::start()
     }
 
     if (!m_server->listen(QHostAddress::LocalHost, 0)) {
-        qCWarning(lcProxy) << "流转服务监听失败：" << m_server->errorString();
+        MVP_LOG_WARNING(lcProxy) << "流转服务监听失败：" << m_server->errorString();
         m_listening.store(false);
         return false;
     }
     m_listening.store(true);
-    qCInfo(lcProxy) << "流转服务已启动，监听 127.0.0.1:" << m_server->serverPort();
+    MVP_LOG_INFO(lcProxy) << "流转服务已启动，监听 127.0.0.1:" << m_server->serverPort();
     return true;
 }
 
@@ -350,7 +351,7 @@ void StreamProxy::handleClient(QTcpSocket *client, const QByteArray &payload)
 
     StreamTokenRegistry::Upstream entry;
     if (!m_tokens.lookup(token, &entry) || entry.url.isEmpty() || !entry.url.isValid()) {
-        qCWarning(lcProxy) << "流转令牌未知，前缀：" << token.left(6);
+        MVP_LOG_WARNING(lcProxy) << "流转令牌未知，前缀：" << token.left(6);
         replyError(client, 404, QStringLiteral("Not Found"));
         return;
     }
@@ -382,7 +383,7 @@ void StreamProxy::handleClient(QTcpSocket *client, const QByteArray &payload)
             && effectivePort(upstream) == effectivePort(entry.url)
             && upstream.userInfo() == entry.url.userInfo();
         if (!sameAuthority) {
-            qCWarning(lcProxy) << "流转令牌试图切换 host：" << HttpClient::redactUrl(upstream)
+            MVP_LOG_WARNING(lcProxy) << "流转令牌试图切换 host：" << HttpClient::redactUrl(upstream)
                                << "原地址" << HttpClient::redactUrl(entry.url);
             replyError(client, 400, QStringLiteral("Bad stream path"));
             return;
@@ -396,7 +397,7 @@ void StreamProxy::handleClient(QTcpSocket *client, const QByteArray &payload)
             entrySlash >= 0 ? entryPath.left(entrySlash + 1) : QStringLiteral("/");
         if (allowedDir != QLatin1String("/")
             && !upstream.path().startsWith(allowedDir, Qt::CaseSensitive)) {
-            qCWarning(lcProxy) << "流转令牌越出作用域：" << HttpClient::redactUrl(upstream)
+            MVP_LOG_WARNING(lcProxy) << "流转令牌越出作用域：" << HttpClient::redactUrl(upstream)
                                << "作用域" << allowedDir;
             replyError(client, 400, QStringLiteral("Bad stream path"));
             return;
@@ -409,7 +410,7 @@ void StreamProxy::handleClient(QTcpSocket *client, const QByteArray &payload)
     // 令牌里记录了登记时的可信源站。公网源站登记的分片即使后来解析成
     // 127.0.0.1/内网地址，也不能由本机代理代发请求；本地源站仍允许本地媒体。
     if (!NetworkAddressPolicy::allowsMediaTarget(upstream, entry.sourceOrigin)) {
-        qCWarning(lcProxy) << "流转请求指向本机或内网，已拒绝"
+        MVP_LOG_WARNING(lcProxy) << "流转请求指向本机或内网，已拒绝"
                            << HttpClient::redactUrl(upstream)
                            << "源站" << HttpClient::redactUrl(entry.sourceOrigin);
         replyError(client, 403, QStringLiteral("Forbidden stream target"));
@@ -422,11 +423,11 @@ void StreamProxy::handleClient(QTcpSocket *client, const QByteArray &payload)
     // FFmpeg 对 m3u8 也会带 `Range: bytes=0-`。播放列表必须先拿全文才能建分片索引，
     // 带着 Range 会被上游回 206 并绕过 attachPlaylist，预取就永远没有数据源。
     if (hasRange && upstream.path().endsWith(QLatin1String(".m3u8"), Qt::CaseInsensitive)) {
-        qCDebug(lcProxy) << "播放列表忽略 Range" << request.range;
+        MVP_LOG_DEBUG(lcProxy) << "播放列表忽略 Range" << request.range;
         range.clear();
         hasRange = false;
     }
-    qCDebug(lcProxy) << "流转请求" << request.method << "上游"
+    MVP_LOG_DEBUG(lcProxy) << "流转请求" << request.method << "上游"
                      << HttpClient::redactUrl(upstream) << "分段" << request.range;
 
     const QHash<QString, QString> headers = entry.headers;
@@ -477,7 +478,7 @@ void StreamProxy::handleClient(QTcpSocket *client, const QByteArray &payload)
                             client->write(head);
                             client->write(bytes);
                             client->disconnectFromHost();
-                            qCInfo(lcProxy) << "流转预加载命中，直接读本地分片"
+                            MVP_LOG_INFO(lcProxy) << "流转预加载命中，直接读本地分片"
                                             << HttpClient::redactUrl(upstream)
                                             << "源区间" << slice.range << "轨道偏移"
                                             << slice.offset << "长度" << slice.size;
@@ -485,7 +486,7 @@ void StreamProxy::handleClient(QTcpSocket *client, const QByteArray &payload)
                         }
                         // 索引里的 Range 与切片长度不一致时不能猜一个区间返回，
                         // 否则播放器会收到错位字节。交给后面的正常回源流程。
-                        qCWarning(lcProxy) << "流转预加载索引 Range 无效，回退上游"
+                        MVP_LOG_WARNING(lcProxy) << "流转预加载索引 Range 无效，回退上游"
                                            << HttpClient::redactUrl(upstream)
                                            << slice.range << slice.size;
                     } else {
@@ -505,7 +506,7 @@ void StreamProxy::handleClient(QTcpSocket *client, const QByteArray &payload)
                         cached->upstream = upstream;
                         m_cache.insert(cacheKey, cached);
                         if (serveFromCache(client, cached, cacheKey, request.range, hasRange)) {
-                            qCInfo(lcProxy) << "流转预加载命中，直接读本地分片"
+                            MVP_LOG_INFO(lcProxy) << "流转预加载命中，直接读本地分片"
                                             << HttpClient::redactUrl(upstream)
                                             << "轨道偏移" << slice.offset << "长度"
                                             << slice.size;
@@ -525,13 +526,13 @@ void StreamProxy::handleClient(QTcpSocket *client, const QByteArray &payload)
             // 失败条目只用于把已在等待的客户端唤醒成 502，不能让它在缓存表里
             // 常驻。否则同一分片后续的无 Range 请求会直接命中失败条目并继续
             // 回 502，源站恢复后也无法重新回源，只能等 LRU 超时清理。
-            qCInfo(lcProxy) << "丢弃失败的流转缓存条目，允许重新回源"
+            MVP_LOG_INFO(lcProxy) << "丢弃失败的流转缓存条目，允许重新回源"
                             << HttpClient::redactUrl(upstream);
             dropCacheEntry(cacheKey);
         } else if (!cached.isNull()
                    && (cached->total >= 0 || cached->pending)) {
             if (serveFromCache(client, cached, cacheKey, request.range, hasRange)) {
-                qCDebug(lcProxy) << "流转缓存命中" << HttpClient::redactUrl(upstream)
+                MVP_LOG_DEBUG(lcProxy) << "流转缓存命中" << HttpClient::redactUrl(upstream)
                                  << "已缓存" << cacheDataSize(*cached) << "/" << cached->total;
                 return;
             }
@@ -570,7 +571,7 @@ bool StreamProxy::serveCompleteDiskCache(QTcpSocket *client, const QUrl &upstrea
         && cacheHasRoom(snapshot.size, cacheKey, true)) {
         m_cache.insert(cacheKey, cachedEntry);
         if (serveFromCache(client, cachedEntry, cacheKey, request.range, hasRange)) {
-            qCInfo(lcProxy) << "流转缓存直接命中磁盘完整文件"
+            MVP_LOG_INFO(lcProxy) << "流转缓存直接命中磁盘完整文件"
                             << HttpClient::redactUrl(upstream) << snapshot.size << "字节";
             return true;
         }
@@ -618,7 +619,7 @@ bool StreamProxy::servePartialDiskRange(QTcpSocket *client, const QUrl &upstream
     m_cache.insert(transientKey, entry);
     const QString localRange = QStringLiteral("bytes=%1-%2").arg(reqStart).arg(reqEnd);
     if (serveFromCache(client, entry, transientKey, localRange, true)) {
-        qCInfo(lcProxy) << "流转缓存用本地半截文件响应有界 Range"
+        MVP_LOG_INFO(lcProxy) << "流转缓存用本地半截文件响应有界 Range"
                         << reqStart << reqEnd << HttpClient::redactUrl(upstream);
         return true;
     }
@@ -683,7 +684,7 @@ void StreamProxy::startUpstreamRequest(QTcpSocket *client, const QUrl &upstream,
         if (!createdPlaceholder && !pendingEntry->isPendingPlaceholder())
             return;
         pendingEntry->upstreamStarted = true;
-        qCDebug(lcProxy) << "HLS 分片上游接管" << HttpClient::redactUrl(upstream)
+        MVP_LOG_DEBUG(lcProxy) << "HLS 分片上游接管" << HttpClient::redactUrl(upstream)
                          << "新建占位" << createdPlaceholder;
     }
 
@@ -719,7 +720,7 @@ void StreamProxy::startUpstreamRequest(QTcpSocket *client, const QUrl &upstream,
             // 已经下载的前缀继续由本地缓存供播放器顺序读取。
             if (!hasRange || isOpenEndedRange(range)) {
                 range = "bytes=" + QByteArray::number(resumeOffset) + "-";
-                qCInfo(lcProxy) << "流转缓存断点续传，已有" << resumeOffset << "字节"
+                MVP_LOG_INFO(lcProxy) << "流转缓存断点续传，已有" << resumeOffset << "字节"
                                 << HttpClient::redactUrl(upstream);
             }
         }
@@ -818,7 +819,7 @@ void StreamProxy::onUpstreamStreamReply(const UpstreamStreamContext &context,
             reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         // 日志带上最终状态码：403/404 和“返回 HTML 的 200”是两类问题，
         // 只记 Content-Type 无法区分源站拒绝与版权页跳转。
-        qCWarning(lcProxy) << "上游返回的不是音视频：" << HttpClient::redactUrl(reply->url())
+        MVP_LOG_WARNING(lcProxy) << "上游返回的不是音视频：" << HttpClient::redactUrl(reply->url())
                           << "状态" << status << "类型" << type;
         emit sourceUnavailable(upstream, type, status);
         if (!pendingEntry.isNull()) {
@@ -836,7 +837,7 @@ void StreamProxy::onUpstreamStreamReply(const UpstreamStreamContext &context,
     }
 
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    qCDebug(lcProxy) << "流转响应判定：播放列表" << isPlaylistResponse(reply)
+    MVP_LOG_DEBUG(lcProxy) << "流转响应判定：播放列表" << isPlaylistResponse(reply)
                      << "类型" << reply->header(QNetworkRequest::ContentTypeHeader)
                      << "地址" << HttpClient::redactUrl(reply->url());
 
@@ -852,7 +853,7 @@ void StreamProxy::onUpstreamStreamReply(const UpstreamStreamContext &context,
         if (diskRequested && resumeOffset > 0) {
             // 源站忽略了断点 Range，只能把半截文件丢掉从来，不能用 200
             // 的正文去追加，否则文件中间会拼出一段重复内容。
-            qCInfo(lcProxy) << "流转缓存续传被源站忽略，从头重建"
+            MVP_LOG_INFO(lcProxy) << "流转缓存续传被源站忽略，从头重建"
                             << HttpClient::redactUrl(upstream);
             initialBytes = 0;
         }
@@ -872,7 +873,7 @@ void StreamProxy::onUpstreamStreamReply(const UpstreamStreamContext &context,
                    && rangeStart != resumeOffset) {
             // 只有续传式（open-ended）请求起点不符时才认为缓存不可续；
             // 有界 Range 本来就可能从任意偏移开始，不能因此删掉有效前缀。
-            qCWarning(lcProxy) << "流转缓存续传起点不一致" << rangeStart
+            MVP_LOG_WARNING(lcProxy) << "流转缓存续传起点不一致" << rangeStart
                                << "期望" << resumeOffset
                                << HttpClient::redactUrl(upstream);
             reply->abort();
@@ -894,7 +895,7 @@ void StreamProxy::onUpstreamStreamReply(const UpstreamStreamContext &context,
         if (!hasRange || isOpenEndedRange(request.range)) {
             attachPlaylist(client, reply, headers, sourceOrigin, cacheIdentity);
         } else {
-            qCWarning(lcProxy) << "播放列表不支持指定区间" << request.range
+            MVP_LOG_WARNING(lcProxy) << "播放列表不支持指定区间" << request.range
                                << HttpClient::redactUrl(upstream);
             replyError(client, 400, QStringLiteral("playlist range unsupported"));
             reply->abort();
@@ -939,7 +940,7 @@ void StreamProxy::onUpstreamStreamReply(const UpstreamStreamContext &context,
         if (diskRequested) {
             const qint64 opened = openCacheFile(*entry, cachePath, initialBytes);
             if (opened < 0) {
-                qCWarning(lcProxy) << "流转缓存文件打开失败，退回内存缓存"
+                MVP_LOG_WARNING(lcProxy) << "流转缓存文件打开失败，退回内存缓存"
                                    << cachePath;
                 entry->diskBacked = false;
                 entry->filePath.clear();
@@ -950,7 +951,7 @@ void StreamProxy::onUpstreamStreamReply(const UpstreamStreamContext &context,
         entry->complete = cacheDataSize(*entry) >= entry->total;
         if (!cacheHasRoom(cacheTotal, cacheKey, entry->diskBacked)) {
             closeCacheFile(*entry);
-            qCInfo(lcProxy) << "流转缓存跳过：配额已满" << HttpClient::redactUrl(upstream)
+            MVP_LOG_INFO(lcProxy) << "流转缓存跳过：配额已满" << HttpClient::redactUrl(upstream)
                             << cacheTotal << "字节";
             if (!pendingEntry.isNull()) {
                 pendingEntry->pending = false;
@@ -970,7 +971,7 @@ void StreamProxy::onUpstreamStreamReply(const UpstreamStreamContext &context,
         }
         m_cache.insert(cacheKey, entry);
         persistCacheState(*entry);
-        qCInfo(lcProxy) << "流转缓存建立" << HttpClient::redactUrl(upstream)
+        MVP_LOG_INFO(lcProxy) << "流转缓存建立" << HttpClient::redactUrl(upstream)
                         << cacheTotal << "字节，已缓存" << cacheDataSize(*entry)
                         << "字节" << (entry->diskBacked ? "磁盘" : "内存");
 
@@ -993,10 +994,10 @@ void StreamProxy::onUpstreamStreamReply(const UpstreamStreamContext &context,
     }
 
     if (singleFileHlsSegment) {
-        qCDebug(lcProxy) << "单文件 HLS 分片，按需透传不建整段缓存"
+        MVP_LOG_DEBUG(lcProxy) << "单文件 HLS 分片，按需透传不建整段缓存"
                          << request.range << HttpClient::redactUrl(upstream);
     } else if (cacheTotal > kMaxCacheEntryBytes) {
-        qCInfo(lcProxy) << "流转缓存跳过：文件过大" << HttpClient::redactUrl(upstream)
+        MVP_LOG_INFO(lcProxy) << "流转缓存跳过：文件过大" << HttpClient::redactUrl(upstream)
                         << cacheTotal << "字节";
     }
 
@@ -1104,13 +1105,13 @@ bool StreamProxy::tryStartRangeDownload(QTcpSocket *client, const QUrl &upstream
     entry->reservedBytes = kRangeProbeBytes;
     entry->lastUsedMs = QDateTime::currentMSecsSinceEpoch();
     if (!cacheHasRoom(kRangeProbeBytes, cacheKey)) {
-        qCInfo(lcProxy) << "HLS 分片多连接 Range 跳过：缓存配额已满"
+        MVP_LOG_INFO(lcProxy) << "HLS 分片多连接 Range 跳过：缓存配额已满"
                         << HttpClient::redactUrl(upstream);
         return false;
     }
     m_cache.insert(cacheKey, entry);
 
-    qCInfo(lcProxy) << "HLS 分片多连接 Range 开始" << HttpClient::redactUrl(upstream)
+    MVP_LOG_INFO(lcProxy) << "HLS 分片多连接 Range 开始" << HttpClient::redactUrl(upstream)
                     << "首片" << kRangeProbeBytes << "字节";
     startRangePart(entry, cacheKey, upstream, headers, 0, kRangeProbeBytes - 1, true,
                    client, request);
@@ -1197,7 +1198,7 @@ void StreamProxy::onRangePartReply(const QSharedPointer<CacheEntry> &entry,
 
     if (reply == nullptr) {
         if (probe) {
-            qCWarning(lcProxy) << "HLS 分片首片请求失败，回退单路";
+            MVP_LOG_WARNING(lcProxy) << "HLS 分片首片请求失败，回退单路";
             fallbackToSingle();
             return;
         }
@@ -1209,7 +1210,7 @@ void StreamProxy::onRangePartReply(const QSharedPointer<CacheEntry> &entry,
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     if (!HttpClient::isHttpSuccess(reply) || status != 206) {
         if (probe) {
-            qCWarning(lcProxy) << "HLS 分片首片未返回 206，回退单路"
+            MVP_LOG_WARNING(lcProxy) << "HLS 分片首片未返回 206，回退单路"
                                << HttpClient::redactUrl(upstream) << "状态" << status
                                << reply->errorString();
             reply->abort();
@@ -1231,7 +1232,7 @@ void StreamProxy::onRangePartReply(const QSharedPointer<CacheEntry> &entry,
                                         &total)
         || partStart != requestedStart) {
         if (probe) {
-            qCWarning(lcProxy) << "HLS 分片首片 Content-Range 无效，回退单路"
+            MVP_LOG_WARNING(lcProxy) << "HLS 分片首片 Content-Range 无效，回退单路"
                                << reply->rawHeader("Content-Range");
             reply->abort();
             reply->deleteLater();
@@ -1246,7 +1247,7 @@ void StreamProxy::onRangePartReply(const QSharedPointer<CacheEntry> &entry,
 
     if (probe) {
         if (total > kRangeMaxSegmentBytes) {
-            qCInfo(lcProxy) << "HLS 分片过大，回退单路" << total << "字节";
+            MVP_LOG_INFO(lcProxy) << "HLS 分片过大，回退单路" << total << "字节";
             reply->abort();
             reply->deleteLater();
             fallbackToSingle();
@@ -1259,7 +1260,7 @@ void StreamProxy::onRangePartReply(const QSharedPointer<CacheEntry> &entry,
         entry->contentType =
             reply->header(QNetworkRequest::ContentTypeHeader).toByteArray();
         const int connections = qMax(2, entry->rangeConnections);
-        qCInfo(lcProxy) << "HLS 分片总长" << total << "字节，按"
+        MVP_LOG_INFO(lcProxy) << "HLS 分片总长" << total << "字节，按"
                         << connections << "路拆分";
         if (client != nullptr && client->state() == QAbstractSocket::ConnectedState)
             serveFromCache(client, entry, cacheKey, request.range, true);
@@ -1378,7 +1379,7 @@ void StreamProxy::failRangeEntry(const QString &key,
         entry->rangePartEnds.remove(failedStart);
         entry->rangePending.remove(failedStart);
 
-        qCWarning(lcProxy) << "HLS 分片子区间失败，保留已缓存" << reason
+        MVP_LOG_WARNING(lcProxy) << "HLS 分片子区间失败，保留已缓存" << reason
                            << "失败区间" << failedStart << failedEnd
                            << "第" << attempts << "次" << "连续已缓存"
                            << entry->data.size() << "/" << entry->total;
@@ -1407,7 +1408,7 @@ void StreamProxy::failRangeEntry(const QString &key,
             // 二分后两半各自重新计数，但都只覆盖失败区间，不动已缓存数据。
             const qint64 mid = failedStart + length / 2;
             entry->rangeAttempts.remove(failedStart);
-            qCWarning(lcProxy) << "HLS 分片失败区间二分重取" << failedStart
+            MVP_LOG_WARNING(lcProxy) << "HLS 分片失败区间二分重取" << failedStart
                                << mid - 1 << mid << failedEnd;
             startRangePart(entry, key, entry->upstream, headers, failedStart, mid - 1,
                            false, nullptr, Request());
@@ -1415,11 +1416,11 @@ void StreamProxy::failRangeEntry(const QString &key,
                            nullptr, Request());
             return;
         }
-        qCWarning(lcProxy) << "HLS 分片失败区间重试与二分后仍失败"
+        MVP_LOG_WARNING(lcProxy) << "HLS 分片失败区间重试与二分后仍失败"
                            << failedStart << failedEnd;
     }
 
-    qCWarning(lcProxy) << "HLS 分片多连接失败" << reason
+    MVP_LOG_WARNING(lcProxy) << "HLS 分片多连接失败" << reason
                        << "已缓存" << entry->data.size() << "/" << entry->total;
     entry->failed = true;
     entry->pending = false;
@@ -1443,7 +1444,7 @@ QString StreamProxy::cacheKeyFor(const QUrl &upstream,
 void StreamProxy::rememberPlaylist(const QByteArray &body, const QUrl &playlistUrl,
                                    const QHash<QString, QString> &headers)
 {
-    qCDebug(lcProxy) << "HLS 分片索引输入" << body.size() << "字节"
+    MVP_LOG_DEBUG(lcProxy) << "HLS 分片索引输入" << body.size() << "字节"
                      << HttpClient::redactUrl(playlistUrl);
 
     const QSharedPointer<PlaylistInfo> info = HlsPlaylist::parse(body, playlistUrl);
@@ -1481,10 +1482,10 @@ void StreamProxy::rememberPlaylist(const QByteArray &body, const QUrl &playlistU
             m_playlists.remove(oldestKey);
     }
 
-    qCDebug(lcProxy) << "HLS 分片索引" << info->segments.size() << "片，总时长"
+    MVP_LOG_DEBUG(lcProxy) << "HLS 分片索引" << info->segments.size() << "片，总时长"
                      << info->totalMs << "ms，可预取" << info->prefetchable;
     if (info->segments.size() > 152 && info->starts.size() > 152) {
-        qCDebug(lcProxy) << "HLS 分片抽样：0" << info->segments.at(0)
+        MVP_LOG_DEBUG(lcProxy) << "HLS 分片抽样：0" << info->segments.at(0)
                          << "143" << info->segments.at(143) << "起始" << info->starts.at(143)
                          << "152" << info->segments.at(152) << "起始" << info->starts.at(152);
     }
@@ -1544,7 +1545,7 @@ void StreamProxy::prefetchForSeek(const QUrl &playlistUrl,
     m_seekTargetMs = targetMs;
     m_seekPrefetchTimer->start(kPrefetchSeekGuardMs);
 
-    qCInfo(lcProxy) << "HLS 定位后续预取：目标" << targetMs << "ms，目标片" << targetIndex
+    MVP_LOG_INFO(lcProxy) << "HLS 定位后续预取：目标" << targetMs << "ms，目标片" << targetIndex
                     << "，预取" << first << "到" << last;
     QPointer<StreamProxy> self(this);
     QTimer::singleShot(kSeekPrefetchDelayMs, this,
@@ -1618,7 +1619,7 @@ void StreamProxy::enqueuePrefetch(const QUrl &playlistUrl,
         // 预取同样属于回源请求：公网播放列表里的绝对分片不能指向本机/内网，
         // 否则后台预取会绕过播放器的首次地址校验。
         if (!NetworkAddressPolicy::allowsMediaTarget(segment, playlistUrl)) {
-            qCWarning(lcProxy) << "预取分片指向本机或内网，已跳过"
+            MVP_LOG_WARNING(lcProxy) << "预取分片指向本机或内网，已跳过"
                                << HttpClient::redactUrl(segment);
             continue;
         }
@@ -1672,7 +1673,7 @@ void StreamProxy::startNextPrefetch()
         // 预取也要先占配额；未知总长时只按真实在途的探测片登记，
         // 收到 Content-Range 后再改成整片总长，避免 4 条预取互相挤占。
         if (cached.isNull() && !cacheHasRoom(kRangeProbeBytes, job.cacheKey)) {
-            qCDebug(lcProxy) << "HLS 预取跳过：缓存配额已满"
+            MVP_LOG_DEBUG(lcProxy) << "HLS 预取跳过：缓存配额已满"
                              << HttpClient::redactUrl(job.upstream);
             continue;
         }
@@ -1700,7 +1701,7 @@ void StreamProxy::startNextPrefetch()
             cached->pending = true;
         }
 
-        qCDebug(lcProxy) << "HLS 预取开始" << job.index
+        MVP_LOG_DEBUG(lcProxy) << "HLS 预取开始" << job.index
                          << HttpClient::redactUrl(job.upstream);
 
         QPointer<StreamProxy> self(this);
@@ -1737,7 +1738,7 @@ bool StreamProxy::startRangePrefetch(const PrefetchJob &job)
     ++m_prefetchActive;
     m_prefetchStartedMs.insert(job.cacheKey, QDateTime::currentMSecsSinceEpoch());
 
-    qCDebug(lcProxy) << "HLS 拖动预取开始（多连接）" << job.index
+    MVP_LOG_DEBUG(lcProxy) << "HLS 拖动预取开始（多连接）" << job.index
                      << HttpClient::redactUrl(job.upstream);
     startRangePart(entry, job.cacheKey, job.upstream, job.headers, 0,
                    kRangeProbeBytes - 1, true, nullptr, Request());
@@ -1786,7 +1787,7 @@ void StreamProxy::onPrefetchReply(QNetworkReply *reply, const PrefetchJob &job)
     const qint64 total = lengthHeader.isValid() ? lengthHeader.toLongLong() : -1;
     if (!HttpClient::isHttpSuccess(reply) || status != 200 || !looksLikeMedia(reply)
         || total <= 0 || total > kMaxCacheEntryBytes) {
-        qCWarning(lcProxy) << "HLS 预取跳过" << HttpClient::redactUrl(job.upstream)
+        MVP_LOG_WARNING(lcProxy) << "HLS 预取跳过" << HttpClient::redactUrl(job.upstream)
                            << "状态" << status << "长度" << total
                            << reply->errorString();
         reply->abort();
@@ -1874,7 +1875,7 @@ void StreamProxy::finishPrefetch(const QString &cacheKey, QNetworkReply *reply,
     m_prefetchActive = qMax(0, m_prefetchActive - 1);
 
     if (generation != m_prefetchGeneration) {
-        qCDebug(lcProxy) << "HLS 预取结束（已过期）" << cacheKey.left(24);
+        MVP_LOG_DEBUG(lcProxy) << "HLS 预取结束（已过期）" << cacheKey.left(24);
         startNextPrefetch();
         return;
     }
@@ -1892,7 +1893,7 @@ void StreamProxy::finishPrefetch(const QString &cacheKey, QNetworkReply *reply,
         ++m_prefetchConcurrency;
     }
 
-    qCDebug(lcProxy) << "HLS 预取结束" << cacheKey.left(24) << "耗时" << elapsed
+    MVP_LOG_DEBUG(lcProxy) << "HLS 预取结束" << cacheKey.left(24) << "耗时" << elapsed
                      << "ms，并发" << m_prefetchConcurrency;
     startNextPrefetch();
 }
@@ -1976,7 +1977,7 @@ void StreamProxy::attachPlaylist(QTcpSocket *client, QNetworkReply *reply,
         if (*finished)
             return;
         *finished = true;
-        qCDebug(lcProxy) << "播放列表收尾：客户端在线" << !guard.isNull()
+        MVP_LOG_DEBUG(lcProxy) << "播放列表收尾：客户端在线" << !guard.isNull()
                          << "成功" << HttpClient::isHttpSuccess(reply)
                          << "已结束" << reply->isFinished();
         if (guard.isNull()) {
@@ -1988,7 +1989,7 @@ void StreamProxy::attachPlaylist(QTcpSocket *client, QNetworkReply *reply,
         QTcpSocket *socket = guard.data();
         if (!HttpClient::isHttpSuccess(reply)) {
             const QString message = HttpClient::describeError(reply);
-            qCWarning(lcProxy) << "播放列表拉取失败：" << message;
+            MVP_LOG_WARNING(lcProxy) << "播放列表拉取失败：" << message;
             replyError(socket, 404, QStringLiteral("playlist unavailable"));
             reply->deleteLater();
             return;
@@ -1999,14 +2000,14 @@ void StreamProxy::attachPlaylist(QTcpSocket *client, QNetworkReply *reply,
             HttpClient::readAllLimited(reply, NetLimits::kPlaylistBytes, &tooLarge);
         const QUrl finalUrl = reply->url();
         if (tooLarge) {
-            qCWarning(lcProxy) << "播放列表超过" << NetLimits::kPlaylistBytes
+            MVP_LOG_WARNING(lcProxy) << "播放列表超过" << NetLimits::kPlaylistBytes
                                << "字节上限：" << HttpClient::redactUrl(finalUrl);
             replyError(socket, 502, QStringLiteral("playlist too large"));
             reply->deleteLater();
             return;
         }
         if (!PlaylistSniffer::bodyIsPlaylist(body)) {
-            qCWarning(lcProxy) << "播放列表正文不是 m3u8：" << HttpClient::redactUrl(finalUrl);
+            MVP_LOG_WARNING(lcProxy) << "播放列表正文不是 m3u8：" << HttpClient::redactUrl(finalUrl);
             replyError(socket, 404, QStringLiteral("playlist unavailable"));
             reply->deleteLater();
             return;
@@ -2015,7 +2016,7 @@ void StreamProxy::attachPlaylist(QTcpSocket *client, QNetworkReply *reply,
         QByteArray rewritten = rewritePlaylist(body, finalUrl, headers, &rewriteError,
                                               sourceOrigin, cacheIdentity);
         if (!rewriteError.isEmpty()) {
-            qCWarning(lcProxy) << "播放列表 URI 被拒绝：" << rewriteError;
+            MVP_LOG_WARNING(lcProxy) << "播放列表 URI 被拒绝：" << rewriteError;
             replyError(socket, 502, QStringLiteral("unsupported playlist uri"));
             reply->deleteLater();
             return;
@@ -2098,7 +2099,7 @@ void StreamProxy::flushUpstream(QTcpSocket *client, QNetworkReply *reply, const 
     if (!client->property(kHeaderSent).toBool()) {
         client->setProperty(kHeaderSent, true);
         if (reply->error() != QNetworkReply::NoError)
-            qCWarning(lcProxy) << "上游请求出错：" << reply->errorString();
+            MVP_LOG_WARNING(lcProxy) << "上游请求出错：" << reply->errorString();
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         client->write(buildResponseHead(reply, upstream, status));
 
@@ -2171,7 +2172,7 @@ bool StreamProxy::serveFromCache(QTcpSocket *client, const QSharedPointer<CacheE
                                   && isHlsSegmentUrl(entry->upstream);
     client->setProperty(kCacheOnlySegment, cacheOnlySegment);
 
-    qCInfo(lcProxy) << "流转缓存服务播放器，范围" << start << end
+    MVP_LOG_INFO(lcProxy) << "流转缓存服务播放器，范围" << start << end
                     << "已缓存" << cacheDataSize(*entry) << "/" << entry->total
                     << (hasRange ? "206" : "200");
     client->setProperty(kHeaderSent, false);
@@ -2190,7 +2191,7 @@ bool StreamProxy::serveFromCache(QTcpSocket *client, const QSharedPointer<CacheE
             });
     connect(client, &QTcpSocket::disconnected, this,
             [this, cacheKey, entry, client] {
-                qCInfo(lcProxy) << "流转缓存播放器连接断开，已写到"
+                MVP_LOG_INFO(lcProxy) << "流转缓存播放器连接断开，已写到"
                                 << client->property(kCacheNext).toLongLong() << "字节";
                 for (int i = entry->clients.size() - 1; i >= 0; --i) {
                     if (entry->clients.at(i).isNull() || entry->clients.at(i).data() == client)
@@ -2238,7 +2239,7 @@ bool StreamProxy::serveFromCache(QTcpSocket *client, const QSharedPointer<CacheE
             return;
         }
 
-        qCWarning(lcProxy) << "流转缓存等待超时，起始字节" << start;
+        MVP_LOG_WARNING(lcProxy) << "流转缓存等待超时，起始字节" << start;
         replyError(socket, 504, QStringLiteral("Range wait timeout"));
     });
 
@@ -2307,7 +2308,7 @@ void StreamProxy::pumpCache(const QString &key, const QSharedPointer<CacheEntry>
             // 此时主动 disconnect 会在 Windows 上让尚未读走的缓存被丢弃，
             // 表现为播放约两分钟后收到 WSAECONNRESET（-10054）。
             // Content-Length 已标明正文长度，保持连接由播放器自己关闭。
-            qCInfo(lcProxy) << "流转缓存发送到末尾，累计" << next << "字节";
+            MVP_LOG_INFO(lcProxy) << "流转缓存发送到末尾，累计" << next << "字节";
             entry->clients.removeAt(i);
             continue;
         }
@@ -2315,7 +2316,7 @@ void StreamProxy::pumpCache(const QString &key, const QSharedPointer<CacheEntry>
         const qint64 available = cacheDataSize(*entry);
         if (available <= next) {
             if (entry->complete) {
-                qCInfo(lcProxy) << "流转缓存发送完成，累计" << next << "字节";
+                MVP_LOG_INFO(lcProxy) << "流转缓存发送完成，累计" << next << "字节";
                 entry->clients.removeAt(i);
             }
             continue;
@@ -2325,7 +2326,7 @@ void StreamProxy::pumpCache(const QString &key, const QSharedPointer<CacheEntry>
         QByteArray slice;
         const qint64 got = cacheSlice(*entry, next, chunk, &slice);
         if (got <= 0) {
-            qCWarning(lcProxy) << "流转缓存读取失败，跳过该客户端" << entry->filePath
+            MVP_LOG_WARNING(lcProxy) << "流转缓存读取失败，跳过该客户端" << entry->filePath
                                << next;
             entry->clients.removeAt(i);
             continue;
@@ -2333,7 +2334,7 @@ void StreamProxy::pumpCache(const QString &key, const QSharedPointer<CacheEntry>
         client->write(slice);
         client->setProperty(kCacheNext, next + got);
         if (next + got > end || (entry->complete && next + got >= available)) {
-            qCInfo(lcProxy) << "流转缓存发送到末尾，累计" << next + got << "字节";
+            MVP_LOG_INFO(lcProxy) << "流转缓存发送到末尾，累计" << next + got << "字节";
             // write() 失败时可能同步走到 disconnected，槽里已经移除该客户端；
             // 这里按当前指针重新查找，避免继续用旧的递减下标 removeAt 越界。
             const int currentIndex = entry->clients.indexOf(client);
@@ -2369,7 +2370,7 @@ void StreamProxy::readIntoCache(const QString &key, const QSharedPointer<CacheEn
         chunk.truncate(static_cast<int>(remain));
     const qint64 before = cacheDataSize(*entry);
     if (!appendCacheData(*entry, chunk)) {
-        qCWarning(lcProxy) << "流转缓存写入失败，停止该条目" << entry->filePath;
+        MVP_LOG_WARNING(lcProxy) << "流转缓存写入失败，停止该条目" << entry->filePath;
         entry->failed = true;
         entry->reply = nullptr;
         abortReplySilently(reply);
@@ -2382,7 +2383,7 @@ void StreamProxy::readIntoCache(const QString &key, const QSharedPointer<CacheEn
     if (cacheDataSize(*entry) >= entry->total && !entry->complete) {
         entry->complete = true;
         persistCacheState(*entry);
-        qCInfo(lcProxy) << "流转缓存完成" << cacheDataSize(*entry) << "字节"
+        MVP_LOG_INFO(lcProxy) << "流转缓存完成" << cacheDataSize(*entry) << "字节"
                         << (entry->diskBacked ? "磁盘" : "内存");
     }
     pumpCache(key, entry);
@@ -2405,7 +2406,7 @@ void StreamProxy::finishCache(const QString &key, const QSharedPointer<CacheEntr
         // 续发 Range；否则播放器会在两分钟左右直接收到 Demuxing failed。
         if (!entry->failed && upstream.isValid()
             && entry->resumeAttempts < kCacheResumeMaxAttempts) {
-            qCWarning(lcProxy) << "流转缓存断流，准备续传：" << reply->errorString()
+            MVP_LOG_WARNING(lcProxy) << "流转缓存断流，准备续传：" << reply->errorString()
                                << "已缓存" << cacheDataSize(*entry) << "/" << entry->total;
             entry->reply = nullptr;
             entry->lastUsedMs = QDateTime::currentMSecsSinceEpoch();
@@ -2414,7 +2415,7 @@ void StreamProxy::finishCache(const QString &key, const QSharedPointer<CacheEntr
             resumeCacheUpstream(key, entry, upstream, headers);
             return;
         }
-        qCWarning(lcProxy) << "流转缓存中断：" << reply->errorString()
+        MVP_LOG_WARNING(lcProxy) << "流转缓存中断：" << reply->errorString()
                            << "已缓存" << cacheDataSize(*entry) << "/" << entry->total;
         entry->failed = true;
         persistCacheState(*entry);
@@ -2465,7 +2466,7 @@ void StreamProxy::resumeCacheUpstream(const QString &key,
 
         const qint64 offset = cacheDataSize(*entry);
         const QByteArray range = "bytes=" + QByteArray::number(offset) + "-";
-        qCInfo(lcProxy) << "流转缓存续传第" << entry->resumeAttempts << "次，从"
+        MVP_LOG_INFO(lcProxy) << "流转缓存续传第" << entry->resumeAttempts << "次，从"
                         << offset << "字节开始";
 
         m_http->stream(upstream, range, headers,
@@ -2490,7 +2491,7 @@ void StreamProxy::resumeCacheUpstream(const QString &key,
             if (status == 200) {
                 // 源站在续传时忽略 Range，返回了完整文件。不能把 200 的正文
                 // 追加到半截缓存；清空后按完整文件重建，当前播放不中断。
-                qCInfo(lcProxy) << "流转缓存续传被源站忽略，清空后从头重建"
+                MVP_LOG_INFO(lcProxy) << "流转缓存续传被源站忽略，清空后从头重建"
                                 << HttpClient::redactUrl(upstream);
                 if (entry->diskBacked) {
                     if (entry->file == nullptr
@@ -2545,7 +2546,7 @@ void StreamProxy::resumeCacheUpstream(const QString &key,
                                                   &start, &end, &total)
                 && start == offset && end >= start;
             if (!rangeOk) {
-                qCWarning(lcProxy) << "流转缓存续传失败，状态" << status
+                MVP_LOG_WARNING(lcProxy) << "流转缓存续传失败，状态" << status
                                    << "Content-Range" << reply->rawHeader("Content-Range");
                 reply->abort();
                 reply->deleteLater();
@@ -2557,7 +2558,7 @@ void StreamProxy::resumeCacheUpstream(const QString &key,
 
             // 续传响应必须与原文件总长一致，避免源站换文件后把两种内容拼在一起。
             if (entry->total >= 0 && total >= 0 && total != entry->total) {
-                qCWarning(lcProxy) << "流转缓存续传总长变化" << entry->total << "->" << total;
+                MVP_LOG_WARNING(lcProxy) << "流转缓存续传总长变化" << entry->total << "->" << total;
                 reply->abort();
                 reply->deleteLater();
                 entry->pending = false;

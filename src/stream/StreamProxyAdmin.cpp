@@ -2,6 +2,7 @@
 /// @note 这些成员函数只操作缓存表和播放地址快照，与请求转发/预取状态机
 ///       没有直接耦合；单独放在一个翻译单元，避免 StreamProxy.cpp 继续膨胀。
 #include "stream/StreamProxy.h"
+#include "util/Logging.h"
 
 #include <QFileInfo>
 #include <QLoggingCategory>
@@ -54,7 +55,7 @@ void StreamProxy::releaseCacheFile(const QString &path)
     for (const QString &key : keys)
         dropCacheEntry(key);
     if (!keys.isEmpty()) {
-        qCInfo(lcProxyAdmin) << "已释放流转缓存文件句柄" << target << keys.size() << "个条目";
+        MVP_LOG_INFO(lcProxyAdmin) << "已释放流转缓存文件句柄" << target << keys.size() << "个条目";
     }
 }
 
@@ -93,7 +94,7 @@ void StreamProxy::dropCacheEntry(const QString &key)
     // 磁盘条目只关句柄并落元数据，保留文件供下次播放命中；内存条目才清正文。
     closeCacheFile(*entry);
     entry->data.clear();
-    qCDebug(lcProxyAdmin) << "流转缓存淘汰" << key.left(32);
+    MVP_LOG_DEBUG(lcProxyAdmin) << "流转缓存淘汰" << key.left(32);
     // 预取条目被缓存淘汰时也必须归还并发槽位，否则后续 seek 预取会一直
     // 以为并发还满着，m_rangePrefetchKeys 残留还会阻止同 key 重新预取。
     if (wasPrefetch)

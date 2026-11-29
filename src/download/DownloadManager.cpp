@@ -1,6 +1,7 @@
 /// @file DownloadManager.cpp
 /// @brief 下载队列管理：任务持久化、并发调度、路径预留、缓存导入与失败恢复。
 #include "download/DownloadManager.h"
+#include "util/Logging.h"
 
 #include "download/DownloadConcurrency.h"
 
@@ -54,9 +55,9 @@ void backupCorruptState(const QString &statePath)
     const QString backup = statePath + QStringLiteral(".corrupt");
     QFile::remove(backup);
     if (!QFile::rename(statePath, backup))
-        qCWarning(lcDownloadManager) << "下载状态文件损坏，且无法备份到" << backup;
+        MVP_LOG_WARNING(lcDownloadManager) << "下载状态文件损坏，且无法备份到" << backup;
     else
-        qCWarning(lcDownloadManager) << "下载状态文件损坏，已备份到" << backup;
+        MVP_LOG_WARNING(lcDownloadManager) << "下载状态文件损坏，已备份到" << backup;
 }
 
 } // namespace
@@ -713,11 +714,11 @@ void DownloadManager::load()
     QFile file(m_statePath);
     if (!file.exists() || !file.open(QIODevice::ReadOnly)) {
         if (file.exists())
-            qCWarning(lcDownloadManager) << "下载状态文件打不开" << m_statePath;
+            MVP_LOG_WARNING(lcDownloadManager) << "下载状态文件打不开" << m_statePath;
         return;
     }
     if (file.size() > kMaxStateFileBytes) {
-        qCWarning(lcDownloadManager) << "下载状态文件超过上限，拒绝读取" << m_statePath
+        MVP_LOG_WARNING(lcDownloadManager) << "下载状态文件超过上限，拒绝读取" << m_statePath
                                      << file.size() << kMaxStateFileBytes;
         file.close();
         backupCorruptState(m_statePath);
@@ -726,7 +727,7 @@ void DownloadManager::load()
 
     const QByteArray payload = file.readAll();
     if (file.error() != QFileDevice::NoError) {
-        qCWarning(lcDownloadManager) << "下载状态文件读取失败" << m_statePath
+        MVP_LOG_WARNING(lcDownloadManager) << "下载状态文件读取失败" << m_statePath
                                      << file.errorString();
         file.close();
         backupCorruptState(m_statePath);
@@ -737,7 +738,7 @@ void DownloadManager::load()
     QJsonParseError parseError{};
     const QJsonDocument document = QJsonDocument::fromJson(payload, &parseError);
     if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
-        qCWarning(lcDownloadManager) << "下载状态文件损坏" << parseError.errorString();
+        MVP_LOG_WARNING(lcDownloadManager) << "下载状态文件损坏" << parseError.errorString();
         // 临时文件还在，但续传点/历史会丢；先保留原文件，允许用户手工恢复。
         backupCorruptState(m_statePath);
         return;
@@ -747,7 +748,7 @@ void DownloadManager::load()
     // 随后一次保存就会把用户所有下载记录静默覆盖掉。
     const QJsonValue jobsValue = document.object().value(QStringLiteral("jobs"));
     if (!jobsValue.isArray()) {
-        qCWarning(lcDownloadManager) << "下载状态文件缺少 jobs 数组";
+        MVP_LOG_WARNING(lcDownloadManager) << "下载状态文件缺少 jobs 数组";
         backupCorruptState(m_statePath);
         return;
     }
@@ -759,12 +760,12 @@ void DownloadManager::load()
         DownloadJob job;
         QString error;
         if (!DownloadJob::fromJson(value.toObject(), &job, &error)) {
-            qCWarning(lcDownloadManager) << "跳过无效下载记录" << error;
+            MVP_LOG_WARNING(lcDownloadManager) << "跳过无效下载记录" << error;
             continue;
         }
         // 手工编辑状态文件可能留下重复 id，后续按 id 查找会命中不确定记录。
         if (job.id.isEmpty() || seenIds.contains(job.id)) {
-            qCWarning(lcDownloadManager) << "跳过重复/空 id 下载记录" << job.id;
+            MVP_LOG_WARNING(lcDownloadManager) << "跳过重复/空 id 下载记录" << job.id;
             continue;
         }
         seenIds.insert(job.id);
@@ -858,7 +859,7 @@ void DownloadManager::load()
 
     if (changedInLoad)
         scheduleSave();
-    qCInfo(lcDownloadManager) << "已载入" << m_jobs.size() << "条下载记录";
+    MVP_LOG_INFO(lcDownloadManager) << "已载入" << m_jobs.size() << "条下载记录";
 }
 
 /// @brief 状态文件超限时，这条记录是否可以只丢历史、不留下孤儿文件。
@@ -946,7 +947,7 @@ void DownloadManager::saveNow()
     }
 
     if (payload.size() > kMaxStateFileBytes) {
-        qCWarning(lcDownloadManager) << "下载状态超过上限，且没有可安全裁剪的历史"
+        MVP_LOG_WARNING(lcDownloadManager) << "下载状态超过上限，且没有可安全裁剪的历史"
                                      << payload.size() << kMaxStateFileBytes;
         if (!m_stateLimitWarned) {
             m_stateLimitWarned = true;
@@ -959,19 +960,19 @@ void DownloadManager::saveNow()
 
     QSaveFile file(m_statePath);
     if (!file.open(QIODevice::WriteOnly)) {
-        qCWarning(lcDownloadManager) << "下载状态文件无法写入" << file.errorString();
+        MVP_LOG_WARNING(lcDownloadManager) << "下载状态文件无法写入" << file.errorString();
         return;
     }
     const qint64 written = file.write(payload);
     if (written != payload.size()) {
         // 磁盘满/配额不足时 QSaveFile 可能短写；绝不能把截断的 JSON 提交成新状态。
-        qCWarning(lcDownloadManager) << "下载状态文件写入不完整，已放弃提交"
+        MVP_LOG_WARNING(lcDownloadManager) << "下载状态文件写入不完整，已放弃提交"
                                      << written << payload.size() << file.errorString();
         file.cancelWriting();
         return;
     }
     if (!file.commit()) {
-        qCWarning(lcDownloadManager) << "下载状态文件保存失败" << file.errorString();
+        MVP_LOG_WARNING(lcDownloadManager) << "下载状态文件保存失败" << file.errorString();
         return;
     }
     m_stateLimitWarned = false;
@@ -1032,7 +1033,7 @@ void DownloadManager::migrateLegacyStagingPaths()
         const QString newMp4 = newInfo.absolutePath() + QLatin1Char('/')
                                + newInfo.completeBaseName() + QStringLiteral(".mp4");
         if (!QDir().mkpath(newDir)) {
-            qCWarning(lcDownloadManager) << "旧下载缓存迁移目录创建失败" << newDir;
+            MVP_LOG_WARNING(lcDownloadManager) << "旧下载缓存迁移目录创建失败" << newDir;
             continue;
         }
 
@@ -1047,28 +1048,28 @@ void DownloadManager::migrateLegacyStagingPaths()
             job.segmentIndex = 0;
             job.segmentCount = 0;
             job.message = tr("旧下载缓存已被清理，将重新下载");
-            qCInfo(lcDownloadManager) << "旧下载缓存不存在，已重置任务" << job.id;
+            MVP_LOG_INFO(lcDownloadManager) << "旧下载缓存不存在，已重置任务" << job.id;
             changed = true;
             continue;
         }
 
         bool ok = true;
         if (hasBase && !moveFile(oldBase, newBase)) {
-            qCWarning(lcDownloadManager) << "旧下载缓存迁移失败" << oldBase;
+            MVP_LOG_WARNING(lcDownloadManager) << "旧下载缓存迁移失败" << oldBase;
             ok = false;
         }
         if (hasMp4 && !moveFile(oldMp4, newMp4)) {
-            qCWarning(lcDownloadManager) << "旧转封装缓存迁移失败" << oldMp4;
+            MVP_LOG_WARNING(lcDownloadManager) << "旧转封装缓存迁移失败" << oldMp4;
             ok = false;
         }
         if (hasPartial && !hasBase && !moveFile(oldPartial, newPartial)) {
-            qCWarning(lcDownloadManager) << "旧半成品缓存迁移失败" << oldPartial;
+            MVP_LOG_WARNING(lcDownloadManager) << "旧半成品缓存迁移失败" << oldPartial;
             ok = false;
         }
 
         if (!ok) {
             // 至少保留原 stagingPath，下次仍能从旧位置续传。
-            qCWarning(lcDownloadManager) << "保留旧下载缓存路径等待下次迁移" << job.id;
+            MVP_LOG_WARNING(lcDownloadManager) << "保留旧下载缓存路径等待下次迁移" << job.id;
             continue;
         }
 
@@ -1079,7 +1080,7 @@ void DownloadManager::migrateLegacyStagingPaths()
             QFile::remove(oldPartial);
         QDir(oldDir).removeRecursively();
         changed = true;
-        qCInfo(lcDownloadManager) << "已迁移旧下载缓存" << oldDir << "->" << newDir;
+        MVP_LOG_INFO(lcDownloadManager) << "已迁移旧下载缓存" << oldDir << "->" << newDir;
     }
     if (changed)
         scheduleSave();
@@ -1114,7 +1115,7 @@ void DownloadManager::reconcileStagingState()
         job.segmentCount = 0;
         job.message = tr("下载缓存已被清理，将从头下载");
         changed = true;
-        qCInfo(lcDownloadManager) << "暂存文件不存在，已重置下载进度" << job.id;
+        MVP_LOG_INFO(lcDownloadManager) << "暂存文件不存在，已重置下载进度" << job.id;
     }
     if (changed)
         scheduleSave();
@@ -1159,11 +1160,11 @@ void DownloadManager::cleanLegacyDownloadCaches()
             if (preserved.contains(QDir::cleanPath(childPath)))
                 continue;
             if (!QDir(childPath).removeRecursively()) {
-                qCWarning(lcDownloadManager) << "旧版下载暂存目录清理失败" << childPath;
+                MVP_LOG_WARNING(lcDownloadManager) << "旧版下载暂存目录清理失败" << childPath;
                 continue;
             }
             removedAny = true;
-            qCInfo(lcDownloadManager) << "已清理旧版下载暂存目录" << childPath;
+            MVP_LOG_INFO(lcDownloadManager) << "已清理旧版下载暂存目录" << childPath;
         }
         if (removedAny && legacyDir.isEmpty(QDir::AllEntries | QDir::NoDotAndDotDot))
             QDir().rmdir(legacy);
@@ -1184,7 +1185,7 @@ bool DownloadManager::cleanupJobCaches(DownloadJob &job, bool *changed)
         // 对这类路径永远返回 false，若继续保留标记，记录会每 10 秒重试
         // 且用户无法移除。这里只丢弃失效标记，绝不删除根外文件。
         if (!MediaCache::isManagedCachePath(path)) {
-            qCWarning(lcDownloadManager) << "下载记录的缓存清理路径已失效，丢弃标记"
+            MVP_LOG_WARNING(lcDownloadManager) << "下载记录的缓存清理路径已失效，丢弃标记"
                                          << path;
             job.cleanupCachePath.clear();
             if (changed != nullptr)
@@ -1197,7 +1198,7 @@ bool DownloadManager::cleanupJobCaches(DownloadJob &job, bool *changed)
                 job.cleanupCachePath.clear();
                 if (changed != nullptr)
                     *changed = true;
-                qCInfo(lcDownloadManager) << "已删除下载对应的播放缓存" << path;
+                MVP_LOG_INFO(lcDownloadManager) << "已删除下载对应的播放缓存" << path;
             } else {
                 // Windows 上播放器持有正文句柄时删除会失败；保留精确路径，
                 // 后面按条目身份补扫并配合定时重试。
@@ -1217,7 +1218,7 @@ bool DownloadManager::cleanupJobCaches(DownloadJob &job, bool *changed)
             job.cleanupMediaAndLyrics = false;
             if (changed != nullptr)
                 *changed = true;
-            qCInfo(lcDownloadManager) << "已清理下载条目对应的播放缓存与歌词缓存"
+            MVP_LOG_INFO(lcDownloadManager) << "已清理下载条目对应的播放缓存与歌词缓存"
                                       << job.item.displayName();
         } else {
             ok = false;
@@ -1328,7 +1329,7 @@ void DownloadManager::scheduleRemoveFile(const QString &path, int attempt)
     if (QFile::remove(path))
         return;
     if (attempt >= 3) {
-        qCWarning(lcDownloadManager) << "移除下载任务时无法删除临时文件" << path;
+        MVP_LOG_WARNING(lcDownloadManager) << "移除下载任务时无法删除临时文件" << path;
         return;
     }
     // Windows 上 QFile/QNetworkReply 刚 close 时句柄可能尚未释放。
@@ -1337,7 +1338,7 @@ void DownloadManager::scheduleRemoveFile(const QString &path, int attempt)
         // 延迟窗口内用户可能移除旧任务后立刻重新下载同一目标；
         // 新任务已经占用或已经完成这个路径时都不能再按旧任务的所有权删除。
         if (isPathOwnedByAnyJob(path)) {
-            qCInfo(lcDownloadManager) << "延迟删除跳过：路径已属于现有任务" << path;
+            MVP_LOG_INFO(lcDownloadManager) << "延迟删除跳过：路径已属于现有任务" << path;
             return;
         }
         scheduleRemoveFile(path, attempt + 1);
@@ -1414,7 +1415,7 @@ void DownloadManager::startJob(const QString &id)
         const QString reserved =
             reserveFilePath(info.absolutePath(), info.fileName(), job.id);
         if (!reserved.isEmpty() && reserved != job.filePath) {
-            qCWarning(lcDownloadManager) << "下载目标与其他任务冲突，重新分配"
+            MVP_LOG_WARNING(lcDownloadManager) << "下载目标与其他任务冲突，重新分配"
                                         << job.filePath << "->" << reserved;
             job.filePath = reserved;
             job.bytesReceived = 0;
@@ -1440,7 +1441,7 @@ void DownloadManager::startJob(const QString &id)
             job.hlsFingerprint = job.seedFingerprint;
             job.seedSourcePath.clear();
             job.message = tr("播放缓存源已不存在，改为网络继续下载");
-            qCWarning(lcDownloadManager) << "播放缓存种子不可用，退回网络" << id;
+            MVP_LOG_WARNING(lcDownloadManager) << "播放缓存种子不可用，退回网络" << id;
         }
     }
 

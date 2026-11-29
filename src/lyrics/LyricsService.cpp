@@ -1,6 +1,7 @@
 /// @file LyricsService.cpp
 /// @brief 在线/本地歌词获取、缓存与载荷解析实现。
 #include "lyrics/LyricsService.h"
+#include "util/Logging.h"
 
 #include "cache/LyricsCache.h"
 #include "lyrics/LyricsText.h"
@@ -46,7 +47,7 @@ void LyricsService::load(const QUrl &url, const MediaItem &item)
     if (LyricsCache::isEligible(item)) {
         QByteArray cached;
         if (LyricsCache::load(item, &cached)) {
-            qCDebug(lcLyrics) << "歌词缓存命中：" << item.displayName();
+            MVP_LOG_DEBUG(lcLyrics) << "歌词缓存命中：" << item.displayName();
             deliverPayload(cached);
             return;
         }
@@ -55,7 +56,7 @@ void LyricsService::load(const QUrl &url, const MediaItem &item)
     if (m_http == nullptr) {
         // 网络模块不可用时也要给出终态，否则界面会一直停在“正在加载歌词”，
         // 而 failed/ready 两个信号都没有发出。
-        qCWarning(lcLyrics) << "歌词加载失败：网络模块未就绪";
+        MVP_LOG_WARNING(lcLyrics) << "歌词加载失败：网络模块未就绪";
         emit lyricsFailed(tr("网络模块未就绪，无法加载在线歌词"));
         return;
     }
@@ -84,12 +85,12 @@ void LyricsService::loadLocalFile(const QString &filePath)
 
     QFile file(filePath);
     if (!file.open(QIODevice::ReadOnly)) {
-        qCWarning(lcLyrics) << "打开歌词文件失败：" << filePath << file.errorString();
+        MVP_LOG_WARNING(lcLyrics) << "打开歌词文件失败：" << filePath << file.errorString();
         emit lyricsFailed(tr("无法读取歌词文件"));
         return;
     }
     const QVector<LrcLine> lines = LrcParser::parseBytes(file.readAll());
-    qCDebug(lcLyrics) << "本地歌词行数" << lines.size();
+    MVP_LOG_DEBUG(lcLyrics) << "本地歌词行数" << lines.size();
     emit lyricsReady(lines);
 }
 
@@ -125,7 +126,7 @@ void LyricsService::onFinished(int generation)
 
     if (!HttpClient::isHttpSuccess(reply)) {
         const QString message = HttpClient::describeError(reply);
-        qCWarning(lcLyrics) << "歌词请求失败：" << message;
+        MVP_LOG_WARNING(lcLyrics) << "歌词请求失败：" << message;
         emit lyricsFailed(message);
         return;
     }
@@ -134,7 +135,7 @@ void LyricsService::onFinished(int generation)
     const QByteArray payload =
         HttpClient::readAllLimited(reply, NetLimits::kJsonBytes, &tooLarge);
     if (tooLarge) {
-        qCWarning(lcLyrics) << "歌词响应超过" << NetLimits::kJsonBytes << "字节上限";
+        MVP_LOG_WARNING(lcLyrics) << "歌词响应超过" << NetLimits::kJsonBytes << "字节上限";
         emit lyricsFailed(tr("歌词响应超过 2 MB 上限"));
         return;
     }
@@ -147,7 +148,7 @@ void LyricsService::onFinished(int generation)
     // 保存原文可以让下次命中和本次在线解析走完全相同的分支。
     if (LyricsCache::isEligible(m_item)
         && LyricsCache::store(m_item, payload)) {
-        qCDebug(lcLyrics) << "歌词已缓存：" << m_item.displayName();
+        MVP_LOG_DEBUG(lcLyrics) << "歌词已缓存：" << m_item.displayName();
     }
     deliverPayload(payload);
 }
@@ -158,6 +159,6 @@ void LyricsService::deliverPayload(const QByteArray &payload)
 {
     // JSON 包裹和纯 LRC 的分支统一交给 LyricsText，下载旁车歌词使用同一实现。
     const QVector<LrcLine> lines = LyricsText::parsePayload(payload);
-    qCDebug(lcLyrics) << "在线歌词行数" << lines.size();
+    MVP_LOG_DEBUG(lcLyrics) << "在线歌词行数" << lines.size();
     emit lyricsReady(lines);
 }

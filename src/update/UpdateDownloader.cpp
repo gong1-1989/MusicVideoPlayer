@@ -1,4 +1,5 @@
 #include "update/UpdateDownloader.h"
+#include "util/Logging.h"
 
 #include "net/HttpClient.h"
 #include "storage/StoragePaths.h"
@@ -227,7 +228,7 @@ void UpdateDownloader::startCandidate(const QUrl &url)
     m_received = offset;
     m_rate.reset();
     emit progress(m_received, m_expectedSize, 0);
-    qCInfo(lcUpdateDownload) << "开始下载更新包：" << HttpClient::redactUrl(url)
+    MVP_LOG_INFO(lcUpdateDownload) << "开始下载更新包：" << HttpClient::redactUrl(url)
                              << "已有" << offset << "字节，共" << m_expectedSize << "字节";
 
     QByteArray range;
@@ -316,7 +317,7 @@ void UpdateDownloader::handleReply(QNetworkReply *reply, qint64 offset)
             m_hash = QCryptographicHash(QCryptographicHash::Sha256);
             offset = 0;
             m_rate.reset();
-            qCInfo(lcUpdateDownload) << "下载源忽略 Range，改为整包重下";
+            MVP_LOG_INFO(lcUpdateDownload) << "下载源忽略 Range，改为整包重下";
         }
         m_received = 0;
     } else {
@@ -426,7 +427,7 @@ void UpdateDownloader::failCurrentSource(const QString &reason)
                           .arg(current.host().isEmpty() ? current.toString()
                                                         : current.host(),
                                reason));
-    qCWarning(lcUpdateDownload) << "更新源失败：" << reason
+    MVP_LOG_WARNING(lcUpdateDownload) << "更新源失败：" << reason
                                 << "下一源索引" << m_sourceIndex + 1;
     ++m_sourceIndex;
     tryNextSource();
@@ -442,7 +443,7 @@ void UpdateDownloader::completeVerification()
 
     const QString actual = QString::fromLatin1(m_hash.result().toHex());
     if (actual.compare(m_official.package.sha256, Qt::CaseInsensitive) != 0) {
-        qCWarning(lcUpdateDownload) << "安装包 SHA-256 校验失败，实际" << actual
+        MVP_LOG_WARNING(lcUpdateDownload) << "安装包 SHA-256 校验失败，实际" << actual
                                     << "期望" << m_official.package.sha256;
         QFile::remove(m_partPath);
         m_hash = QCryptographicHash(QCryptographicHash::Sha256);
@@ -457,12 +458,12 @@ void UpdateDownloader::completeVerification()
     QFile::remove(m_localPath);
     if (!QFile::rename(m_partPath, m_localPath)) {
         // 极少数文件系统不允许 rename；保留 .part 也能交给更新助手。
-        qCWarning(lcUpdateDownload) << "无法把断点文件重命名为 package.zip，继续使用"
+        MVP_LOG_WARNING(lcUpdateDownload) << "无法把断点文件重命名为 package.zip，继续使用"
                                      << m_partPath;
         m_localPath = m_partPath;
     }
 
-    qCInfo(lcUpdateDownload) << "更新包下载并校验完成：" << m_localPath
+    MVP_LOG_INFO(lcUpdateDownload) << "更新包下载并校验完成：" << m_localPath
                              << "SHA-256" << actual;
     setState(State::Ready);
     emit finished(true, m_localPath, QString());
@@ -472,7 +473,7 @@ bool UpdateDownloader::verifyLocalPackage()
 {
     QFile file(m_localPath);
     if (!file.open(QIODevice::ReadOnly)) {
-        qCWarning(lcUpdateDownload) << "无法读取已下载的更新包：" << m_localPath
+        MVP_LOG_WARNING(lcUpdateDownload) << "无法读取已下载的更新包：" << m_localPath
                                     << file.errorString();
         return false;
     }
@@ -486,11 +487,11 @@ bool UpdateDownloader::verifyLocalPackage()
     file.close();
     const QString actual = QString::fromLatin1(hash.result().toHex());
     if (actual.compare(m_official.package.sha256, Qt::CaseInsensitive) != 0) {
-        qCWarning(lcUpdateDownload) << "已下载的更新包 SHA-256 不匹配，将重新下载："
+        MVP_LOG_WARNING(lcUpdateDownload) << "已下载的更新包 SHA-256 不匹配，将重新下载："
                                     << m_localPath << "实际" << actual;
         return false;
     }
-    qCInfo(lcUpdateDownload) << "复用已校验完成的更新包：" << m_localPath;
+    MVP_LOG_INFO(lcUpdateDownload) << "复用已校验完成的更新包：" << m_localPath;
     return true;
 }
 
