@@ -316,7 +316,7 @@ find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
     add_test(NAME mvp_logging_audit
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/logging_audit.py"
-                --root "${CMAKE_CURRENT_SOURCE_DIR}")
+                --root "${CMAKE_CURRENT_SOURCE_DIR}" --strict)
 endif()
 
 # 更新清单：版本号、HTTPS 限制、SHA-256 格式、镜像过滤和下载地址顺序

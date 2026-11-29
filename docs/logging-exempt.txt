@@ -5,7 +5,6 @@
 # 新增或删除文件时必须同步维护；审计脚本会把未豁免的零日志文件判为失败。
 
 src/audio/SpectrumMath.cpp | 纯频谱数学计算，无外部 I/O 和状态
-src/cache/HlsCacheManifest.cpp | 纯 HLS 清单解析，错误原因由调用方记录
 src/core/PlaylistModel.cpp | 播放列表数据模型，无文件/网络副作用
 src/core/PlaylistTreeModel.cpp | 播放列表树模型，无文件/网络副作用
 src/download/DownloadConcurrency.cpp | 并发路数纯计算
@@ -16,7 +15,6 @@ src/lyrics/LyricsText.cpp | 歌词文本纯清洗
 src/net/SearchRanker.cpp | 搜索结果纯排序
 src/net/SourceConfig.cpp | 源配置纯序列化/校验结构
 src/settings/AppShortcuts.cpp | 快捷键纯数据转换
-src/stream/HlsPlaylist.cpp | HLS 播放列表纯解析
 src/stream/StreamCacheStore.cpp | 纯字节统计
 src/stream/StreamRange.cpp | 纯 Range 头解析/计算
 src/stream/StreamTokenRegistry.cpp | 纯令牌登记表
@@ -35,7 +33,6 @@ src/update/UpdateManifest.cpp | 更新清单纯解析
 src/util/Aes128Cbc.cpp | 纯加解密实现，不记录密钥和正文
 src/util/HtmlText.cpp | HTML 文本纯清洗
 src/util/MediaExtensions.cpp | 媒体后缀纯判断
-src/util/NetworkAddressPolicy.cpp | 网络地址纯策略判断
 src/util/PageMediaExtractor.cpp | 网页媒体地址纯提取
 src/util/PlaylistSniffer.cpp | 播放列表纯嗅探
 src/util/TimeFormat.cpp | 时间纯格式化

@@ -49,6 +49,9 @@ def load_exempt(root: Path) -> tuple[dict[str, str], list[str]]:
         if not reason.strip():
             problems.append(f"{path}:{line_number} 豁免原因为空")
             continue
+        if relative in exempt:
+            problems.append(f"{path}:{line_number} 豁免路径重复：{relative}")
+            continue
         exempt[relative] = reason.strip()
     return exempt, problems
 
@@ -134,6 +137,13 @@ def main() -> int:
             window = "\n".join(lines[line - 1 : line + 3])
             if not CJK_RE.search(window):
                 chinese_warnings.append(f"{relative}:{line} 日志文案未检测到中文")
+
+    source_set = {path.relative_to(root).as_posix() for path in source_files}
+    for relative in exempt:
+        if relative not in source_set:
+            problems.append(f"豁免文件不存在或已移出 src：{relative}")
+        elif relative in covered:
+            problems.append(f"豁免文件已有日志，请从清单移除：{relative}")
 
     print(f"源码文件：{len(source_files)}")
     print(f"已有日志：{len(covered)}")

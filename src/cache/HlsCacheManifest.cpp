@@ -4,9 +4,13 @@
 
 #include "media/MediaItem.h"
 #include "stream/HlsPlaylist.h"
+#include "util/Logging.h"
 
+#include <QLoggingCategory>
 #include <QRegularExpression>
 #include <QStringList>
+
+Q_LOGGING_CATEGORY(lcHlsCacheManifest, "mvp.cache.manifest")
 
 namespace {
 
@@ -71,8 +75,10 @@ bool parseMaster(const QByteArray &body, const QUrl &baseUrl, Master *out, QStri
         error->clear();
 
     const QString text = QString::fromUtf8(body);
-    if (!text.contains(QLatin1String("#EXT-X-STREAM-INF")))
+    if (!text.contains(QLatin1String("#EXT-X-STREAM-INF"))) {
+        MVP_LOG_DEBUG(lcHlsCacheManifest) << "响应不是 HLS 主播放列表，缺少 STREAM-INF";
         return false;
+    }
 
     bool pendingVariant = false;
     Variant pending;
@@ -131,6 +137,7 @@ bool parseMaster(const QByteArray &body, const QUrl &baseUrl, Master *out, QStri
     }
 
     if (out->variants.isEmpty()) {
+        MVP_LOG_DEBUG(lcHlsCacheManifest) << "HLS 主播放列表没有可用码率地址";
         if (error != nullptr)
             *error = QStringLiteral("主播放列表里没有可用的码率地址");
         return false;
@@ -156,8 +163,10 @@ bool parseMediaTrack(const QByteArray &body, const QUrl &baseUrl, MediaTrack *ou
         error->clear();
 
     const QString text = QString::fromUtf8(body);
-    if (!text.contains(QLatin1String("#EXTINF")))
+    if (!text.contains(QLatin1String("#EXTINF"))) {
+        MVP_LOG_DEBUG(lcHlsCacheManifest) << "响应不是 HLS 媒体播放列表，缺少 EXTINF";
         return false;
+    }
 
     out->isVod = text.contains(QLatin1String("PLAYLIST-TYPE:VOD"));
     out->hasEndList = text.contains(QLatin1String("#EXT-X-ENDLIST"));
@@ -204,6 +213,8 @@ bool parseMediaTrack(const QByteArray &body, const QUrl &baseUrl, MediaTrack *ou
 
         const QUrl segment = baseUrl.resolved(QUrl(line));
         if (!segment.isValid() || segment.isEmpty()) {
+            MVP_LOG_DEBUG(lcHlsCacheManifest) << "HLS 媒体播放列表包含无效分片地址，已解析"
+                                              << segmentUrls.size() << "个分片";
             if (error != nullptr)
                 *error = QStringLiteral("媒体播放列表包含无效分片地址");
             return false;
@@ -219,6 +230,7 @@ bool parseMediaTrack(const QByteArray &body, const QUrl &baseUrl, MediaTrack *ou
     }
 
     if (segmentUrls.isEmpty()) {
+        MVP_LOG_DEBUG(lcHlsCacheManifest) << "HLS 媒体播放列表没有分片";
         if (error != nullptr)
             *error = QStringLiteral("媒体播放列表里没有分片");
         return false;
@@ -253,8 +265,11 @@ QString mediaFingerprint(const QByteArray &body, const QUrl &playlistUrl,
     HlsPlaylist::Key initialKey;
     for (const QString &line : sessionKeyLines) {
         const HlsPlaylist::Key parsed = HlsPlaylist::parseKeyLine(line, sessionKeyBaseUrl);
-        if (!parsed.error.isEmpty())
+        if (!parsed.error.isEmpty()) {
+            MVP_LOG_DEBUG(lcHlsCacheManifest) << "主列表 SESSION-KEY 解析失败"
+                                              << parsed.error;
             return QString();
+        }
         if (parsed.enabled) {
             // 与 DownloadTask 的主列表处理一致：多个 SESSION-KEY 时取第一个
             // 可用的 identity AES-128；后面的 KEYFORMAT 不会覆盖它。
@@ -274,8 +289,11 @@ QString mediaFingerprint(const QByteArray &body, const QUrl &playlistUrl,
     };
     QString error;
     const auto media = HlsPlaylist::parseMedia(body, playlistUrl, options, &error);
-    if (!media)
+    if (!media) {
+        MVP_LOG_DEBUG(lcHlsCacheManifest) << "严格解析媒体播放列表失败，不能复用旧指纹"
+                                          << error;
         return QString();
+    }
     return HlsPlaylist::fingerprint(media->segments, media->fragmentedMp4);
 }
 

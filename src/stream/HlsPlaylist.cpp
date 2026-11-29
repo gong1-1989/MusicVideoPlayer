@@ -3,14 +3,18 @@
 #include "stream/HlsPlaylist.h"
 #include "media/MediaItem.h"
 #include "net/NetLimits.h"
+#include "util/Logging.h"
 #include "util/NetworkAddressPolicy.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QHash>
+#include <QLoggingCategory>
 #include <QObject>
 #include <QRegularExpression>
 #include <QStringList>
+
+Q_LOGGING_CATEGORY(lcHlsPlaylist, "mvp.hls.playlist")
 
 namespace {
 // UTF-8 BOM 解码后会变成 U+FEFF，`trimmed()` 不会删它。带 BOM 时首行
@@ -252,6 +256,7 @@ QSharedPointer<HlsPlaylist::MediaInfo> HlsPlaylist::parseMedia(
     bool hasMediaSegment = false;
 
     auto fail = [error](const QString &message) -> QSharedPointer<MediaInfo> {
+        MVP_LOG_DEBUG(lcHlsPlaylist) << "HLS 播放列表解析失败" << message;
         if (error != nullptr)
             *error = message;
         return {};

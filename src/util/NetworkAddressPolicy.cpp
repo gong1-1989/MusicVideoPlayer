@@ -1,6 +1,11 @@
 #include "util/NetworkAddressPolicy.h"
 
+#include "util/Logging.h"
+
 #include <QHostAddress>
+#include <QLoggingCategory>
+
+Q_LOGGING_CATEGORY(lcNetworkAddressPolicy, "mvp.net.policy")
 
 namespace {
 
@@ -110,8 +115,11 @@ bool NetworkAddressPolicy::isHttpMediaUrl(const QUrl &url)
 
 bool NetworkAddressPolicy::allowsMediaTarget(const QUrl &target, const QUrl &sourceOrigin)
 {
-    if (!isHttpMediaUrl(target))
+    if (!isHttpMediaUrl(target)) {
+        MVP_LOG_DEBUG(lcNetworkAddressPolicy) << "拒绝非 HTTP(S) 媒体目标"
+                                             << target.scheme();
         return false;
+    }
     if (!isLocalOrPrivateHost(target))
         return true;
 
@@ -119,5 +127,10 @@ bool NetworkAddressPolicy::allowsMediaTarget(const QUrl &target, const QUrl &sou
     // 自己配置的本地源才允许访问本机/内网，防止公网页面把请求引到内网。
     if (!sourceOrigin.isValid() || sourceOrigin.host().isEmpty())
         return true;
-    return isLocalOrPrivateHost(sourceOrigin);
+    if (isLocalOrPrivateHost(sourceOrigin))
+        return true;
+
+    MVP_LOG_WARNING(lcNetworkAddressPolicy) << "拒绝公网源站访问本机/内网媒体目标"
+                                           << target.host() << "源站" << sourceOrigin.host();
+    return false;
 }

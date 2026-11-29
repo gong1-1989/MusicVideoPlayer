@@ -48,6 +48,8 @@ DownloadController::DownloadController(HttpClient *http, QWidget *dialogParent, 
             });
     connect(m_manager, &DownloadManager::jobCompleted,
             this, [this](const MediaItem &item, const QString &localPath) {
+                MVP_LOG_INFO(lcDownloadController) << "下载任务完成，交给媒体库"
+                                                   << item.displayName() << localPath;
                 emit itemDownloaded(item, localPath);
                 // 音频落盘成功后再抓歌词。两条下载收尾路径（网络下载和缓存
                 // 导入）最终都会发 jobCompleted，因此这里只需接一次。
