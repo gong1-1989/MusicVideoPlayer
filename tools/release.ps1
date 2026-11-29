@@ -332,6 +332,13 @@ Write-Host "  CMake: $cmake"
 Write-Host "  MinGW: $mingwBin"
 Write-Host "  Ninja: $ninja"
 
+# CMake 会把 RC 编译器路径原样写进 CMakeRCCompiler.cmake。传 Windows
+# 反斜杠时，路径里的 \Q、\T 会被 CMake 当成非法转义符，配置直接失败。
+# 统一转成正斜杠后再传给 -D，避免换机器/换 Qt 目录时踩到。
+$cmakeQtRoot = $qtRoot.Replace('\', '/')
+$cmakeMinGwBin = $mingwBin.Replace('\', '/')
+$cmakeNinja = $ninja.Replace('\', '/')
+
 function Invoke-Checked {
     param([string]$FilePath, [string[]]$Arguments)
     & $FilePath @Arguments
@@ -395,11 +402,11 @@ if (-not $SkipBuild) {
         '-B', $buildPath,
         '-G', 'Ninja',
         "-DCMAKE_BUILD_TYPE=Release",
-        "-DCMAKE_PREFIX_PATH=$qtRoot",
-        "-DCMAKE_C_COMPILER=$mingwBin\gcc.exe",
-        "-DCMAKE_CXX_COMPILER=$mingwBin\g++.exe",
-        "-DCMAKE_RC_COMPILER=$mingwBin\windres.exe",
-        "-DCMAKE_MAKE_PROGRAM=$ninja",
+        "-DCMAKE_PREFIX_PATH=$cmakeQtRoot",
+        "-DCMAKE_C_COMPILER=$cmakeMinGwBin/gcc.exe",
+        "-DCMAKE_CXX_COMPILER=$cmakeMinGwBin/g++.exe",
+        "-DCMAKE_RC_COMPILER=$cmakeMinGwBin/windres.exe",
+        "-DCMAKE_MAKE_PROGRAM=$cmakeNinja",
         # 便携包要求 exe、DLL、插件都在同一个根目录；默认 bin/ 会让 exe
         # 与 Qt 插件分处两层，更新助手按程序目录替换时也会多一层。
         '-DCMAKE_INSTALL_BINDIR=.',
