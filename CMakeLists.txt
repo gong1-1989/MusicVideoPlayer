@@ -317,6 +317,9 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME mvp_logging_audit
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/logging_audit.py"
                 --root "${CMAKE_CURRENT_SOURCE_DIR}" --strict)
+    add_test(NAME mvp_logging_redaction_selftest
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/logging_audit.py"
+                --self-test)
 endif()
 
 # 更新清单：版本号、HTTPS 限制、SHA-256 格式、镜像过滤和下载地址顺序

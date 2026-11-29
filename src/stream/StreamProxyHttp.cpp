@@ -2,6 +2,7 @@
 /// @note 这些函数只依赖 QTcpSocket/QNetworkReply 和缓存条目的公开字段，
 ///       与代理的连接调度、预取状态机无关，单独放置以收敛主文件体积。
 #include "stream/StreamProxy.h"
+#include "net/HttpClient.h"
 #include "util/Logging.h"
 
 #include <QLoggingCategory>
@@ -76,7 +77,8 @@ QByteArray StreamProxy::buildCacheHead(const CacheEntry &entry, int status, qint
 QByteArray StreamProxy::buildResponseHead(QNetworkReply *reply, const QUrl &upstream, int status) const
 {
     if (status <= 0) {
-        MVP_LOG_WARNING(lcProxyHttp) << "回源响应状态无效，按 502 处理" << status << upstream;
+        MVP_LOG_WARNING(lcProxyHttp) << "回源响应状态无效，按 502 处理" << status
+                                    << HttpClient::redactUrl(upstream);
         status = 502;
     }
 

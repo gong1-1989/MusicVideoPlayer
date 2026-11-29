@@ -12,6 +12,7 @@
 - 日志覆盖升级到文件级全归属：89 个源文件中 53 个记录关键路径，36 个纯算法/纯绘制文件写入 `docs/logging-exempt.txt` 并说明原因；新增 `tools/logging_audit.py` 与 `mvp_logging_audit` CTest，禁止零日志文件无豁免、裸 `q*` 输出和未注册分类。
 - 补齐存储、媒体/歌词缓存、HLS 迁移、流转封装、流代理、音频分析、更新检查/下载/安装、下载管理、搜索、播放控制、设置与源管理的关键入口、状态迁移、I/O 失败和清理日志；规范见 `docs/logging-coverage.md`。
 - P3 收口：HLS 播放列表/缓存清单解析失败、网络策略拒绝本机或内网目标时补调试/警告日志；审计增加“豁免路径不存在、重复、已有日志仍豁免”检查，CTest 改为严格模式。
+- 日志脱敏审计：`tools/logging_audit.py` 禁止日志直接输出完整 URL、令牌、密码、Authorization、Cookie、Bearer 凭据；允许 `redactUrl/originOnly` 包装、URL 主机/协议/路径等安全访问器和不超过 8 字符的令牌前缀；新增 `--self-test` 与 `mvp_logging_redaction_selftest` CTest。`redactUrl()` 改为查询串默认全部打码、仅保留分页/格式等白名单键，堵住 CDN 的 `skoid`、`sktid`、`jwt` 等签名参数漏出。修复歌词地址、播放源站、回源状态、更新包地址等日志中的 URL 原文泄露。
 
 ### 本轮体验与缓存优化
 

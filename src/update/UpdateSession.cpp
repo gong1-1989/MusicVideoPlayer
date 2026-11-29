@@ -65,7 +65,7 @@ bool UpdateSession::startDownload(QString *error)
     }
 
     MVP_LOG_INFO(lcUpdateSession) << "开始下载更新包" << manifest.version
-                                  << manifest.package.url.toString();
+                                  << HttpClient::redactUrl(manifest.package.url);
     m_received = 0;
     m_total = 0;
     m_rate = 0;

@@ -55,7 +55,8 @@ void LyricsDownloader::enqueue(const MediaItem &item, const QString &audioPath)
     }
     if (!url.isLocalFile() && url.scheme() != QLatin1String("http")
         && url.scheme() != QLatin1String("https")) {
-        MVP_LOG_DEBUG(lcLyricsDownload) << "歌词地址协议不支持，跳过：" << url.toString();
+        MVP_LOG_DEBUG(lcLyricsDownload) << "歌词地址协议不支持，跳过："
+                                        << HttpClient::redactUrl(url);
         return;
     }
 

@@ -517,7 +517,7 @@ void PlaybackController::playRowInternal(int row, bool autoAdvance)
         && !NetworkAddressPolicy::allowsMediaTarget(playbackUrl, playbackItem.sourceOrigin)) {
         const QString reason = tr("媒体地址指向本机或内网，已拒绝播放");
         MVP_LOG_WARNING(lcPlayer) << reason << HttpClient::redactUrl(playbackUrl)
-                            << "源站" << playbackItem.sourceOrigin.toString();
+                            << "源站" << HttpClient::redactUrl(playbackItem.sourceOrigin);
         emit errorOccurred(reason);
         m_player->setSource(QUrl());
         if (++m_consecutiveErrors < rowCount())

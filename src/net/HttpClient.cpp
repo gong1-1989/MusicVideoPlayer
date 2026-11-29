@@ -500,38 +500,22 @@ QString HttpClient::redactUrl(const QUrl &url)
 
     // 直链常带签名/时效参数，日志只保留参数名，值统一打码
     const QList<QPair<QString, QString>> items = QUrlQuery(url).queryItems();
+    // 查询串默认全部打码，只保留分页、格式、清晰度等无凭据含义的键。
+    // CDN 签名参数名不可枚举（如 skoid/sktid/jwt），按值策略仍可能漏掉，
+    // 因此这里采用白名单而不是黑名单。
+    const QStringList safeQueryKeys{
+        QStringLiteral("page"), QStringLiteral("pagesize"), QStringLiteral("page_size"),
+        QStringLiteral("limit"), QStringLiteral("offset"), QStringLiteral("count"),
+        QStringLiteral("size"), QStringLiteral("format"), QStringLiteral("ext"),
+        QStringLiteral("quality"), QStringLiteral("lang"), QStringLiteral("type"),
+        QStringLiteral("season"), QStringLiteral("episode"), QStringLiteral("sort"),
+        QStringLiteral("order"), QStringLiteral("category"), QStringLiteral("genre"),
+        QStringLiteral("year"),
+    };
     QUrlQuery clean;
     for (const auto &item : items) {
-        const QString key = item.first.toLower();
-        const bool sensitive = key.contains(QLatin1String("sign"))
-                               || key.contains(QLatin1String("token"))
-                               || key.contains(QLatin1String("secret"))
-                               || key.contains(QLatin1String("auth"))
-                               || key.contains(QLatin1String("password"))
-                               || key.contains(QLatin1String("expire"))
-                               || key.contains(QLatin1String("nonce"))
-                               || key.contains(QLatin1String("session"))
-                               || key.contains(QLatin1String("credential"))
-                               || key.contains(QLatin1String("vkey"))
-                               || key.contains(QLatin1String("vuutv"))
-                               || key.contains(QLatin1String("hdnts"))
-                               || key.contains(QLatin1String("hash"))
-                               || key.contains(QLatin1String("md5"))
-                               || key.contains(QLatin1String("sha1"))
-                               || key.contains(QLatin1String("sha256"))
-                               // Subsonic 兼容接口用单字母参数：u=用户名、p=密码、t=token、s=salt。
-                               // 只按参数名打码，不影响 query 里的关键词和分页参数。
-                               || key == QLatin1String("u")
-                               || key == QLatin1String("p")
-                               || key == QLatin1String("t")
-                               || key == QLatin1String("s")
-                               || key == QLatin1String("sig")
-                               || key == QLatin1String("key")
-                               || key.endsWith(QLatin1String("key"))
-                               || key.contains(QLatin1String("api_key"))
-                               || key.contains(QLatin1String("access_key"))
-                               || key == QLatin1String("timestamp");
-        clean.addQueryItem(item.first, sensitive ? QStringLiteral("***") : item.second);
+        const bool keep = safeQueryKeys.contains(item.first.toLower());
+        clean.addQueryItem(item.first, keep ? item.second : QStringLiteral("***"));
     }
     copy.setQuery(clean);
     return copy.toString();

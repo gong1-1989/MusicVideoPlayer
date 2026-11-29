@@ -25,9 +25,98 @@ CATEGORY_DEF_RE = re.compile(
 MAP_RE = re.compile(r'QStringLiteral\("([^"]+)"\)\s*,\s*QStringLiteral\("([^"]+)"\)')
 CJK_RE = re.compile(r"[\u3400-\u9fff]")
 
+LOG_START_RE = re.compile(r"MVP_LOG_(DEBUG|INFO|WARNING|ERROR|FATAL)\s*\(")
+STRING_LITERAL_RE = re.compile(r'"(?:\\.|[^"\\])*"')
+URL_TEXT_RE = re.compile(r"\.(?:toString|toEncoded)\s*\(", re.IGNORECASE)
+SAFE_URL_WRAP_RE = re.compile(
+    r"(?:HttpClient::|HeaderPolicy::|Logging::)?(?:redactUrl|originOnly|redactText)\s*\(",
+    re.IGNORECASE,
+)
+SENSITIVE_FIELD_RE = re.compile(
+    r"\b[A-Za-z0-9_]*(?:token|secret|password|passwd|authorization|cookie|"
+    r"api[_-]?key|signature|session[_-]?id)\b",
+    re.IGNORECASE,
+)
+URLISH_NAME_RE = re.compile(
+    r"\b(?:[A-Za-z0-9_]*(?:Url|URL|url|Uri|URI|uri|Link|link|Href|href)|"
+    r"upstream|sourceOrigin)\b"
+)
+SAFE_URL_ACCESSOR_RE = re.compile(
+    r"\.(?:host|scheme|path|fileName|isValid|isEmpty|port|userName|toLocalFile)\s*\(",
+    re.IGNORECASE,
+)
+TOKEN_PREFIX_RE = re.compile(r"\s*\.\s*left\s*\(\s*(\d+)\s*\)", re.IGNORECASE)
+BEARER_LITERAL_RE = re.compile(r"Bearer\s+[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE)
+
 
 def read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
+
+
+def strip_string_literals(text: str) -> str:
+    return STRING_LITERAL_RE.sub('""', text)
+
+
+def iter_log_statements(text: str):
+    """从宏起点扫描到分号，避免只看单行漏掉跨行日志。"""
+    for match in LOG_START_RE.finditer(text):
+        index = match.end()
+        quote = ""
+        escaped = False
+        while index < len(text):
+            ch = text[index]
+            if escaped:
+                escaped = False
+            elif ch == "\\" and quote:
+                escaped = True
+            elif quote:
+                if ch == quote:
+                    quote = ""
+            elif ch in {'"', "'"}:
+                quote = ch
+            elif ch == ";":
+                break
+            index += 1
+        line = text.count("\n", 0, match.start()) + 1
+        yield line, text[match.start() : index + 1]
+
+
+def log_redaction_issues(statement: str) -> list[str]:
+    """检查单条日志是否直接输出 URL、令牌、密码、Cookie 等敏感值。"""
+    issues: list[str] = []
+    code = strip_string_literals(statement)
+    # 去掉宏头部的日志分类名，避免 lcSecret 这类变量被误判为敏感字段。
+    code = re.sub(r"^\s*MVP_LOG_[A-Z]+\([^)]*\)\s*", "", code)
+
+    if (URL_TEXT_RE.search(code) and URLISH_NAME_RE.search(code)
+            and not SAFE_URL_WRAP_RE.search(code)):
+        issues.append("URL 直接 toString/toEncoded，未使用 redactUrl/originOnly")
+
+    if BEARER_LITERAL_RE.search(statement):
+        issues.append("日志字面量包含 Bearer 凭据")
+
+    for match in SENSITIVE_FIELD_RE.finditer(code):
+        prefix = code[max(0, match.start() - 32) : match.start()]
+        current_expression = prefix.rsplit("<<", 1)[-1]
+        if SAFE_URL_WRAP_RE.search(current_expression):
+            continue
+        tail = code[match.end() :]
+        prefix_match = TOKEN_PREFIX_RE.match(tail)
+        if prefix_match and int(prefix_match.group(1)) <= 8:
+            # 只允许不足以还原凭据的短前缀，用于把日志和请求对上。
+            continue
+        issues.append(f"敏感字段 {match.group(0)} 未脱敏")
+
+    # 检查每个 `<<` 后的第一个表达式。安全包装、主机名/路径等访问器放行。
+    for chunk in code.split("<<")[1:]:
+        expression = chunk.strip().rstrip(";").strip()
+        if not expression or expression.startswith('""'):
+            continue
+        if SAFE_URL_WRAP_RE.match(expression):
+            continue
+        if URLISH_NAME_RE.search(expression) and not SAFE_URL_ACCESSOR_RE.search(expression):
+            issues.append(f"URL 值未脱敏：{expression[:80]}")
+    return issues
 
 
 def load_exempt(root: Path) -> tuple[dict[str, str], list[str]]:
@@ -76,11 +165,43 @@ def category_table(root: Path) -> tuple[dict[str, str], dict[str, str], list[str
     return variables, modules, problems
 
 
+def run_self_test() -> int:
+    """验证脱敏检查本身能区分原文、脱敏、短前缀和安全访问器。"""
+    cases = [
+        ('MVP_LOG_INFO(lcX) << url.toString();', True, "URL 原文"),
+        ('MVP_LOG_INFO(lcX) << HttpClient::redactUrl(url);', False, "redactUrl 包装"),
+        ('MVP_LOG_INFO(lcX) << "token=" << token.left(6);', False, "令牌短前缀"),
+        ('MVP_LOG_INFO(lcX) << token;', True, "完整令牌"),
+        ('MVP_LOG_INFO(lcX) << m_token;', True, "成员令牌"),
+        ('MVP_LOG_INFO(lcX) << accessToken;', True, "驼峰令牌"),
+        ('MVP_LOG_WARNING(lcX) << "Authorization: " << authorization;', True, "鉴权头"),
+        ('MVP_LOG_WARNING(lcX) << reply->header(QNetworkRequest::ContentTypeHeader).toString();',
+         False, "非 URL 的 toString"),
+        ('MVP_LOG_DEBUG(lcX) << localUrl.toLocalFile();', False, "本地路径"),
+        ('MVP_LOG_DEBUG(lcX) << finalUrl;', True, "驼峰 URL 变量"),
+        ('MVP_LOG_DEBUG(lcX) << url.host();', False, "仅主机名"),
+        ('MVP_LOG_INFO(lcX) << "Bearer abcdefghijk";', True, "Bearer 字面量"),
+    ]
+    failed = False
+    for statement, should_fail, label in cases:
+        issues = log_redaction_issues(statement)
+        if bool(issues) != should_fail:
+            print(f"FAIL 自测：{label}，问题={issues}")
+            failed = True
+        else:
+            print(f"PASS 自测：{label}")
+    return 1 if failed else 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", default=".", help="仓库根目录")
     parser.add_argument("--strict", action="store_true", help="把警告也视为失败")
+    parser.add_argument("--self-test", action="store_true", help="只验证脱敏检查规则")
     args = parser.parse_args()
+
+    if args.self_test:
+        return run_self_test()
 
     root = Path(args.root).resolve()
     exempt, exempt_problems = load_exempt(root)
@@ -96,6 +217,7 @@ def main() -> int:
     raw_calls: list[str] = []
     category_problems: list[str] = []
     chinese_warnings: list[str] = []
+    redaction_problems: list[str] = []
 
     for path in source_files:
         relative = path.relative_to(root).as_posix()
@@ -138,6 +260,10 @@ def main() -> int:
             if not CJK_RE.search(window):
                 chinese_warnings.append(f"{relative}:{line} 日志文案未检测到中文")
 
+        for line, statement in iter_log_statements(text):
+            for issue in log_redaction_issues(statement):
+                redaction_problems.append(f"{relative}:{line} {issue}")
+
     source_set = {path.relative_to(root).as_posix() for path in source_files}
     for relative in exempt:
         if relative not in source_set:
@@ -162,6 +288,10 @@ def main() -> int:
         print("\n[模块分类问题]")
         for item in category_problems:
             print(f"  - {item}")
+    if redaction_problems:
+        print("\n[日志脱敏问题]")
+        for item in redaction_problems:
+            print(f"  - {item}")
     if problems:
         print("\n[清单/配置问题]")
         for item in problems:
@@ -171,7 +301,8 @@ def main() -> int:
         for item in chinese_warnings:
             print(f"  - {item}")
 
-    failed = bool(missing or raw_calls or category_problems or problems)
+    failed = bool(missing or raw_calls or category_problems or problems
+                  or redaction_problems)
     if args.strict and chinese_warnings:
         failed = True
     if failed:

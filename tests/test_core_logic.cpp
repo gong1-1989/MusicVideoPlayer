@@ -2535,7 +2535,7 @@ void CoreLogicTest::httpLogUrlRedactsSignature()
         QUrl(QStringLiteral("https://cdn.example.com/a.m3u8?id=42&sign=abc123&token=xyz&key=kk&vuutv=vv&sig=s1&hdnts=h1&hash=hh&md5=mm")));
     const QUrlQuery query{QUrl(text)};
 
-    QCOMPARE(query.queryItemValue(QStringLiteral("id")), QStringLiteral("42"));
+    QCOMPARE(query.queryItemValue(QStringLiteral("id")), QStringLiteral("***"));
     QCOMPARE(query.queryItemValue(QStringLiteral("sign")), QStringLiteral("***"));
     QCOMPARE(query.queryItemValue(QStringLiteral("token")), QStringLiteral("***"));
     QCOMPARE(query.queryItemValue(QStringLiteral("key")), QStringLiteral("***"));
@@ -2546,6 +2546,21 @@ void CoreLogicTest::httpLogUrlRedactsSignature()
     QCOMPARE(query.queryItemValue(QStringLiteral("md5")), QStringLiteral("***"));
     QVERIFY(!text.contains(QStringLiteral("abc123")));
     QVERIFY(!text.contains(QStringLiteral("xyz")));
+    QVERIFY(!text.contains(QStringLiteral("id=42")));
+
+    // 无法枚举的 CDN 签名参数（如 skoid/sktid/jwt）也必须在默认打码范围内；
+    // 白名单只保留分页、格式等无凭据含义的参数。
+    const QString cdnText = HttpClient::redactUrl(QUrl(QStringLiteral(
+        "https://cdn.example.com/a.m3u8?skoid=oid&sktid=tid&jwt=header.payload.signature"
+        "&page=2&pageSize=20&format=hls")));
+    const QUrlQuery cdnQuery{QUrl(cdnText)};
+    QCOMPARE(cdnQuery.queryItemValue(QStringLiteral("skoid")), QStringLiteral("***"));
+    QCOMPARE(cdnQuery.queryItemValue(QStringLiteral("sktid")), QStringLiteral("***"));
+    QCOMPARE(cdnQuery.queryItemValue(QStringLiteral("jwt")), QStringLiteral("***"));
+    QCOMPARE(cdnQuery.queryItemValue(QStringLiteral("page")), QStringLiteral("2"));
+    QCOMPARE(cdnQuery.queryItemValue(QStringLiteral("pageSize")), QStringLiteral("20"));
+    QCOMPARE(cdnQuery.queryItemValue(QStringLiteral("format")), QStringLiteral("hls"));
+    QVERIFY(!cdnText.contains(QStringLiteral("header.payload.signature")));
 
     const QString pathText = HttpClient::redactUrl(QUrl(QStringLiteral(
         "https://cdn.example.com/sign/0123456789abcdef0123456789abcdef/video.mp4")));
@@ -2561,8 +2576,10 @@ void CoreLogicTest::httpLogUrlRedactsSignature()
     QCOMPARE(subsonicQuery.queryItemValue(QStringLiteral("p")), QStringLiteral("***"));
     QCOMPARE(subsonicQuery.queryItemValue(QStringLiteral("t")), QStringLiteral("***"));
     QCOMPARE(subsonicQuery.queryItemValue(QStringLiteral("s")), QStringLiteral("***"));
-    QCOMPARE(subsonicQuery.queryItemValue(QStringLiteral("query")), QStringLiteral("love"));
-    QCOMPARE(subsonicQuery.queryItemValue(QStringLiteral("songCount")), QStringLiteral("5"));
+    QCOMPARE(subsonicQuery.queryItemValue(QStringLiteral("query")), QStringLiteral("***"));
+    QCOMPARE(subsonicQuery.queryItemValue(QStringLiteral("songCount")), QStringLiteral("***"));
+    QVERIFY(!subsonicText.contains(QStringLiteral("query=love")));
+    QVERIFY(!subsonicText.contains(QStringLiteral("songCount=5")));
     QVERIFY(!subsonicText.contains(QStringLiteral("secret")));
     QVERIFY(!subsonicText.contains(QStringLiteral("tok123")));
     QVERIFY(!subsonicText.contains(QStringLiteral("salt456")));

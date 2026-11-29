@@ -65,16 +65,27 @@ C 级纯函数/组件按失败代价分流：
 本地运行：
 
 ```powershell
-python tools\logging_audit.py --root .
+python tools\logging_audit.py --root . --strict
+python tools\logging_audit.py --self-test
 ```
 
-CTest 中对应 `mvp_logging_audit`，并以 `--strict` 运行。审计内容：
+CTest 中对应 `mvp_logging_audit`（`--strict`）和 `mvp_logging_redaction_selftest`。审计内容：
 
 1. 每个 `.cpp` 是否已有日志或豁免；
 2. 是否在 `Logging.cpp` 之外直接使用 `qDebug/qInfo/qWarning/qCritical/qFatal`、`qCDebug` 系列、`fprintf/std::cerr/std::cout`；
 3. `MVP_LOG_*` 使用的分类变量是否有 `Q_LOGGING_CATEGORY` 声明，分类是否已在映射表注册；
 4. 日志语句附近是否包含中文文案；
-5. 豁免路径是否存在、是否重复、是否已有日志却仍留在豁免清单。
+5. 豁免路径是否存在、是否重复、是否已有日志却仍留在豁免清单；
+6. 日志是否直接输出完整 URL、令牌、密码、Authorization、Cookie、Bearer 凭据。
+
+### 脱敏规则
+
+- URL 必须经 `HttpClient::redactUrl()` 或 `originOnly()` 包装后才能写入日志；`url.toString()` / `toEncoded()` 直接输出会被审计拒绝。
+- `redactUrl()` 的查询串默认全部打码，只保留 `page`、`limit`、`offset`、`format`、`ext`、`quality`、`lang`、`type`、`season`、`episode`、`sort`、`order` 等无凭据含义的键，避免 CDN 的 `skoid`、`sktid`、`jwt` 等不可枚举签名参数漏出。
+- 允许只输出 URL 的 `.host()`、`.scheme()`、`.path()`、`.fileName()`、`.port()`、`.isValid()`、`.isEmpty()`，以及本地路径的 `.toLocalFile()`。
+- 令牌允许 `token.left(N)` 且 `N <= 8` 的短前缀，用于把日志和请求对上；完整令牌、密码、Cookie、Authorization、apiKey、signature、session id 一律不得输出。
+- 日志字面量中不得拼入 `Bearer <凭据>`。
+- 自测覆盖 URL 原文、`redactUrl` 包装、短前缀、完整令牌、驼峰令牌、鉴权头、非 URL 的 `toString`、本地路径、驼峰 URL 变量、主机名访问器和 Bearer 字面量，防止规则本身回归。
 
 验收要求：审计通过、全量 `ctest` 通过、启动后日志目录按会话生成文件且保留数量符合预期。
 
@@ -84,5 +95,6 @@ CTest 中对应 `mvp_logging_audit`，并以 `--strict` 运行。审计内容：
 - [ ] 初始化、入口、状态迁移、外部 I/O、失败降级、清理各有覆盖
 - [ ] 使用已注册的 `mvp.*` 分类
 - [ ] 日志带对象标识与结果，不泄露密钥、令牌、完整 URL 查询串
+- [ ] URL 写入日志前已经 `redactUrl()` 或 `originOnly()` 包装，未直接 `toString()`
 - [ ] 失败分支没有静默返回
 - [ ] 运行 `python tools\logging_audit.py --root .` 通过
