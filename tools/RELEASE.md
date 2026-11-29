@@ -3,6 +3,50 @@
 版本号只在 `CMakeLists.txt` 的 `project(... VERSION ...)` 维护。构建、RC 资源、
 程序内版本和更新包文件名都从这里取值。
 
+## 工具链配置
+
+`release.ps1` 不再要求 Qt 一定装在 `D:\Qt`。它按以下顺序解析四个工具路径：
+
+1. 命令行参数；
+2. 环境变量；
+3. 自动探测：优先使用与已解析 Qt 套件同一安装目录下的 `Tools`，再查
+   `D:\Qt`、`C:\Qt`、`%USERPROFILE%\Qt` 和 PATH。
+
+| 用途 | 命令行参数 | 环境变量 |
+| --- | --- | --- |
+| Qt 6 MinGW 64-bit 套件根目录 | `-QtRoot` | `MVP_QT_ROOT` |
+| `cmake.exe` | `-CMakePath` | `MVP_CMAKE` |
+| MinGW 的 `bin` 目录 | `-MinGwBin` | `MVP_MINGW_BIN` |
+| `ninja.exe` | `-NinjaPath` | `MVP_NINJA` |
+
+要求：Windows x64、Qt 6.8+ 的 MinGW 64-bit 套件、CMake 3.24+。
+Qt 目录必须包含 `bin\windeployqt.exe`、`bin\Qt6Core.dll` 和
+`lib\cmake\Qt6\Qt6Config.cmake`；MinGW 目录必须包含 `gcc.exe`、`g++.exe`
+和 `windres.exe`。脚本兼容 Windows PowerShell 5.1 和 PowerShell 7。
+
+换机器时可以直接传参数：
+
+```powershell
+.\tools\release.ps1 `
+  -QtRoot C:\Qt\6.10.1\mingw_64 `
+  -CMakePath C:\Qt\Tools\CMake_64\bin\cmake.exe `
+  -MinGwBin C:\Qt\Tools\mingw1310_64\bin `
+  -NinjaPath C:\Qt\Tools\Ninja\ninja.exe
+```
+
+也可以只在当前 PowerShell 会话里设置环境变量：
+
+```powershell
+$env:MVP_QT_ROOT = 'C:\Qt\6.10.1\mingw_64'
+$env:MVP_CMAKE = 'C:\Qt\Tools\CMake_64\bin\cmake.exe'
+$env:MVP_MINGW_BIN = 'C:\Qt\Tools\mingw1310_64\bin'
+$env:MVP_NINJA = 'C:\Qt\Tools\Ninja\ninja.exe'
+.\tools\release.ps1
+```
+
+显式参数优先于环境变量，环境变量优先于自动探测。路径不存在或缺少必要文件时，
+脚本会在构建前列出已检查的候选路径并中止，不会生成半成品包。
+
 ## 生成发布包
 
 ```powershell

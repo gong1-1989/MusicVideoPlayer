@@ -35,6 +35,20 @@
 
 .PARAMETER KeepStaging
     保留 dist/staging 便于检查；默认成功后删除。
+
+.PARAMETER QtRoot
+    Qt 6 MinGW 64-bit 套件根目录，例如 C:\Qt\6.10.1\mingw_64。
+    未传时读取环境变量 MVP_QT_ROOT；仍未设置则自动探测常见安装目录。
+
+.PARAMETER CMakePath
+    cmake.exe 的完整路径。未传时读取 MVP_CMAKE，再自动探测 Qt Tools 或 PATH。
+
+.PARAMETER MinGwBin
+    MinGW bin 目录，需包含 gcc.exe/g++.exe/windres.exe。
+    未传时读取 MVP_MINGW_BIN，再自动探测 Qt Tools 或 PATH。
+
+.PARAMETER NinjaPath
+    ninja.exe 的完整路径。未传时读取 MVP_NINJA，再自动探测 Qt Tools 或 PATH。
 #>
 [CmdletBinding()]
 param(
@@ -43,19 +57,280 @@ param(
     [string]$MirrorBaseUrl = '',
     [string]$OfficialMirrorUrl = '',
     [string]$Notes = '',
+    [string]$QtRoot = '',
+    [string]$CMakePath = '',
+    [string]$MinGwBin = '',
+    [string]$NinjaPath = '',
     [switch]$SkipBuild,
     [switch]$KeepStaging
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-$cmake = 'D:\Qt\Tools\CMake_64\bin\cmake.exe'
-$qtRoot = 'D:\Qt\6.10.1\mingw_64'
-$mingwBin = 'D:\Qt\Tools\mingw1310_64\bin'
-$ninja = 'D:\Qt\Tools\Ninja\ninja.exe'
+
+if ([System.Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
+    throw 'release.ps1 只能构建 win64 发布包，请在 Windows x64 上运行。'
+}
+
+function Get-EnvironmentValue {
+    param([string]$Name)
+    if ([string]::IsNullOrWhiteSpace($Name)) { return '' }
+    return [string]([System.Environment]::GetEnvironmentVariable($Name))
+}
+
+function Resolve-ExecutablePath {
+    param(
+        [string]$Explicit,
+        [string]$EnvName,
+        [string[]]$Fallbacks,
+        [string]$Label,
+        [string]$OptionName,
+        [string]$LeafName
+    )
+
+    $candidates = @()
+    $origin = '自动探测'
+    $envValue = Get-EnvironmentValue $EnvName
+    if (-not [string]::IsNullOrWhiteSpace($Explicit)) {
+        $candidates = @($Explicit)
+        $origin = "参数 -$OptionName"
+    } elseif (-not [string]::IsNullOrWhiteSpace($envValue)) {
+        $candidates = @($envValue)
+        $origin = "环境变量 $EnvName"
+    } else {
+        $candidates = @($Fallbacks)
+    }
+
+    $checked = @()
+    foreach ($candidate in $candidates) {
+        if ([string]::IsNullOrWhiteSpace($candidate)) { continue }
+        $raw = $candidate.Trim().Trim('"')
+        if (Test-Path -LiteralPath $raw -PathType Container) {
+            $raw = Join-Path $raw $LeafName
+        }
+        if (Test-Path -LiteralPath $raw -PathType Leaf) {
+            return (Resolve-Path -LiteralPath $raw).Path
+        }
+        $checked += $raw
+    }
+
+    throw @"
+$Label 未找到（来源：$origin）。
+已检查：
+$($checked -join "`n")
+请改用 -$OptionName 参数或环境变量 $EnvName 指定。
+"@
+}
+
+function Resolve-DirectoryPath {
+    param(
+        [string]$Explicit,
+        [string]$EnvName,
+        [string[]]$Fallbacks,
+        [string]$Label,
+        [string]$OptionName,
+        [string[]]$Markers = @()
+    )
+
+    $candidates = @()
+    $origin = '自动探测'
+    $envValue = Get-EnvironmentValue $EnvName
+    if (-not [string]::IsNullOrWhiteSpace($Explicit)) {
+        $candidates = @($Explicit)
+        $origin = "参数 -$OptionName"
+    } elseif (-not [string]::IsNullOrWhiteSpace($envValue)) {
+        $candidates = @($envValue)
+        $origin = "环境变量 $EnvName"
+    } else {
+        $candidates = @($Fallbacks)
+    }
+
+    $checked = @()
+    foreach ($candidate in $candidates) {
+        if ([string]::IsNullOrWhiteSpace($candidate)) { continue }
+        $raw = $candidate.Trim().Trim('"')
+        if (-not (Test-Path -LiteralPath $raw -PathType Container)) {
+            $checked += "$raw（目录不存在）"
+            continue
+        }
+        $resolved = (Resolve-Path -LiteralPath $raw).Path
+        $missing = @()
+        foreach ($marker in $Markers) {
+            if (-not (Test-Path -LiteralPath (Join-Path $resolved $marker))) {
+                $missing += $marker
+            }
+        }
+        if ($missing.Count -eq 0) {
+            return $resolved
+        }
+        $checked += "$resolved（缺少 $($missing -join '、')）"
+    }
+
+    throw @"
+$Label 未找到（来源：$origin）。
+已检查：
+$($checked -join "`n")
+请改用 -$OptionName 参数或环境变量 $EnvName 指定。
+"@
+}
+
+function Get-QtRootCandidates {
+    $candidates = @(
+        'D:\Qt\6.10.1\mingw_64',
+        'C:\Qt\6.10.1\mingw_64'
+    )
+    $bases = @('D:\Qt', 'C:\Qt', (Join-Path $env:USERPROFILE 'Qt'))
+    foreach ($base in $bases) {
+        if (-not (Test-Path -LiteralPath $base -PathType Container)) { continue }
+        $versions = Get-ChildItem -LiteralPath $base -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^6\.[0-9]+\.[0-9]+$' } |
+            Sort-Object -Property { [version]$_.Name } -Descending
+        foreach ($versionDir in $versions) {
+            $candidates += Join-Path $versionDir.FullName 'mingw_64'
+        }
+    }
+    return $candidates
+}
+
+function Get-MinGwCandidates {
+    param([string]$QtRoot)
+
+    $candidates = @()
+    if (-not [string]::IsNullOrWhiteSpace($QtRoot)) {
+        $versionRoot = Split-Path -Parent $QtRoot
+        $qtBase = Split-Path -Parent $versionRoot
+        if (-not [string]::IsNullOrWhiteSpace($qtBase)) {
+            $qtTools = Join-Path $qtBase 'Tools'
+            $exact = Join-Path $qtTools 'mingw1310_64\bin'
+            if (Test-Path -LiteralPath $exact -PathType Container) {
+                $candidates += $exact
+            }
+            if (Test-Path -LiteralPath $qtTools -PathType Container) {
+                $dirs = Get-ChildItem -LiteralPath $qtTools -Directory -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name -like 'mingw*' } |
+                    Sort-Object -Property Name -Descending
+                foreach ($dir in $dirs) {
+                    $candidates += Join-Path $dir.FullName 'bin'
+                }
+            }
+        }
+    }
+    $candidates += @(
+        'D:\Qt\Tools\mingw1310_64\bin',
+        'C:\Qt\Tools\mingw1310_64\bin'
+    )
+    foreach ($base in @('D:\Qt\Tools', 'C:\Qt\Tools')) {
+        if (-not (Test-Path -LiteralPath $base -PathType Container)) { continue }
+        $dirs = Get-ChildItem -LiteralPath $base -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like 'mingw*' } |
+            Sort-Object -Property Name -Descending
+        foreach ($dir in $dirs) {
+            $candidates += Join-Path $dir.FullName 'bin'
+        }
+    }
+    $gpp = Get-Command g++.exe -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($null -ne $gpp) {
+        $candidates += Split-Path -Parent $gpp.Source
+    }
+    return $candidates
+}
+
+function Test-CMakeVersion {
+    param([string]$Path)
+    $line = (& $Path --version 2>&1 | Select-Object -First 1)
+    if ($line -notmatch 'cmake version ([0-9]+)\.([0-9]+)') {
+        throw "无法识别 CMake 版本：$line"
+    }
+    $version = [version]('{0}.{1}' -f $Matches[1], $Matches[2])
+    if ($version -lt [version]'3.24') {
+        throw "release.ps1 需要 CMake 3.24+（--fresh 参数），当前为 $version。"
+    }
+}
+
+$qtRoot = Resolve-DirectoryPath `
+    -Explicit $QtRoot `
+    -EnvName 'MVP_QT_ROOT' `
+    -Fallbacks (Get-QtRootCandidates) `
+    -Label 'Qt 6 MinGW 64-bit 套件' `
+    -OptionName 'QtRoot' `
+    -Markers @('bin\windeployqt.exe', 'bin\Qt6Core.dll', 'lib\cmake\Qt6\Qt6Config.cmake')
+
+# 同一套 Qt 安装通常把 CMake、MinGW、Ninja 放在 <Qt 根>\Tools 下；
+# 优先用与当前 QtRoot 配套的工具，避免另一台机器装了多套 Qt 时串用。
+$qtTools = ''
+$qtVersionRoot = Split-Path -Parent $qtRoot
+if (-not [string]::IsNullOrWhiteSpace($qtVersionRoot)) {
+    $qtBase = Split-Path -Parent $qtVersionRoot
+    if (-not [string]::IsNullOrWhiteSpace($qtBase)) {
+        $candidateTools = Join-Path $qtBase 'Tools'
+        if (Test-Path -LiteralPath $candidateTools -PathType Container) {
+            $qtTools = $candidateTools
+        }
+    }
+}
+
+$cmakeFallbacks = @()
+if (-not [string]::IsNullOrWhiteSpace($qtTools)) {
+    $cmakeFallbacks += Join-Path $qtTools 'CMake_64\bin\cmake.exe'
+}
+$cmakeFallbacks += @(
+    'D:\Qt\Tools\CMake_64\bin\cmake.exe',
+    'C:\Qt\Tools\CMake_64\bin\cmake.exe',
+    'C:\Program Files\CMake\bin\cmake.exe'
+)
+$cmakeCommand = Get-Command cmake.exe -CommandType Application -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+if ($null -ne $cmakeCommand) {
+    $cmakeFallbacks += $cmakeCommand.Source
+}
+$cmake = Resolve-ExecutablePath `
+    -Explicit $CMakePath `
+    -EnvName 'MVP_CMAKE' `
+    -Fallbacks $cmakeFallbacks `
+    -Label 'CMake' `
+    -OptionName 'CMakePath' `
+    -LeafName 'cmake.exe'
+Test-CMakeVersion $cmake
+
+$mingwBin = Resolve-DirectoryPath `
+    -Explicit $MinGwBin `
+    -EnvName 'MVP_MINGW_BIN' `
+    -Fallbacks (Get-MinGwCandidates -QtRoot $qtRoot) `
+    -Label 'MinGW bin 目录' `
+    -OptionName 'MinGwBin' `
+    -Markers @('gcc.exe', 'g++.exe', 'windres.exe')
+
+$ninjaFallbacks = @()
+if (-not [string]::IsNullOrWhiteSpace($qtTools)) {
+    $ninjaFallbacks += Join-Path $qtTools 'Ninja\ninja.exe'
+}
+$ninjaFallbacks += @(
+    'D:\Qt\Tools\Ninja\ninja.exe',
+    'C:\Qt\Tools\Ninja\ninja.exe'
+)
+$ninjaCommand = Get-Command ninja.exe -CommandType Application -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+if ($null -ne $ninjaCommand) {
+    $ninjaFallbacks += $ninjaCommand.Source
+}
+$ninja = Resolve-ExecutablePath `
+    -Explicit $NinjaPath `
+    -EnvName 'MVP_NINJA' `
+    -Fallbacks $ninjaFallbacks `
+    -Label 'Ninja' `
+    -OptionName 'NinjaPath' `
+    -LeafName 'ninja.exe'
+
 # CMake 在 enable_language(RC) 时按 PATH 解析 windres；把 MinGW 和 Qt 放到
 # PATH 最前面，避免落到系统里不存在的 windres，或链接到错误的 Qt。
 $env:PATH = "$mingwBin;$qtRoot\bin;$env:PATH"
+
+Write-Host '工具链：'
+Write-Host "  Qt:    $qtRoot"
+Write-Host "  CMake: $cmake"
+Write-Host "  MinGW: $mingwBin"
+Write-Host "  Ninja: $ninja"
 
 function Invoke-Checked {
     param([string]$FilePath, [string[]]$Arguments)
@@ -75,8 +350,17 @@ function Get-ProjectVersion {
 
 function ConvertTo-RelativeUnixPath {
     param([string]$Root, [string]$Path)
-    $relative = [System.IO.Path]::GetRelativePath($Root, $Path).Replace('\', '/')
-    return $relative
+
+    # 不用 [System.IO.Path]::GetRelativePath：它只存在于 .NET Core/.NET 5+，
+    # 另一台机器若用 Windows PowerShell 5.1 会直接报方法不存在。
+    $rootFull = [System.IO.Path]::GetFullPath($Root).TrimEnd([char[]]@('\', '/'))
+    $pathFull = [System.IO.Path]::GetFullPath($Path)
+    $prefix = $rootFull + '\'
+    if (-not $pathFull.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "文件不在发布目录内：$pathFull（根目录 $rootFull）"
+    }
+    $relative = $pathFull.Substring($prefix.Length)
+    return $relative.Replace('\', '/')
 }
 
 function Test-ProtectedPath {
