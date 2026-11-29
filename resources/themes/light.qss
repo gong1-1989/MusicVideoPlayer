@@ -781,7 +781,8 @@ QDialog#SourceProbeDialog QLabel {
 }
 
 /* 源列表启用了交替行，显式给浅色主题一个淡紫交替底色，避免落回系统默认色 */
-QDialog#SourceManagerDialog QListWidget#list_sources {
+QDialog#SourceManagerDialog QListWidget#list_music,
+QDialog#SourceManagerDialog QListWidget#list_video {
     alternate-background-color: rgba(123, 91, 255, 6%);
     color: #2b2b45;
 }

@@ -719,9 +719,14 @@ void UiLogicTest::sourceManagerOnlyKeepsCoreControls()
     QVERIFY2(registry.load(), qPrintable(registry.lastError()));
     SourceManagerDialog dialog(&registry, nullptr, true);
 
-    QListWidget *list = dialog.findChild<QListWidget *>(QStringLiteral("list_sources"));
-    QVERIFY(list != nullptr);
-    QCOMPARE(list->count(), 3);
+    // 列表按媒体类型分成两列：音乐源 3 个（其余候选默认关闭仍在内置里）。
+    QListWidget *music = dialog.findChild<QListWidget *>(QStringLiteral("list_music"));
+    QListWidget *video = dialog.findChild<QListWidget *>(QStringLiteral("list_video"));
+    QVERIFY(music != nullptr);
+    QVERIFY(video != nullptr);
+    QCOMPARE(music->count(), 6);
+    QCOMPARE(video->count(), 15);
+    QVERIFY(dialog.findChild<QListWidget *>(QStringLiteral("list_sources")) == nullptr);
 
     QVERIFY(dialog.findChild<QPushButton *>(QStringLiteral("btn_add")) != nullptr);
     QVERIFY(dialog.findChild<QPushButton *>(QStringLiteral("btn_refresh")) != nullptr);

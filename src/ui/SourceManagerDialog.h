@@ -44,16 +44,17 @@ protected:
 
 private:
     void bindUi();
-    void reloadList(int targetRow);
+    /// 按音乐/视频两列重建列表；selectId 非空时选中该源。
+    void reloadLists(const QString &selectId = QString());
     void updateActions();
     void onAdd();
     void onRefreshSelected();
     void onRemoveSelected();
     void onListContextMenu(const QPoint &pos);
     void onItemChanged(QListWidgetItem *item);
+    void onCurrentItemChanged(QListWidgetItem *current);
     void openParserConfig();
     void refreshParserSummary();
-    void selectRow(int row);
     int currentIndex() const;
     QString uniqueId(const QString &preferred) const;
     void saveParserSettings() const;
@@ -64,7 +65,11 @@ private:
     bool m_deferCommit = false;
     bool m_updating = false;
 
-    QListWidget *m_list = nullptr;
+    /// 两列各自持有音乐/视频源，选中状态只记 id，不再依赖行号映射。
+    QListWidget *m_music = nullptr;
+    QListWidget *m_video = nullptr;
+    QString m_selectedId;
+    QListWidget *m_selectedList = nullptr;
     QLabel *m_parserLabel = nullptr;
     QPushButton *m_btnParserConfig = nullptr;
     QPushButton *m_btnAdd = nullptr;

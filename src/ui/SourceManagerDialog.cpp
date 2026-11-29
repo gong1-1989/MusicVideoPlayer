@@ -38,7 +38,8 @@ SourceManagerDialog::SourceManagerDialog(SourceRegistry *registry, QWidget *pare
     if (available.height() <= 800) {
         ui->layout_root->setContentsMargins(12, 8, 12, 6);
         ui->layout_root->setSpacing(6);
-        ui->list_sources->setMinimumHeight(140);
+        ui->list_music->setMinimumHeight(140);
+        ui->list_video->setMinimumHeight(140);
     }
 
     if (m_registry != nullptr)
@@ -50,7 +51,7 @@ SourceManagerDialog::SourceManagerDialog(SourceRegistry *registry, QWidget *pare
 
     bindUi();
     refreshParserSummary();
-    reloadList(m_drafts.isEmpty() ? -1 : 0);
+    reloadLists();
     ThemeManager::instance().applyWindowChrome(this);
 }
 
@@ -61,7 +62,8 @@ SourceManagerDialog::~SourceManagerDialog()
 
 void SourceManagerDialog::bindUi()
 {
-    m_list = ui->list_sources;
+    m_music = ui->list_music;
+    m_video = ui->list_video;
     m_parserLabel = ui->label_parserSummary;
     m_btnParserConfig = ui->btn_parserConfig;
     m_btnAdd = ui->btn_add;
@@ -80,18 +82,22 @@ void SourceManagerDialog::bindUi()
             &SourceManagerDialog::openParserConfig);
     connect(ui->btn_cancel, &QPushButton::clicked, this, &QDialog::reject);
     connect(ui->btn_save, &QPushButton::clicked, this, &SourceManagerDialog::accept);
-    connect(m_list, &QListWidget::currentRowChanged, this,
-            &SourceManagerDialog::selectRow);
-    connect(m_list, &QListWidget::itemChanged, this,
-            &SourceManagerDialog::onItemChanged);
-    connect(m_list, &QListWidget::customContextMenuRequested, this,
-            &SourceManagerDialog::onListContextMenu);
+    // 两列共用同一套处理：选中只记 id，勾选按 id 反查草稿。
+    for (QListWidget *list : {m_music, m_video}) {
+        connect(list, &QListWidget::currentItemChanged, this,
+                [this](QListWidgetItem *current, QListWidgetItem *) {
+                    onCurrentItemChanged(current);
+                });
+        connect(list, &QListWidget::itemChanged, this, &SourceManagerDialog::onItemChanged);
+        connect(list, &QListWidget::customContextMenuRequested, this,
+                &SourceManagerDialog::onListContextMenu);
+    }
 }
 
 void SourceManagerDialog::setDraftSources(const QVector<SourceConfig> &sources)
 {
     m_drafts = sources;
-    reloadList(m_drafts.isEmpty() ? -1 : 0);
+    reloadLists();
 }
 
 void SourceManagerDialog::setParserSettings(const SourceParserSettings &settings)
@@ -103,18 +109,21 @@ void SourceManagerDialog::setParserSettings(const SourceParserSettings &settings
     updateActions();
 }
 
-void SourceManagerDialog::reloadList(int targetRow)
+void SourceManagerDialog::reloadLists(const QString &selectId)
 {
     m_updating = true;
-    m_list->clear();
+    m_music->clear();
+    m_video->clear();
+    QListWidgetItem *toSelect = nullptr;
     for (const SourceConfig &config : m_drafts) {
+        QListWidget *list = config.mediaType == MediaType::Video ? m_video : m_music;
         QStringList tags;
         if (config.builtin)
             tags.append(tr("内置"));
         tags.append(config.mediaType == MediaType::Video ? tr("视频") : tr("音乐"));
         const QString text = QStringLiteral("%1  ·  %2")
                                  .arg(config.name, tags.join(QStringLiteral(" / ")));
-        QListWidgetItem *item = new QListWidgetItem(text, m_list);
+        QListWidgetItem *item = new QListWidgetItem(text, list);
         item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
         item->setCheckState(config.enabled ? Qt::Checked : Qt::Unchecked);
         item->setData(Qt::UserRole, config.id);
@@ -123,27 +132,47 @@ void SourceManagerDialog::reloadList(int targetRow)
         if (!config.urlTemplate.isEmpty())
             tooltip += QLatin1Char('\n') + config.urlTemplate;
         item->setToolTip(tooltip);
+        if (!selectId.isEmpty() && config.id == selectId)
+            toSelect = item;
+    }
+    // 重建期间两个列表都会发 currentItemChanged(-1)，先解除 updating 再选，
+    // 但真正选中前不能再让空信号把 m_selectedId 清掉。
+    if (toSelect == nullptr) {
+        if (m_music->count() > 0)
+            toSelect = m_music->item(0);
+        else if (m_video->count() > 0)
+            toSelect = m_video->item(0);
+    }
+    if (toSelect != nullptr) {
+        toSelect->listWidget()->setCurrentItem(toSelect);
+        m_selectedId = toSelect->data(Qt::UserRole).toString();
+        m_selectedList = toSelect->listWidget();
+    } else {
+        m_selectedId.clear();
+        m_selectedList = nullptr;
     }
     m_updating = false;
-
-    if (targetRow >= 0 && targetRow < m_list->count())
-        m_list->setCurrentRow(targetRow);
-    else if (m_list->count() > 0)
-        m_list->setCurrentRow(0);
     updateActions();
 }
 
-void SourceManagerDialog::selectRow(int)
+void SourceManagerDialog::onCurrentItemChanged(QListWidgetItem *current)
 {
+    if (m_updating || current == nullptr)
+        return;
+    m_selectedId = current->data(Qt::UserRole).toString();
+    m_selectedList = current->listWidget();
     updateActions();
 }
 
 int SourceManagerDialog::currentIndex() const
 {
-    const int row = m_list->currentRow();
-    if (row < 0 || row >= m_drafts.size())
+    if (m_selectedId.isEmpty())
         return -1;
-    return row;
+    for (int i = 0; i < m_drafts.size(); ++i) {
+        if (m_drafts.at(i).id == m_selectedId)
+            return i;
+    }
+    return -1;
 }
 
 void SourceManagerDialog::updateActions()
@@ -215,7 +244,7 @@ void SourceManagerDialog::onAdd()
         m_drafts.append(config);
     }
     const int added = m_drafts.size() - firstAdded;
-    reloadList(firstAdded);
+    reloadLists(added > 0 ? m_drafts.at(firstAdded).id : QString());
     ui->label_status->setText(
         tr("已添加 %1 个源，保存后生效。").arg(added));
 }
@@ -260,8 +289,9 @@ void SourceManagerDialog::onRefreshSelected()
     config.id = existing.id;
     config.enabled = existing.enabled;
     config.builtin = false;
+    // 媒体类型可能被探测结果改写（用户换方向更新），重建两列而不是只改了单列。
     m_drafts[index] = config;
-    reloadList(index);
+    reloadLists(config.id);
     ui->label_status->setText(tr("已更新“%1”，保存后生效。").arg(config.name));
 }
 
@@ -281,21 +311,28 @@ void SourceManagerDialog::onRemoveSelected()
         return;
     }
     m_drafts.removeAt(index);
-    reloadList(qMin(index, m_drafts.size() - 1));
+    // 删除后把选中落到同位置的邻居，避免每次都跳回列表第一项。
+    const int neighbor = index + 1 < m_drafts.size() ? index + 1
+                                                     : (index - 1 >= 0 ? index - 1 : -1);
+    reloadLists(neighbor >= 0 ? m_drafts.at(neighbor).id : QString());
     ui->label_status->setText(tr("已删除源，保存后生效。"));
 }
 
 void SourceManagerDialog::onListContextMenu(const QPoint &pos)
 {
-    QListWidgetItem *item = m_list->itemAt(pos);
+    // 两列各自弹菜单，位置必须按发出信号的列表换算。
+    QListWidget *list = qobject_cast<QListWidget *>(sender());
+    if (list == nullptr)
+        list = m_music;
+    QListWidgetItem *item = list->itemAt(pos);
     if (item != nullptr)
-        m_list->setCurrentItem(item);
+        list->setCurrentItem(item);
     const int index = currentIndex();
     QMenu menu(this);
     QAction *removeAction = menu.addAction(tr("删除所选源"));
     removeAction->setEnabled(index >= 0 && !m_drafts.at(index).builtin);
     connect(removeAction, &QAction::triggered, this, &SourceManagerDialog::onRemoveSelected);
-    menu.exec(m_list->mapToGlobal(pos));
+    menu.exec(list->mapToGlobal(pos));
 }
 
 QString SourceManagerDialog::uniqueId(const QString &preferred) const
