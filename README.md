@@ -1,4 +1,4 @@
-# MusicVideoPlayer
+# MusicVideoPlayer（音乐影视播放器）
 
 基于 Qt 6 Widgets / Multimedia 的 Windows 本地音乐与视频播放器，支持本地文件、配置化在线搜索、m3u8 播放、播放缓存、下载队列与 HLS 下载转 MP4。
 
@@ -144,6 +144,8 @@ cmake --install build --prefix release
 - 安装脚本会通过 `qt_generate_deploy_app_script` 部署 Qt 运行库，并把 FFmpeg 放到发布目录的 `bin/ffmpeg/`。
 
 ## 许可证
+
+作者：龚治操（gong1-1989），© 2026。
 
 应用本体原创代码以 MIT 许可证发布，完整条款见根目录 `LICENSE`。
 随附的第三方组件遵循各自许可证：Qt 6（LGPL-3.0）、FFmpeg（LGPL-3.0）、
