@@ -10,17 +10,21 @@
 #include "lyrics/LyricsDownloader.h"
 #include "settings/AppSettings.h"
 #include "ui/DownloadManagerDialog.h"
+#include "util/Logging.h"
 #include "util/NetworkAddressPolicy.h"
 
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QLoggingCategory>
 #include <QMessageBox>
 #include <QNetworkInformation>
 #include <QSaveFile>
 #include <QUrl>
 
 #include <utility>
+
+Q_LOGGING_CATEGORY(lcDownloadController, "mvp.ui.download")
 
 /// @brief 构造下载控制器并创建内部 DownloadManager。
 /// @param http 共享 HTTP 客户端。
@@ -32,6 +36,7 @@ DownloadController::DownloadController(HttpClient *http, QWidget *dialogParent, 
     , m_dialogParent(dialogParent)
     , m_manager(new DownloadManager(http, this))
 {
+    MVP_LOG_INFO(lcDownloadController) << "初始化下载控制器";
     connect(m_manager, &DownloadManager::statusMessage,
             this, &DownloadController::statusMessage);
     // 下载管理器可能还没打开；先把最新提示缓存下来，打开窗口时补显示。
@@ -80,7 +85,9 @@ void DownloadController::applyDownloadConcurrency()
     if (m_manager == nullptr)
         return;
     const int mode = AppSettings::downloadConcurrency();
-    m_manager->setMaxConcurrentDownloads(DownloadConcurrency::resolve(mode));
+    const int resolved = DownloadConcurrency::resolve(mode);
+    MVP_LOG_INFO(lcDownloadController) << "应用下载并发模式" << mode << resolved;
+    m_manager->setMaxConcurrentDownloads(resolved);
 }
 
 /// @brief 设置条目补全回调（通常注入 SourceRegistry::mediaItemWithCredentials）。
@@ -111,8 +118,12 @@ void DownloadController::setHlsProxyUrlResolver(
 ///       队列提示用 enqueue 返回的实际路径，避免提示预分配但未使用的名字。
 void DownloadController::download(const MediaItem &item)
 {
+    MVP_LOG_INFO(lcDownloadController) << "用户请求下载" << item.displayName()
+                                       << (item.type == MediaType::Video ? QStringLiteral("影视")
+                                                                         : QStringLiteral("音乐"));
     const MediaItem resolved = m_itemResolver ? m_itemResolver(item) : item;
     if (!resolved.online) {
+        MVP_LOG_WARNING(lcDownloadController) << "本地文件无需下载" << resolved.displayName();
         emit statusMessage(tr("本地文件无需下载"));
         return;
     }
@@ -127,6 +138,8 @@ void DownloadController::download(const MediaItem &item)
             ? activeSource
             : preferredPlaybackUrl(resolved);
     if (!NetworkAddressPolicy::isHttpMediaUrl(source)) {
+        MVP_LOG_WARNING(lcDownloadController) << "条目没有可下载的 HTTP 直链"
+                                               << resolved.displayName();
         emit statusMessage(tr("该条目没有可下载的直链地址"));
         return;
     }
@@ -138,6 +151,7 @@ void DownloadController::download(const MediaItem &item)
         DownloadPaths::mediaDirectory(root, resolved.type == MediaType::Video);
     if (!QDir().mkpath(directory)) {
         const QString message = tr("无法创建下载目录：%1").arg(directory);
+        MVP_LOG_WARNING(lcDownloadController) << message;
         emit statusMessage(message);
         if (m_dialogParent != nullptr)
             QMessageBox::warning(m_dialogParent, tr("无法下载"), message);
@@ -157,6 +171,7 @@ void DownloadController::download(const MediaItem &item)
     const QString target = m_manager->reserveFilePath(directory, fileName);
     if (target.isEmpty()) {
         const QString message = tr("无法为下载分配唯一文件名：%1").arg(directory);
+        MVP_LOG_WARNING(lcDownloadController) << message;
         emit statusMessage(message);
         if (m_dialogParent != nullptr)
             QMessageBox::warning(m_dialogParent, tr("无法下载"), message);
@@ -169,20 +184,26 @@ void DownloadController::download(const MediaItem &item)
     // 下载文件，既省一次网络下载，也保留用户可识别的文件名。
     const QString cached = MediaCache::completeFileForItem(resolved);
     if (!cached.isEmpty()) {
+        MVP_LOG_INFO(lcDownloadController) << "发现完整播放缓存，转为本地复制" << cached;
         QString queuedPath;
         bool alreadyQueued = false;
         const QString copyId = m_manager->importFromCache(resolved, cached, target, limit,
                                                          &queuedPath, &alreadyQueued);
-        if (alreadyQueued)
+        if (alreadyQueued) {
+            MVP_LOG_INFO(lcDownloadController) << "条目已在下载队列中，忽略重复请求"
+                                               << resolved.displayName();
             return;
+        }
         if (!copyId.isEmpty()) {
             if (queuedPath.isEmpty())
                 queuedPath = target;
+            MVP_LOG_INFO(lcDownloadController) << "已从播放缓存生成下载" << queuedPath;
             emit statusMessage(tr("已从播放缓存生成下载：%1")
                                    .arg(QFileInfo(queuedPath).fileName()));
             return;
         }
         // 缓存读取失败时退回普通网络下载，不让下载入口因此失效。
+        MVP_LOG_WARNING(lcDownloadController) << "播放缓存复制任务未创建，回退网络下载" << cached;
     }
 
     QString queuedPath;
@@ -216,6 +237,9 @@ void DownloadController::download(const MediaItem &item)
             hasSeed = true;
         }
     }
+    if (hasSeed)
+        MVP_LOG_INFO(lcDownloadController) << "复用播放缓存续传前缀" << seed.sourcePath
+                                           << seed.bytes << seed.segmentIndex;
 
     m_manager->enqueue(resolved, source, resolved.headers, target, hls, limit,
                        &queuedPath, &alreadyQueued, hasSeed ? &seed : nullptr);
@@ -242,6 +266,7 @@ void DownloadController::download(const MediaItem &item)
 void DownloadController::openManager()
 {
     if (m_dialog != nullptr) {
+        MVP_LOG_DEBUG(lcDownloadController) << "下载管理器已打开，置顶激活";
         m_dialog->show();
         m_dialog->raise();
         m_dialog->activateWindow();
@@ -249,6 +274,7 @@ void DownloadController::openManager()
     }
 
     auto *dialog = new DownloadManagerDialog(m_manager, m_dialogParent);
+    MVP_LOG_INFO(lcDownloadController) << "打开下载管理器";
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     m_dialog = dialog;
     if (!m_lastStatus.isEmpty())
@@ -277,21 +303,28 @@ void DownloadController::saveLyrics(const MediaItem &item, const QString &target
                 .arg(item.title, QDir::toNativeSeparators(targetPath)),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
         if (answer != QMessageBox::Yes)
+        {
+            MVP_LOG_INFO(lcDownloadController) << "用户保留已有歌词，不覆盖" << targetPath;
             return;
+        }
     }
 
     QString error;
     if (!LyricsDownloader::writeLyricsFile(targetPath, text, &error)) {
+        MVP_LOG_WARNING(lcDownloadController) << "歌词文件写入失败" << targetPath << error;
         QMessageBox::warning(
             lyricsMessageParent(), tr("歌词保存失败"),
             tr("无法写入歌词文件：\n%1\n\n%2").arg(QDir::toNativeSeparators(targetPath),
                                                    error));
+        return;
     }
+    MVP_LOG_INFO(lcDownloadController) << "歌词文件写入完成" << targetPath;
 }
 
 /// @brief 歌词获取失败提示；音频文件已经正常下载，不改变下载任务状态。
 void DownloadController::reportLyricsFailure(const MediaItem &item, const QString &message)
 {
+    MVP_LOG_WARNING(lcDownloadController) << "歌词下载失败" << item.displayName() << message;
     QMessageBox::warning(
         lyricsMessageParent(), tr("歌词下载失败"),
         tr("《%1》的歌词没有下载成功：\n%2\n\n音频文件已正常保存，可稍后手动补歌词。")
@@ -347,6 +380,7 @@ bool DownloadController::hasCompletedDownloadFor(const MediaItem &item) const
 /// @brief 退出前让下载管理器保存快照并停止调度。
 void DownloadController::prepareForExit()
 {
+    MVP_LOG_INFO(lcDownloadController) << "退出前保存下载队列并停止调度";
     if (m_manager != nullptr)
         m_manager->shutdownForExit();
 }

@@ -3,6 +3,7 @@
 #include "settings/AppSettings.h"
 #include "update/UpdateCache.h"
 #include "update/UpdateSession.h"
+#include "util/Logging.h"
 
 #include <QCheckBox>
 #include <QCoreApplication>
@@ -10,11 +11,14 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLoggingCategory>
 #include <QMessageBox>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QUrl>
 #include <QVBoxLayout>
+
+Q_LOGGING_CATEGORY(lcUpdateSettingsWidget, "mvp.update")
 
 namespace {
 
@@ -269,6 +273,7 @@ void UpdateSettingsWidget::save()
 
 void UpdateSettingsWidget::startCheck()
 {
+    MVP_LOG_INFO(lcUpdateSettingsWidget) << "用户手动检查更新";
     m_installButton->setVisible(false);
     m_cancelButton->setVisible(false);
     m_openButton->setVisible(false);
@@ -308,6 +313,7 @@ void UpdateSettingsWidget::applyResult(bool updateAvailable, const QString &erro
     m_progress->setRange(0, 0);
     m_progress->setVisible(false);
     if (!error.isEmpty()) {
+        MVP_LOG_WARNING(lcUpdateSettingsWidget) << "更新检查失败" << error;
         m_status->setText(tr("检查失败：%1").arg(error));
         m_packageInfo->setVisible(false);
         m_notes->setVisible(false);
@@ -319,6 +325,9 @@ void UpdateSettingsWidget::applyResult(bool updateAvailable, const QString &erro
 
     if (!updateAvailable) {
         const QString version = QCoreApplication::applicationVersion();
+        MVP_LOG_INFO(lcUpdateSettingsWidget) << "当前已是最新版本"
+                                             << (version.isEmpty() ? QStringLiteral("未知")
+                                                                   : version);
         m_status->setText(tr("已是最新版本：%1").arg(
             version.isEmpty() ? tr("未知") : version));
         m_packageInfo->setVisible(false);
@@ -330,6 +339,8 @@ void UpdateSettingsWidget::applyResult(bool updateAvailable, const QString &erro
     }
 
     const UpdateManifest manifest = m_session->controller()->lastManifest();
+    MVP_LOG_INFO(lcUpdateSettingsWidget) << "界面展示新版本" << manifest.version
+                                         << manifest.package.size;
     m_status->setText(tr("发现新版本：%1").arg(manifest.version));
     m_packageInfo->setText(
         tr("安装包：%1（解压后约 %2）")
@@ -351,10 +362,12 @@ void UpdateSettingsWidget::applyResult(bool updateAvailable, const QString &erro
 
 void UpdateSettingsWidget::beginInstall()
 {
+    MVP_LOG_INFO(lcUpdateSettingsWidget) << "用户开始下载更新包";
     QString error;
     if (m_session->startDownload(&error))
         return;
 
+    MVP_LOG_WARNING(lcUpdateSettingsWidget) << "更新包下载启动失败" << error;
     QMessageBox::warning(this, tr("无法安装"), error);
 }
 
@@ -362,6 +375,7 @@ void UpdateSettingsWidget::cancelInstall()
 {
     if (!m_session->isDownloading())
         return;
+    MVP_LOG_INFO(lcUpdateSettingsWidget) << "用户取消更新包下载";
     m_cancelButton->setEnabled(false);
     m_status->setText(tr("正在取消下载……"));
     m_session->cancelDownload();
@@ -403,6 +417,7 @@ void UpdateSettingsWidget::downloadFinished(bool success, const QString &path,
     m_clearCacheButton->setEnabled(false);
 
     if (!success) {
+        MVP_LOG_WARNING(lcUpdateSettingsWidget) << "更新包下载失败" << error;
         m_status->setText(tr("下载失败：%1").arg(error));
         m_clearCacheButton->setEnabled(true);
         m_installButton->setVisible(true);
@@ -411,6 +426,7 @@ void UpdateSettingsWidget::downloadFinished(bool success, const QString &path,
     }
 
     // 启动更新助手和退出主程序都在 UpdateSession 里完成；这里只更新可见状态。
+    MVP_LOG_INFO(lcUpdateSettingsWidget) << "更新包下载完成，准备启动更新助手";
     m_status->setText(tr("下载完成，正在启动更新助手……"));
     m_installButton->setVisible(false);
     m_openButton->setVisible(false);
@@ -452,6 +468,7 @@ void UpdateSettingsWidget::openReleasePage()
 {
     const UpdateManifest manifest = m_session->controller()->lastManifest();
     if (!manifest.package.url.isValid()) {
+        MVP_LOG_WARNING(lcUpdateSettingsWidget) << "更新清单没有可用的安装包地址";
         QMessageBox::warning(this, tr("无法打开"),
                              tr("更新清单里没有可用的安装包地址。"));
         return;
@@ -476,6 +493,7 @@ void UpdateSettingsWidget::skipCurrentVersion()
     if (manifest.version.isEmpty())
         return;
     AppSettings::setUpdateSkippedVersion(manifest.version);
+    MVP_LOG_INFO(lcUpdateSettingsWidget) << "用户跳过版本" << manifest.version;
     m_status->setText(tr("已跳过版本 %1；自动检查不再提示该版本。")
                           .arg(manifest.version));
     m_skipButton->setVisible(false);
@@ -491,6 +509,7 @@ void UpdateSettingsWidget::refreshCacheInfo()
 void UpdateSettingsWidget::clearUpdateCache()
 {
     if (m_session->isDownloading()) {
+        MVP_LOG_WARNING(lcUpdateSettingsWidget) << "下载进行中，拒绝清理更新缓存";
         QMessageBox::warning(this, tr("正在下载"),
                              tr("更新包正在下载，完成或取消后再清理缓存。"));
         return;
@@ -511,6 +530,7 @@ void UpdateSettingsWidget::clearUpdateCache()
         return;
 
     const qint64 released = UpdateCache::clearAll();
+    MVP_LOG_INFO(lcUpdateSettingsWidget) << "清理更新缓存" << occupied << "释放" << released;
     refreshCacheInfo();
     QMessageBox::information(
         this, tr("清理完成"),

@@ -4,6 +4,7 @@
 
 #include "ui/ThemeManager.h"
 #include "ui_SourceProbeDialog.h"
+#include "util/Logging.h"
 #include "util/NetworkAddressPolicy.h"
 
 #include <QComboBox>
@@ -16,6 +17,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QLoggingCategory>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProcessEnvironment>
@@ -28,6 +30,8 @@
 #include <QTableWidgetItem>
 #include <QTimer>
 #include <QUrl>
+
+Q_LOGGING_CATEGORY(lcSourceProbeDialog, "mvp.ui.sources")
 
 namespace {
 
@@ -237,6 +241,7 @@ void SourceProbeDialog::startProbe()
     if (m_busy)
         return;
     if (m_parser.command.trimmed().isEmpty()) {
+        MVP_LOG_WARNING(lcSourceProbeDialog) << "探测前未配置外部解析器";
         showFailure(tr("还没有配置外部解析器。请先在源管理里配置解析器命令。"));
         return;
     }
@@ -261,10 +266,13 @@ void SourceProbeDialog::startProbe()
         }
     }
     if (lines.isEmpty()) {
+        MVP_LOG_WARNING(lcSourceProbeDialog) << "探测站点输入为空";
         showFailure(tr("先输入至少一个网站地址，每行一个。"));
         return;
     }
 
+    MVP_LOG_INFO(lcSourceProbeDialog) << "开始批量探测" << lines.size() << "个站点，截断"
+                                      << truncated;
     m_updating = true;
     m_table->setRowCount(0);
     m_updating = false;
@@ -299,6 +307,7 @@ void SourceProbeDialog::startProbe()
     }
 
     if (m_sites.isEmpty()) {
+        MVP_LOG_WARNING(lcSourceProbeDialog) << "没有可探测的有效站点";
         m_busy = false;
         m_btnProbe->setEnabled(true);
         m_status->setText(tr("没有可探测的有效站点。"));
@@ -535,6 +544,8 @@ void SourceProbeDialog::finishCurrentProbe()
         item->setCheckState(Qt::Checked);
     }
     m_updating = false;
+    MVP_LOG_INFO(lcSourceProbeDialog) << "站点探测成功" << m_sites.at(m_nextSite).host()
+                                      << config.name;
     setRowStatus(row, tr("成功"), config.urlTemplate);
 
     QStringList logLines;
@@ -566,6 +577,7 @@ void SourceProbeDialog::onTimeout()
     if (!m_busy)
         return;
     m_busy = false;
+    MVP_LOG_WARNING(lcSourceProbeDialog) << "站点探测超时" << m_parser.timeoutMs;
     const int row = m_siteRows.value(m_nextSite, -1);
     setRowStatus(row, tr("失败：探测超时"),
                  tr("超过 %1 秒没有返回").arg(m_parser.timeoutMs / 1000));
@@ -592,6 +604,7 @@ void SourceProbeDialog::onProcessError(QProcess::ProcessError error)
         return;
     if (error == QProcess::FailedToStart) {
         m_busy = false;
+        MVP_LOG_WARNING(lcSourceProbeDialog) << "解析器进程启动失败" << m_parser.command;
         stopProcess();
         showFailure(tr("解析器启动失败：%1").arg(m_parser.command));
     }
@@ -619,6 +632,7 @@ void SourceProbeDialog::stopProcess()
 
 void SourceProbeDialog::showFailure(const QString &error, const QString &detail)
 {
+    MVP_LOG_WARNING(lcSourceProbeDialog) << "批量探测中断" << error;
     stopProcess();
     m_busy = false;
 
@@ -718,16 +732,19 @@ void SourceProbeDialog::accept()
     }
 
     if (selected.isEmpty()) {
+        MVP_LOG_WARNING(lcSourceProbeDialog) << "探测结果中没有勾选有效源";
         QMessageBox::warning(this, tr("没有可加入的源"),
                              tr("请至少勾选一个探测成功的站点。"));
         return;
     }
     if (m_mode == QLatin1String("update") && selected.size() > 1) {
+        MVP_LOG_WARNING(lcSourceProbeDialog) << "更新模式勾选多个站点" << selected.size();
         QMessageBox::warning(this, tr("更新模式"),
                              tr("更新一次只能选择一个站点，请只保留一行勾选。"));
         return;
     }
 
+    MVP_LOG_INFO(lcSourceProbeDialog) << "确认探测结果" << selected.size();
     m_configs = selected;
     QDialog::accept();
 }

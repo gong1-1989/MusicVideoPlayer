@@ -2,6 +2,7 @@
 /// @note 这些函数只依赖 QTcpSocket/QNetworkReply 和缓存条目的公开字段，
 ///       与代理的连接调度、预取状态机无关，单独放置以收敛主文件体积。
 #include "stream/StreamProxy.h"
+#include "util/Logging.h"
 
 #include <QLoggingCategory>
 #include <QNetworkReply>
@@ -74,8 +75,10 @@ QByteArray StreamProxy::buildCacheHead(const CacheEntry &entry, int status, qint
 /// @brief 构造回源响应的头部，补齐 Range 与连接策略所需字段。
 QByteArray StreamProxy::buildResponseHead(QNetworkReply *reply, const QUrl &upstream, int status) const
 {
-    if (status <= 0)
+    if (status <= 0) {
+        MVP_LOG_WARNING(lcProxyHttp) << "回源响应状态无效，按 502 处理" << status << upstream;
         status = 502;
+    }
 
     const QVariant length = reply->header(QNetworkRequest::ContentLengthHeader);
     const bool hasLength = length.isValid() && length.toLongLong() >= 0;
@@ -109,6 +112,7 @@ QByteArray StreamProxy::buildResponseHead(QNetworkReply *reply, const QUrl &upst
 /// @brief 向客户端回一个简单的 HTTP 错误响应并关闭连接。
 void StreamProxy::replyError(QTcpSocket *client, int status, const QString &reason)
 {
+    MVP_LOG_WARNING(lcProxyHttp) << "向客户端返回代理错误" << status << reason;
     const QByteArray body = reason.toUtf8();
     QByteArray head = "HTTP/1.1 " + QByteArray::number(status) + ' ' + statusReason(status) + "\r\n";
     head += "Content-Type: text/plain; charset=utf-8\r\n";
@@ -124,12 +128,16 @@ StreamProxy::Request StreamProxy::parseRequest(const QByteArray &payload)
     Request request;
 
     const QList<QByteArray> lines = payload.split('\n');
-    if (lines.isEmpty())
+    if (lines.isEmpty()) {
+        MVP_LOG_WARNING(lcProxyHttp) << "代理收到空请求";
         return request;
+    }
 
     const QList<QByteArray> parts = lines.first().trimmed().split(' ');
-    if (parts.size() < 2)
+    if (parts.size() < 2) {
+        MVP_LOG_WARNING(lcProxyHttp) << "代理请求行格式无效";
         return request;
+    }
 
     request.method = QString::fromLatin1(parts.at(0));
     request.path = QString::fromLatin1(parts.at(1));
@@ -148,6 +156,9 @@ StreamProxy::Request StreamProxy::parseRequest(const QByteArray &payload)
 
     request.isValid = request.method == QLatin1String("GET")
                    || request.method == QLatin1String("HEAD");
+    if (!request.isValid)
+        MVP_LOG_WARNING(lcProxyHttp) << "代理拒绝不支持的请求方法" << request.method
+                                     << request.path;
     return request;
 }
 

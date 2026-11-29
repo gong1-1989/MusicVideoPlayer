@@ -7,10 +7,14 @@
 #include "settings/WindowPreset.h"
 #include "ui/SettingsDialog.h"
 #include "ui/ThemeManager.h"
+#include "util/Logging.h"
 
 #include <QGuiApplication>
+#include <QLoggingCategory>
 #include <QMainWindow>
 #include <QScreen>
+
+Q_LOGGING_CATEGORY(lcSettingsController, "mvp.ui.settings")
 
 namespace {
 
@@ -58,6 +62,7 @@ SettingsController::SettingsController(PlaybackController *player, SourceRegistr
     Q_ASSERT(m_http != nullptr);
     Q_ASSERT(m_updateSession != nullptr);
     Q_ASSERT(m_ui.window != nullptr);
+    MVP_LOG_INFO(lcSettingsController) << "初始化设置控制器";
 }
 
 /// @brief 启动时恢复音量、播放模式与窗口几何。
@@ -68,6 +73,8 @@ void SettingsController::restore()
     m_player->setVolumePercent(AppSettings::playbackVolume());
 
     const int modeValue = AppSettings::playbackMode();
+    MVP_LOG_INFO(lcSettingsController) << "恢复播放设置，音量" << AppSettings::playbackVolume()
+                                       << "模式" << modeValue;
     m_player->setMode(static_cast<PlaybackController::Mode>(qBound(0, modeValue, 2)));
 
     applyWindowPreset();
@@ -78,6 +85,7 @@ void SettingsController::restore()
 void SettingsController::applyWindowPreset()
 {
     const WindowPreset preset = AppSettings::windowPreset();
+    MVP_LOG_INFO(lcSettingsController) << "应用窗口预设" << static_cast<int>(preset);
 
     // 记住上次：直接用上次的几何，不再套预设
     if (preset == WindowPreset::Last) {
@@ -126,6 +134,8 @@ void SettingsController::resizeToPreset()
 ///       否则删除后的列表会“复活”。
 void SettingsController::save()
 {
+    MVP_LOG_INFO(lcSettingsController) << "保存播放设置，音量" << m_player->volumePercent()
+                                       << "模式" << static_cast<int>(m_player->mode());
     AppSettings::setPlaybackVolume(m_player->volumePercent());
     AppSettings::setPlaybackMode(static_cast<int>(m_player->mode()));
     // 播放列表现只写 Data/playlists.json；QSettings 双写会让删除后的列表“复活”。
@@ -139,6 +149,7 @@ void SettingsController::save()
 /// @note 音量只剩播放控制条一个入口，不再由设置页写回。
 void SettingsController::apply()
 {
+    MVP_LOG_INFO(lcSettingsController) << "应用设置变更，主题" << AppSettings::themeId();
     ThemeManager::instance().apply(AppSettings::themeId());
     resizeToPreset();
 
@@ -149,7 +160,12 @@ void SettingsController::apply()
 /// @brief 打开模态设置窗口，用户确认后立即应用。
 void SettingsController::openDialog()
 {
+    MVP_LOG_INFO(lcSettingsController) << "打开设置窗口";
     SettingsDialog dialog(m_registry, m_http, m_ui.window, m_updateSession);
-    if (dialog.exec() == QDialog::Accepted)
+    if (dialog.exec() == QDialog::Accepted) {
+        MVP_LOG_INFO(lcSettingsController) << "设置窗口已确认";
         apply();
+    } else {
+        MVP_LOG_INFO(lcSettingsController) << "设置窗口已取消";
+    }
 }

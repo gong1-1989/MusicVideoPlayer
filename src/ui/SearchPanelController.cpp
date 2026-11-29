@@ -13,6 +13,7 @@
 #include "ui/UiIcons.h"
 #include "util/HeaderPolicy.h"
 #include "util/HtmlText.h"
+#include "util/Logging.h"
 #include "util/MediaExtensions.h"
 #include "util/NetworkAddressPolicy.h"
 #include "util/PageMediaExtractor.h"
@@ -28,6 +29,10 @@
 #include <QGridLayout>
 #include <QHash>
 #include <QHBoxLayout>
+#include <QLoggingCategory>
+
+Q_LOGGING_CATEGORY(lcSearchPanel, "mvp.ui.search")
+#include <QLoggingCategory>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
@@ -432,6 +437,7 @@ SearchPanelController::SearchPanelController(SearchCoordinator *coordinator,
 {
     Q_ASSERT(m_coordinator != nullptr);
     Q_ASSERT(m_ui.list != nullptr);
+    MVP_LOG_INFO(lcSearchPanel) << "初始化搜索面板";
     setupUi();
     setupDiscoveryFeatures();
 }
@@ -873,6 +879,8 @@ void SearchPanelController::handleDirectMediaLink(const QUrl &url)
 
     m_results = {item};
     m_page = 0;
+    MVP_LOG_INFO(lcSearchPanel) << "识别到媒体直链" << item.title
+                                << HeaderPolicy::originOnly(url);
     setAreaVisible(true);
     applyFilters();
     schedulePageSizeRefresh();
@@ -886,9 +894,11 @@ void SearchPanelController::handleDirectMediaLink(const QUrl &url)
 void SearchPanelController::handleWebPageLink(const QUrl &url)
 {
     if (m_http == nullptr) {
+        MVP_LOG_WARNING(lcSearchPanel) << "网页链接解析不可用";
         emit statusMessage(tr("网页链接解析不可用"));
         return;
     }
+    MVP_LOG_INFO(lcSearchPanel) << "开始解析网页链接" << HeaderPolicy::originOnly(url);
     emit statusMessage(tr("正在解析网页中的音视频地址…"));
 
     const int serial = ++m_linkParseSerial;
@@ -908,11 +918,15 @@ void SearchPanelController::handleWebPageLink(const QUrl &url)
                 return;
             }
             if (reply == nullptr) {
+                MVP_LOG_WARNING(lcSearchPanel) << "网页打开失败，响应为空"
+                                               << HeaderPolicy::originOnly(url);
                 emit self->statusMessage(tr("网页打开失败，检查链接是否可访问"));
                 return;
             }
             if (!HttpClient::isHttpSuccess(reply)) {
                 const QString error = HttpClient::describeError(reply);
+                MVP_LOG_WARNING(lcSearchPanel) << "网页打开失败" << error
+                                               << HeaderPolicy::originOnly(url);
                 reply->deleteLater();
                 emit self->statusMessage(tr("网页打开失败：%1").arg(error));
                 return;
@@ -923,6 +937,8 @@ void SearchPanelController::handleWebPageLink(const QUrl &url)
                                                                &exceeded);
             reply->deleteLater();
             if (exceeded) {
+                MVP_LOG_WARNING(lcSearchPanel) << "网页内容超过解析上限"
+                                               << HeaderPolicy::originOnly(url);
                 emit self->statusMessage(tr("网页内容过大，未继续解析"));
                 return;
             }
@@ -930,6 +946,8 @@ void SearchPanelController::handleWebPageLink(const QUrl &url)
             const QString html = QString::fromUtf8(body);
             const QUrl mediaUrl = PageMediaExtractor::extractMediaUrl(html, url);
             if (mediaUrl.isEmpty()) {
+                MVP_LOG_WARNING(lcSearchPanel) << "网页中没有找到可播放地址"
+                                               << HeaderPolicy::originOnly(url);
                 emit self->statusMessage(
                     tr("没有在网页里找到可直接播放的地址，可改用直链或搜索关键词"));
                 return;
@@ -954,6 +972,8 @@ void SearchPanelController::handleWebPageLink(const QUrl &url)
 
             self->m_results = {item};
             self->m_page = 0;
+            MVP_LOG_INFO(lcSearchPanel) << "网页解析得到播放地址" << item.title
+                                        << HeaderPolicy::originOnly(mediaUrl);
             self->setAreaVisible(true);
             self->applyFilters();
             self->schedulePageSizeRefresh();
@@ -990,6 +1010,7 @@ void SearchPanelController::toggleSearch()
 
     const QString keyword = m_ui.edit->text().trimmed();
     if (keyword.isEmpty()) {
+        MVP_LOG_WARNING(lcSearchPanel) << "搜索关键词为空";
         emit statusMessage(tr("请输入搜索关键词"));
         return;
     }
@@ -1004,6 +1025,9 @@ void SearchPanelController::toggleSearch()
         m_ui.scopeCombo != nullptr
             ? static_cast<SearchScope>(m_ui.scopeCombo->currentData().toInt())
             : SearchScope::All;
+    MVP_LOG_INFO(lcSearchPanel) << "发起关键词搜索" << keyword
+                                << static_cast<int>(scope)
+                                << AppSettings::searchLimit();
     m_coordinator->search(keyword, AppSettings::searchLimit(), scope);
 }
 
@@ -1012,6 +1036,7 @@ void SearchPanelController::cancelSearch()
 {
     if (!m_coordinator->isBusy())
         return;
+    MVP_LOG_INFO(lcSearchPanel) << "取消搜索";
     m_coordinator->cancel();
     emit statusMessage(tr("搜索已取消"));
 }
@@ -1175,6 +1200,8 @@ void SearchPanelController::showResults(const QVector<MediaItem> &items)
     // 页数、标题和分页切片必须基于去重后的结果；PlaylistModel::setItems()
     // 还会去重，若这里保留原始条数，会出现“共 N 条但列表更少/空页”。
     m_results = dedupeMediaItems(items);
+    MVP_LOG_INFO(lcSearchPanel) << "接收搜索结果" << items.size() << "去重后"
+                                << m_results.size();
     m_page = 0;
     setAreaVisible(true);
     rebuildSuggestions();

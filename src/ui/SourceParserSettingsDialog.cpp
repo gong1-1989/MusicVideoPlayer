@@ -4,21 +4,26 @@
 
 #include "ui/ThemeManager.h"
 #include "ui_SourceParserSettingsDialog.h"
+#include "util/Logging.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QLoggingCategory>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QStyle>
+
+Q_LOGGING_CATEGORY(lcSourceParserSettings, "mvp.ui.sources")
 
 SourceParserSettingsDialog::SourceParserSettingsDialog(
     const SourceParserSettings &settings, QWidget *parent)
     : QDialog(parent)
     , ui(new Ui::SourceParserSettingsDialog)
 {
+    MVP_LOG_INFO(lcSourceParserSettings) << "初始化外部解析器配置窗口";
     ui->setupUi(this);
     setModal(true);
     setWindowTitle(tr("外部解析器配置"));
@@ -68,15 +73,20 @@ void SourceParserSettingsDialog::browseCommand()
         tr("可执行文件 (*.exe);;所有文件 (*)"));
     if (path.isEmpty())
         return;
+    MVP_LOG_INFO(lcSourceParserSettings) << "选择外部解析器命令" << path;
     ui->edit_command->setText(QDir::toNativeSeparators(path));
 }
 
 void SourceParserSettingsDialog::accept()
 {
     if (ui->edit_command->text().trimmed().isEmpty()) {
+        MVP_LOG_WARNING(lcSourceParserSettings) << "外部解析器命令为空，拒绝保存";
         QMessageBox::warning(this, tr("缺少解析器"),
                              tr("请先填写外部解析器命令，或选择可执行文件。"));
         return;
     }
+    MVP_LOG_INFO(lcSourceParserSettings) << "保存外部解析器配置"
+                                         << ui->edit_command->text().trimmed()
+                                         << ui->spin_timeout->value();
     QDialog::accept();
 }

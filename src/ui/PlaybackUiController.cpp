@@ -8,18 +8,37 @@
 #include "ui/ThemeManager.h"
 #include "ui/UiIcons.h"
 #include "ui/VideoSurface.h"
+#include "util/Logging.h"
 #include "util/TimeFormat.h"
 
 #include <QApplication>
 #include <QEvent>
 #include <QLabel>
 #include <QListView>
+#include <QLoggingCategory>
 #include <QMediaPlayer>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QTimer>
 #include <QUrl>
+
+Q_LOGGING_CATEGORY(lcPlaybackUi, "mvp.ui.playback")
+
+namespace {
+QString modeName(PlaybackController::Mode mode)
+{
+    switch (mode) {
+    case PlaybackController::Mode::ListLoop:
+        return QStringLiteral("列表循环");
+    case PlaybackController::Mode::SingleLoop:
+        return QStringLiteral("单曲循环");
+    case PlaybackController::Mode::Random:
+        return QStringLiteral("随机");
+    }
+    return QStringLiteral("未知");
+}
+} // namespace
 
 /// @brief 构造控制器：创建 180ms seek 防抖定时器并连接全部播放相关信号。
 /// @param player 播放控制核心。
@@ -54,6 +73,7 @@ PlaybackUiController::PlaybackUiController(PlaybackController *player,
     Q_ASSERT(m_ui.seekForward != nullptr);
     Q_ASSERT(m_ui.mode != nullptr);
 
+    MVP_LOG_INFO(lcPlaybackUi) << "初始化播放控制条";
     // 连续点击进度条时先把目标攒一下：每次点击都立刻 seek 会反复取消
     // StreamProxy 的预取，FFmpeg 正在读的连接被中断后容易整条播放链崩溃。
     m_seekTimer = new QTimer(this);
@@ -248,6 +268,7 @@ PlaybackUiController::~PlaybackUiController()
 /// @brief 播放项被移除后的界面归零：停 seek、进度归零、歌词清空。
 void PlaybackUiController::clear()
 {
+    MVP_LOG_DEBUG(lcPlaybackUi) << "清空播放控制条";
     cancelHolds(false);
     m_seekTarget = -1;
     m_seekPendingTarget = -1;
@@ -283,6 +304,7 @@ bool PlaybackUiController::seekBySeconds(int seconds, bool announce)
         return false;
 
     // HLS 由 beginSeek() 统一提示“定位中”；本地文件没有那段等待，这里补一句。
+    MVP_LOG_DEBUG(lcPlaybackUi) << "相对跳转" << seconds << "秒" << base << "->" << target;
     if (announce && !isHlsItem()) {
         emit statusMessage(seconds > 0
                                ? tr("快进 %1 秒：%2")
@@ -416,6 +438,7 @@ void PlaybackUiController::beginSeek(qint64 target)
         return;
 
     m_seekPendingTarget = target;
+    MVP_LOG_DEBUG(lcPlaybackUi) << "记录跳转目标" << target << "HLS" << isHlsItem();
 
     // HLS 需要把“正在定位”立刻告诉用户；真正下发统一交给防抖计时器。
     if (isHlsItem()) {
@@ -443,10 +466,12 @@ void PlaybackUiController::flushSeek()
 
     // 本地文件拖动几乎瞬间完成，只有 HLS 才需要把分片顺序读取的等待说清楚。
     if (!isHlsItem()) {
+        MVP_LOG_DEBUG(lcPlaybackUi) << "本地文件跳转" << target;
         m_player->seek(target);
         return;
     }
 
+    MVP_LOG_INFO(lcPlaybackUi) << "HLS 跳转定位" << target;
     m_seekTarget = target;
     const quint64 serial = ++m_seekSerial;
     const qint64 duration = m_player->duration();
@@ -486,19 +511,24 @@ void PlaybackUiController::playPressed()
 {
     if (!m_player->hasCurrentItem()) {
         PlaylistModel *model = m_playlists->activeModel();
-        if (model == nullptr || model->isEmpty())
+        if (model == nullptr || model->isEmpty()) {
+            MVP_LOG_WARNING(lcPlaybackUi) << "播放列表为空，无法开始播放";
             return;
+        }
+        MVP_LOG_INFO(lcPlaybackUi) << "从活动列表选中行开始播放";
         m_player->setPlaylist(model);
         const int row = m_playlists->activeSourceRow();
         m_player->playRow(row >= 0 ? row : 0);
         return;
     }
+    MVP_LOG_INFO(lcPlaybackUi) << "切换播放/暂停";
     m_player->togglePlayPause();
 }
 
 /// @brief 停止播放并清空 seek 状态、进度条和时间显示。
 void PlaybackUiController::stopPressed()
 {
+    MVP_LOG_INFO(lcPlaybackUi) << "停止播放";
     m_seekTarget = -1;
     m_seekPendingTarget = -1;
     m_seekTimer->stop();
@@ -525,6 +555,7 @@ void PlaybackUiController::modePressed()
         break;
     }
     m_player->setMode(nextMode);
+    MVP_LOG_INFO(lcPlaybackUi) << "切换播放模式" << modeName(nextMode);
 }
 
 /// @brief 按当前播放模式刷新模式按钮图标与悬停文案。

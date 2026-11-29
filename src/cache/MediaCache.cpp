@@ -4,6 +4,7 @@
 #include "core/FileNameUtils.h"
 
 #include "storage/StoragePaths.h"
+#include "util/Logging.h"
 #include "util/MediaExtensions.h"
 
 #include <QCryptographicHash>
@@ -13,9 +14,12 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLoggingCategory>
 #include <QSaveFile>
 #include <QStringList>
 #include <QUrlQuery>
+
+Q_LOGGING_CATEGORY(lcMediaCache, "mvp.cache.media")
 
 namespace {
 constexpr int kMetaVersion = 2;
@@ -164,21 +168,29 @@ bool adoptLegacyCache(const MediaItem &item)
     }
     if (legacyDir.isEmpty())
         return false;
+    MVP_LOG_INFO(lcMediaCache) << "发现旧版缓存目录，尝试迁移" << legacyDir
+                               << item.displayName();
     QDir dir(legacyDir);
 
     QFile meta(dir.filePath(QStringLiteral("meta.json")));
-    if (!meta.open(QIODevice::ReadOnly))
+    if (!meta.open(QIODevice::ReadOnly)) {
+        MVP_LOG_WARNING(lcMediaCache) << "旧版缓存元数据无法读取，放弃迁移" << legacyDir;
         return false;
+    }
     const QJsonObject object = QJsonDocument::fromJson(meta.readAll()).object();
     meta.close();
-    if (object.value(QStringLiteral("version")).toInt() != 1)
+    if (object.value(QStringLiteral("version")).toInt() != 1) {
+        MVP_LOG_WARNING(lcMediaCache) << "旧版缓存版本号不匹配，放弃迁移" << legacyDir;
         return false;
+    }
 
     const QUrl oldUrl(QUrl(object.value(QStringLiteral("url")).toString()));
     const QUrl preferred = preferredPlaybackUrl(item);
     if (!oldUrl.isValid()
-        || identityUrlWithoutVolatileQuery(oldUrl) != identityUrlWithoutVolatileQuery(preferred))
+        || identityUrlWithoutVolatileQuery(oldUrl) != identityUrlWithoutVolatileQuery(preferred)) {
+        MVP_LOG_WARNING(lcMediaCache) << "旧版缓存地址身份不一致，拒绝迁移" << legacyDir;
         return false;
+    }
     const qint64 total =
         static_cast<qint64>(object.value(QStringLiteral("total")).toDouble(-1));
     const bool complete = object.value(QStringLiteral("complete")).toBool();
@@ -195,20 +207,26 @@ bool adoptLegacyCache(const MediaItem &item)
     if (legacyData.isEmpty())
         return false;
 
-    if (!QDir().mkpath(QFileInfo(newPath).absolutePath()))
+    if (!QDir().mkpath(QFileInfo(newPath).absolutePath())) {
+        MVP_LOG_WARNING(lcMediaCache) << "旧版缓存目标目录创建失败" << newPath;
         return false;
+    }
     if (!QFile::rename(legacyData, newPath)) {
-        if (!QFile::copy(legacyData, newPath))
+        if (!QFile::copy(legacyData, newPath)) {
+            MVP_LOG_WARNING(lcMediaCache) << "旧版缓存正文搬迁失败" << legacyData << newPath;
             return false;
+        }
         QFile::remove(legacyData);
     }
     if (!MediaCache::writeState(newPath, MediaCache::cacheIdentity(item),
                                 preferredPlaybackUrl(item), contentType, total, complete)) {
         // 不允许出现“正文搬走了、旁车没写成”的半套状态；搬回去让下次再试。
         QFile::rename(newPath, legacyData);
+        MVP_LOG_WARNING(lcMediaCache) << "旧版缓存旁车写入失败，已回滚正文" << newPath;
         return false;
     }
     dir.removeRecursively();
+    MVP_LOG_INFO(lcMediaCache) << "旧版缓存迁移完成" << newPath;
     return true;
 }
 
@@ -274,6 +292,7 @@ QString resolvedCachePath(const MediaItem &item)
             return path;
     }
     // 极端同名情况下仍保证能落盘：短哈希是稳定且唯一的最后手段。
+    MVP_LOG_WARNING(lcMediaCache) << "同名缓存候选已用尽，使用短哈希兜底" << base;
     return root + QLatin1Char('/') + base + QStringLiteral("__") + identityDigest(item, 8)
            + (item.type == MediaType::Video ? QStringLiteral("/media") : QString());
 }
@@ -453,11 +472,14 @@ bool writePartialIdentity(const QString &cachePath, const QString &identity)
                   static_cast<double>(QDateTime::currentMSecsSinceEpoch()));
 
     QSaveFile file(partialStatePathForFile(cachePath));
-    if (!file.open(QIODevice::WriteOnly))
+    if (!file.open(QIODevice::WriteOnly)) {
+        MVP_LOG_WARNING(lcMediaCache) << "未完成缓存身份文件无法写入" << cachePath;
         return false;
+    }
     const QByteArray payload = QJsonDocument(object).toJson(QJsonDocument::Compact);
     if (file.write(payload) != payload.size()) {
         file.cancelWriting();
+        MVP_LOG_WARNING(lcMediaCache) << "未完成缓存身份文件写入不完整" << cachePath;
         return false;
     }
     return file.commit();
@@ -484,8 +506,11 @@ bool removePartialIdentity(const QString &cachePath)
 {
     if (cachePath.isEmpty())
         return true;
-    return !QFileInfo::exists(partialStatePathForFile(cachePath))
+    const bool removed = !QFileInfo::exists(partialStatePathForFile(cachePath))
            || QFile::remove(partialStatePathForFile(cachePath));
+    if (!removed)
+        MVP_LOG_WARNING(lcMediaCache) << "未完成缓存身份文件删除失败" << cachePath;
+    return removed;
 }
 
 /// @brief 删除单个条目的缓存，并清理旧版 `<hash>/` 布局。
@@ -499,20 +524,27 @@ bool removeForItem(const MediaItem &item)
     const QString path = QDir::cleanPath(removalPathForItem(item));
     const QString meta = QDir::cleanPath(metaPathForFile(path));
     bool ok = true;
+    MVP_LOG_INFO(lcMediaCache) << "开始删除条目缓存"
+                               << (item.type == MediaType::Video ? QStringLiteral("影视")
+                                                                 : QStringLiteral("音乐"))
+                               << item.displayName() << path;
 
     if (item.type == MediaType::Video) {
         const QString dir = QFileInfo(path).absolutePath();
         // 只允许删 media-cache 下这一层条目目录，防止路径计算异常时误删别处。
         if (dir.isEmpty() || dir == cacheRoot
             || !dir.startsWith(cacheRoot + QLatin1Char('/'))) {
+            MVP_LOG_WARNING(lcMediaCache) << "影视缓存目录越界，拒绝删除" << path;
             return false;
         }
         // 先删正文；正文被播放器短暂占用时保留其余文件，下一次重试还能
         // 靠身份标记找到同一个目录。正文删掉后整个条目目录都可回收。
         if (QFileInfo::exists(path))
             ok = QFile::remove(path) && ok;
-        if (QFileInfo::exists(path))
+        if (QFileInfo::exists(path)) {
+            MVP_LOG_WARNING(lcMediaCache) << "影视缓存正文仍被占用，保留目录稍后重试" << path;
             return false;
+        }
         if (QFileInfo::exists(meta))
             ok = QFile::remove(meta) && ok;
         removePartialIdentity(path);
@@ -521,13 +553,16 @@ bool removeForItem(const MediaItem &item)
     } else {
         if (path.isEmpty() || path == cacheRoot
             || !path.startsWith(cacheRoot + QLatin1Char('/'))) {
+            MVP_LOG_WARNING(lcMediaCache) << "音乐缓存路径越界，拒绝删除" << path;
             return false;
         }
         if (QFileInfo::exists(path))
             ok = QFile::remove(path) && ok;
         // 正文没删掉就保留旁车 JSON；重试时才能继续定位这个正文。
-        if (QFileInfo::exists(path))
+        if (QFileInfo::exists(path)) {
+            MVP_LOG_WARNING(lcMediaCache) << "音乐缓存正文仍被占用，保留旁车稍后重试" << path;
             return false;
+        }
         if (QFileInfo::exists(meta))
             ok = QFile::remove(meta) && ok;
     }
@@ -540,6 +575,10 @@ bool removeForItem(const MediaItem &item)
         if (QDir(legacy).exists())
             ok = QDir(legacy).removeRecursively() && ok;
     }
+    if (ok)
+        MVP_LOG_INFO(lcMediaCache) << "条目缓存删除完成" << path;
+    else
+        MVP_LOG_WARNING(lcMediaCache) << "条目缓存删除不完整，将在后续重试" << path;
     return ok;
 }
 
@@ -656,8 +695,10 @@ bool writeState(const QString &cachePath, const QString &identity, const QUrl &u
 {
     if (cachePath.isEmpty() || identity.isEmpty())
         return false;
-    if (!QDir().mkpath(QFileInfo(cachePath).absolutePath()))
+    if (!QDir().mkpath(QFileInfo(cachePath).absolutePath())) {
+        MVP_LOG_WARNING(lcMediaCache) << "缓存旁车目录创建失败" << cachePath;
         return false;
+    }
 
     QJsonObject object;
     object.insert(QStringLiteral("version"), kMetaVersion);
@@ -682,8 +723,10 @@ bool writeState(const QString &cachePath, const QString &identity, const QUrl &u
                   static_cast<double>(QDateTime::currentMSecsSinceEpoch()));
 
     QSaveFile file(metaPathForFile(cachePath));
-    if (!file.open(QIODevice::WriteOnly))
+    if (!file.open(QIODevice::WriteOnly)) {
+        MVP_LOG_WARNING(lcMediaCache) << "缓存旁车文件无法写入" << cachePath;
         return false;
+    }
     const QByteArray payload = QJsonDocument(object).toJson(QJsonDocument::Compact);
     const qint64 written = file.write(payload);
     if (written != payload.size()) {
@@ -691,9 +734,15 @@ bool writeState(const QString &cachePath, const QString &identity, const QUrl &u
         // 会把截断的 JSON 当成新旁车提交，下一次 readState 失败后会丢掉
         // 已下好的缓存归属（正文还在，但程序再也找不到它）。
         file.cancelWriting();
+        MVP_LOG_WARNING(lcMediaCache) << "缓存旁车写入不完整，已取消提交" << cachePath;
         return false;
     }
-    return file.commit();
+    if (!file.commit()) {
+        MVP_LOG_WARNING(lcMediaCache) << "缓存旁车提交失败" << cachePath;
+        return false;
+    }
+    MVP_LOG_DEBUG(lcMediaCache) << "缓存旁车写入完成" << cachePath;
+    return true;
 }
 
 /// @brief 返回可优先复用的完整缓存正文路径。
@@ -811,6 +860,8 @@ bool hlsTrackSeedForItem(const MediaItem &item, HlsTrackSeed *seed)
         seed->segmentCount = segmentCount;
         seed->fingerprint = fingerprint;
         seed->completed = completed;
+        MVP_LOG_INFO(lcMediaCache) << "读取到 HLS 视频轨续传现场" << seed->dataPath
+                                   << checkpointBytes << segmentIndex << segmentCount;
         return true;
     }
     return false;

@@ -6,6 +6,7 @@
 #include "download/DownloadManager.h"
 #include "download/MediaRemux.h"
 #include "ui/ThemeManager.h"
+#include "util/Logging.h"
 
 #include <QApplication>
 #include <QDesktopServices>
@@ -13,6 +14,7 @@
 #include <QFont>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLoggingCategory>
 #include <QMessageBox>
 #include <QPalette>
 #include <QProgressBar>
@@ -21,6 +23,8 @@
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QUrl>
+
+Q_LOGGING_CATEGORY(lcDownloadManagerDialog, "mvp.ui.download")
 
 namespace {
 
@@ -71,6 +75,7 @@ DownloadManagerDialog::DownloadManagerDialog(DownloadManager *manager, QWidget *
     , m_manager(manager)
     , ui(new Ui::DownloadManagerDialog)
 {
+    MVP_LOG_INFO(lcDownloadManagerDialog) << "初始化下载管理器窗口";
     ui->setupUi(this);
     m_tree = ui->downloadManagerTree;
     // 下载列表是两级的“分组 + 任务”，但不需要树干分支列：Windows 上
@@ -405,6 +410,7 @@ void DownloadManagerDialog::retrySelected()
             return;
         }
     }
+    MVP_LOG_INFO(lcDownloadManagerDialog) << "重试下载任务" << id << forceSnapshot;
     m_manager->retryJob(id, forceSnapshot);
     rebuild();
 }
@@ -419,9 +425,15 @@ void DownloadManagerDialog::pauseOrResumeSelected()
     const QString id = job->id;
     const DownloadJob::Status status = job->status;
     if (status == DownloadJob::Status::Downloading)
+    {
+        MVP_LOG_INFO(lcDownloadManagerDialog) << "暂停下载任务" << id;
         m_manager->pauseJob(id);
+    }
     else if (status == DownloadJob::Status::Paused)
+    {
+        MVP_LOG_INFO(lcDownloadManagerDialog) << "继续下载任务" << id;
         m_manager->resumeJob(id);
+    }
     rebuild();
 }
 
@@ -451,6 +463,7 @@ void DownloadManagerDialog::removeSelected()
     m_selectedId.clear();
     // 确认框会跑嵌套事件循环，期间 DownloadManager 可能刷新任务列表，
     // 上面保存的 job 指针已经失效，后续只能使用提前复制的 id。
+    MVP_LOG_INFO(lcDownloadManagerDialog) << "移除下载任务" << id << completed;
     m_manager->removeJob(id);
     rebuild();
 }
@@ -466,6 +479,7 @@ void DownloadManagerDialog::clearCompleted()
         != QMessageBox::Yes) {
         return;
     }
+    MVP_LOG_INFO(lcDownloadManagerDialog) << "清空已完成下载记录";
     m_manager->clearCompleted();
     rebuild();
 }

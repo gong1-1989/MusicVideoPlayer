@@ -311,6 +311,14 @@ target_link_libraries(mvp_logging_tests PRIVATE
 mvp_enable_warnings(mvp_logging_tests)
 add_test(NAME mvp_logging COMMAND mvp_logging_tests)
 
+# 日志覆盖审计：零日志文件必须进入豁免清单，禁止裸 q* 和未知模块分类。
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME mvp_logging_audit
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/logging_audit.py"
+                --root "${CMAKE_CURRENT_SOURCE_DIR}")
+endif()
+
 # 更新清单：版本号、HTTPS 限制、SHA-256 格式、镜像过滤和下载地址顺序
 add_executable(mvp_update_tests tests/test_update.cpp)
 target_link_libraries(mvp_update_tests PRIVATE

@@ -3,12 +3,16 @@
 #include "net/HttpClient.h"
 #include "stream/StreamRange.h"
 #include "util/HeaderPolicy.h"
+#include "util/Logging.h"
 
+#include <QLoggingCategory>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 
 #include <algorithm>
 #include <utility>
+
+Q_LOGGING_CATEGORY(lcHlsPreloadMigrator, "mvp.hls.cache")
 
 namespace {
 constexpr int kMigrationConcurrency = 3;
@@ -46,6 +50,8 @@ void HlsPreloadMigrator::start()
         fail(tr("旧缓存迁移参数不完整"));
         return;
     }
+    MVP_LOG_INFO(lcHlsPreloadMigrator) << "开始迁移旧 HLS 预加载缓存" << m_trackPath
+                                       << m_prefixCount << m_expectedBytes;
     m_sizes = QList<qint64>(m_prefixCount, -1);
     fetchNext();
 }
@@ -54,6 +60,7 @@ void HlsPreloadMigrator::abort()
 {
     if (m_done && m_replies.isEmpty())
         return;
+    MVP_LOG_DEBUG(lcHlsPreloadMigrator) << "中止旧 HLS 预加载缓存迁移" << m_trackPath;
     m_aborted = true;
     m_done = true;
     for (const QPointer<QNetworkReply> &reply : std::as_const(m_replies)) {
@@ -173,6 +180,8 @@ void HlsPreloadMigrator::fail(const QString &error)
     if (m_done)
         return;
     m_done = true;
+    MVP_LOG_WARNING(lcHlsPreloadMigrator) << "旧 HLS 预加载缓存迁移失败" << error
+                                          << m_trackPath;
     for (const QPointer<QNetworkReply> &reply : std::as_const(m_replies)) {
         if (!reply.isNull()) {
             reply->abort();
@@ -210,13 +219,17 @@ void HlsPreloadMigrator::finish()
         offset += size;
     }
     if (offset != m_expectedBytes) {
+        const QString message = tr("旧缓存迁移长度不一致：分片累计 %1，续传记录 %2")
+                                    .arg(offset)
+                                    .arg(m_expectedBytes);
+        MVP_LOG_WARNING(lcHlsPreloadMigrator) << "旧缓存迁移长度不一致" << offset
+                                              << m_expectedBytes << m_trackPath;
         if (m_callback)
-            m_callback(false, {},
-                       tr("旧缓存迁移长度不一致：分片累计 %1，续传记录 %2")
-                           .arg(offset)
-                           .arg(m_expectedBytes));
+            m_callback(false, {}, message);
         return;
     }
+    MVP_LOG_INFO(lcHlsPreloadMigrator) << "旧 HLS 预加载缓存迁移完成" << m_trackPath
+                                       << entries.size() << offset;
     if (m_callback)
         m_callback(true, entries, QString());
 }

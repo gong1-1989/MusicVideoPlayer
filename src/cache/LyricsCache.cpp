@@ -3,6 +3,7 @@
 #include "cache/LyricsCache.h"
 
 #include "cache/MediaCache.h"
+#include "util/Logging.h"
 #include "util/NetworkAddressPolicy.h"
 
 #include <QCryptographicHash>
@@ -12,9 +13,12 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLoggingCategory>
 #include <QSaveFile>
 #include <QStringList>
 #include <QUrl>
+
+Q_LOGGING_CATEGORY(lcLyricsCache, "mvp.cache.lyrics")
 
 namespace {
 
@@ -119,6 +123,7 @@ QString writablePath(const MediaItem &item)
         }
         return path;
     }
+    MVP_LOG_WARNING(lcLyricsCache) << "歌词缓存候选位已用尽，使用短哈希兜底" << item.displayName();
     return hashedPath(item);
 }
 
@@ -138,16 +143,23 @@ bool writeMeta(const QString &path, const MediaItem &item, const QByteArray &pay
                   static_cast<double>(QDateTime::currentMSecsSinceEpoch()));
 
     QSaveFile file(path + QStringLiteral(".json"));
-    if (!file.open(QIODevice::WriteOnly))
+    if (!file.open(QIODevice::WriteOnly)) {
+        MVP_LOG_WARNING(lcLyricsCache) << "歌词旁车文件无法写入" << path;
         return false;
+    }
     const QByteArray payloadBytes = QJsonDocument(object).toJson(QJsonDocument::Compact);
     if (file.write(payloadBytes) != payloadBytes.size()) {
         // 和播放缓存旁车一样：短写时不能 commit 截断的 JSON，否则下次
         // 读不出 identity，已写入的歌词正文会变成无法回收的孤儿。
         file.cancelWriting();
+        MVP_LOG_WARNING(lcLyricsCache) << "歌词旁车写入不完整，已取消提交" << path;
         return false;
     }
-    return file.commit();
+    if (!file.commit()) {
+        MVP_LOG_WARNING(lcLyricsCache) << "歌词旁车提交失败" << path;
+        return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -198,22 +210,29 @@ bool store(const MediaItem &item, const QByteArray &payload)
 {
     if (!isEligible(item) || payload.isEmpty())
         return false;
-    if (!QDir().mkpath(rootDir()))
+    if (!QDir().mkpath(rootDir())) {
+        MVP_LOG_WARNING(lcLyricsCache) << "歌词缓存目录创建失败" << rootDir();
         return false;
+    }
 
     const QString path = writablePath(item);
     if (path.isEmpty())
         return false;
 
     QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly))
-        return false;
-    if (file.write(payload) != payload.size()) {
-        file.cancelWriting();
+    if (!file.open(QIODevice::WriteOnly)) {
+        MVP_LOG_WARNING(lcLyricsCache) << "歌词缓存正文无法写入" << path;
         return false;
     }
-    if (!file.commit())
+    if (file.write(payload) != payload.size()) {
+        file.cancelWriting();
+        MVP_LOG_WARNING(lcLyricsCache) << "歌词缓存正文写入不完整" << path;
         return false;
+    }
+    if (!file.commit()) {
+        MVP_LOG_WARNING(lcLyricsCache) << "歌词缓存正文提交失败" << path;
+        return false;
+    }
 
     if (!writeMeta(path, item, payload)) {
         // 正文已写、旁车失败会留下“有正文无 JSON”的孤儿；直接回收，下次重试。
@@ -222,8 +241,11 @@ bool store(const MediaItem &item, const QByteArray &payload)
         // load() 却打不开正文。
         QFile::remove(path);
         QFile::remove(path + QStringLiteral(".json"));
+        MVP_LOG_WARNING(lcLyricsCache) << "歌词旁车写入失败，已回收正文" << path;
         return false;
     }
+    MVP_LOG_INFO(lcLyricsCache) << "歌词缓存写入完成" << item.displayName() << payload.size()
+                                << path;
     return true;
 }
 
@@ -236,6 +258,7 @@ bool removeForItem(const MediaItem &item)
     if (!LyricsCache::isEligible(item))
         return true;
 
+    MVP_LOG_INFO(lcLyricsCache) << "开始清理条目歌词缓存" << item.displayName();
     // 同一条目可能散落在基础名、"(2)"、"(3)" 等多个候选位；
     // 其中“有正文但没有 JSON”的孤儿文件无法通过 existingPath() 定位，
     // 删除条目时必须一并清理，否则会永久占位并把后续写入推到更后面的序号。
@@ -267,11 +290,15 @@ bool removeForItem(const MediaItem &item)
         if (bodyExists)
             ok = QFile::remove(path) && ok;
         // 正文删除失败时保留 JSON，和播放缓存一样让调用方可以重试。
-        if (QFileInfo::exists(path))
+        if (QFileInfo::exists(path)) {
+            MVP_LOG_WARNING(lcLyricsCache) << "歌词缓存正文删除失败" << path;
             return false;
+        }
         if (QFileInfo::exists(meta))
             ok = QFile::remove(meta) && ok;
     }
+    if (!ok)
+        MVP_LOG_WARNING(lcLyricsCache) << "歌词缓存清理不完整" << item.displayName();
     return ok;
 }
 

@@ -3,15 +3,19 @@
 #include "update/UpdateCache.h"
 
 #include "storage/StoragePaths.h"
+#include "util/Logging.h"
 
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QLoggingCategory>
 #include <QRegularExpression>
 
 #include <algorithm>
 #include <functional>
+
+Q_LOGGING_CATEGORY(lcUpdateCache, "mvp.update.cache")
 
 namespace {
 
@@ -60,12 +64,14 @@ qint64 bytes()
         it.next();
         total += it.fileInfo().size();
     }
+    MVP_LOG_DEBUG(lcUpdateCache) << "更新缓存占用" << total;
     return total;
 }
 
 qint64 clearAll()
 {
     const qint64 before = bytes();
+    MVP_LOG_INFO(lcUpdateCache) << "开始清空更新缓存" << before;
     QDir root(updateDir());
     if (!root.exists())
         return 0;
@@ -77,23 +83,33 @@ qint64 clearAll()
         if (entry.isDir()) {
             // 版本包目录与回退备份都可以整体删除；更新助手临时副本不在这里，
             // 但即便同目录也保留，避免删掉正在运行/待恢复的助手。
-            if (name == QLatin1String("backup") || isVersionName(name))
-                QDir(entry.absoluteFilePath()).removeRecursively();
+            if (name == QLatin1String("backup") || isVersionName(name)) {
+                if (!QDir(entry.absoluteFilePath()).removeRecursively())
+                    MVP_LOG_WARNING(lcUpdateCache) << "更新缓存目录删除失败"
+                                                    << entry.absoluteFilePath();
+            }
             continue;
         }
         if (name == QLatin1String("job.txt") || name == QLatin1String("updater.log")
             || name == QLatin1String("updater.log.1")) {
-            QFile::remove(entry.absoluteFilePath());
+            if (!QFile::remove(entry.absoluteFilePath()))
+                MVP_LOG_WARNING(lcUpdateCache) << "更新缓存文件删除失败"
+                                                << entry.absoluteFilePath();
         }
     }
 
     // 未完成下载的 .part 可能散落在版本目录之外，单独递归扫一遍。
     QDirIterator it(root.absolutePath(), {QStringLiteral("*.part")}, QDir::Files,
                     QDirIterator::Subdirectories);
-    while (it.hasNext())
-        QFile::remove(it.next());
+    while (it.hasNext()) {
+        const QString part = it.next();
+        if (!QFile::remove(part))
+            MVP_LOG_WARNING(lcUpdateCache) << "未完成更新包删除失败" << part;
+    }
 
-    return qMax<qint64>(0, before - bytes());
+    const qint64 freed = qMax<qint64>(0, before - bytes());
+    MVP_LOG_INFO(lcUpdateCache) << "更新缓存清空完成" << freed;
+    return freed;
 }
 
 int removeObsoleteVersions(const QString &currentVersion)
@@ -111,7 +127,10 @@ int removeObsoleteVersions(const QString &currentVersion)
             continue;
         if (QDir(dir.absoluteFilePath()).removeRecursively())
             ++removed;
+        else
+            MVP_LOG_WARNING(lcUpdateCache) << "旧版本目录删除失败" << dir.absoluteFilePath();
     }
+    MVP_LOG_INFO(lcUpdateCache) << "清理旧版本更新包完成" << currentVersion << removed;
     return removed;
 }
 
@@ -135,7 +154,11 @@ int pruneBackups(int keep)
     for (int i = qMax(0, keep); i < names.size(); ++i) {
         if (QDir(backupDir.filePath(names.at(i))).removeRecursively())
             ++removed;
+        else
+            MVP_LOG_WARNING(lcUpdateCache) << "旧更新备份删除失败"
+                                            << backupDir.filePath(names.at(i));
     }
+    MVP_LOG_INFO(lcUpdateCache) << "裁剪更新备份完成" << keep << removed;
     return removed;
 }
 
@@ -146,8 +169,11 @@ int removeStaleFiles()
         return 0;
 
     int removed = 0;
-    if (QFile::remove(root.filePath(QStringLiteral("job.txt"))))
+    const QString jobPath = root.filePath(QStringLiteral("job.txt"));
+    if (QFile::remove(jobPath))
         ++removed;
+    else if (QFileInfo::exists(jobPath))
+        MVP_LOG_WARNING(lcUpdateCache) << "更新任务文件删除失败" << jobPath;
 
     const QFileInfoList recoverCopies = root.entryInfoList(
         {QStringLiteral("mvp_updater_recover_*.exe")},
@@ -155,14 +181,21 @@ int removeStaleFiles()
     for (const QFileInfo &file : recoverCopies) {
         if (QFile::remove(file.absoluteFilePath()))
             ++removed;
+        else
+            MVP_LOG_WARNING(lcUpdateCache) << "更新助手恢复副本删除失败"
+                                            << file.absoluteFilePath();
     }
 
     QDirIterator it(root.absolutePath(), {QStringLiteral("*.part")}, QDir::Files,
                     QDirIterator::Subdirectories);
     while (it.hasNext()) {
-        if (QFile::remove(it.next()))
+        const QString part = it.next();
+        if (QFile::remove(part))
             ++removed;
+        else
+            MVP_LOG_WARNING(lcUpdateCache) << "残留更新分片删除失败" << part;
     }
+    MVP_LOG_INFO(lcUpdateCache) << "清理更新残留文件完成" << removed;
     return removed;
 }
 

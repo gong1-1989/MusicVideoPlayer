@@ -2,14 +2,19 @@
 /// @brief 调用随程序安装的 FFmpeg 做无损转封装（-c copy）。
 #include "download/MediaRemux.h"
 
+#include "util/Logging.h"
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QLoggingCategory>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QStringList>
 #include <QTimer>
+
+Q_LOGGING_CATEGORY(lcMediaRemux, "mvp.download.remux")
 
 #ifdef Q_OS_WIN
 #  define WIN32_LEAN_AND_MEAN
@@ -29,8 +34,10 @@ MediaRemux::MediaRemux(QObject *parent)
 QString MediaRemux::ffmpegExecutable()
 {
     const QString override = qEnvironmentVariable("MVP_FFMPEG_PATH");
-    if (!override.isEmpty() && QFileInfo(override).isExecutable())
+    if (!override.isEmpty() && QFileInfo(override).isExecutable()) {
+        MVP_LOG_DEBUG(lcMediaRemux) << "使用环境变量指定 FFmpeg" << override;
         return QFileInfo(override).absoluteFilePath();
+    }
 
     const QString appDir = QCoreApplication::applicationDirPath();
     const QStringList candidates = {
@@ -40,11 +47,18 @@ QString MediaRemux::ffmpegExecutable()
         appDir + QStringLiteral("/ffmpeg.exe"),
     };
     for (const QString &candidate : candidates) {
-        if (QFileInfo(candidate).isExecutable())
+        if (QFileInfo(candidate).isExecutable()) {
+            MVP_LOG_DEBUG(lcMediaRemux) << "使用程序目录 FFmpeg" << candidate;
             return QFileInfo(candidate).absoluteFilePath();
+        }
     }
 
-    return QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+    const QString fromPath = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+    if (fromPath.isEmpty())
+        MVP_LOG_WARNING(lcMediaRemux) << "系统中没有找到 FFmpeg，转封装不可用";
+    else
+        MVP_LOG_DEBUG(lcMediaRemux) << "使用 PATH 中的 FFmpeg" << fromPath;
+    return fromPath;
 }
 
 /// @brief 终止正在运行的 FFmpeg，并异步删除 .mvpremux 临时文件。
@@ -54,6 +68,7 @@ QString MediaRemux::ffmpegExecutable()
 void MediaRemux::cancel()
 {
     if (m_process != nullptr) {
+        MVP_LOG_INFO(lcMediaRemux) << "取消 FFmpeg 转封装" << m_tempPath;
         QProcess *process = m_process;
         m_process = nullptr;
         process->disconnect(this);
@@ -96,25 +111,31 @@ void MediaRemux::remuxToMp4(const QString &inputPath, const QString &outputPath)
 void MediaRemux::remuxToMp4(const QString &videoPath, const QString &audioPath,
                             const QString &outputPath)
 {
-    if (m_process != nullptr)
+    if (m_process != nullptr) {
+        MVP_LOG_WARNING(lcMediaRemux) << "已有转封装进程在运行，拒绝重复启动" << outputPath;
         return;
+    }
 
     const QString ffmpeg = ffmpegExecutable();
     if (ffmpeg.isEmpty()) {
+        MVP_LOG_WARNING(lcMediaRemux) << "转封装失败：没有可用 FFmpeg" << outputPath;
         emit finished(false, outputPath,
                       tr("没有找到随程序安装的 FFmpeg，无法转成 MP4"));
         return;
     }
 
     if (!QFileInfo::exists(videoPath)) {
+        MVP_LOG_WARNING(lcMediaRemux) << "转封装失败：视频输入不存在" << videoPath;
         emit finished(false, outputPath, tr("待转换的视频文件不存在"));
         return;
     }
     if (!audioPath.isEmpty() && !QFileInfo::exists(audioPath)) {
+        MVP_LOG_WARNING(lcMediaRemux) << "转封装失败：音频输入不存在" << audioPath;
         emit finished(false, outputPath, tr("待合并的音频文件不存在"));
         return;
     }
 
+    MVP_LOG_INFO(lcMediaRemux) << "开始 FFmpeg 转封装" << videoPath << audioPath << outputPath;
     QDir().mkpath(QFileInfo(outputPath).absolutePath());
     // 先写临时文件，成功后只在目标不存在时改名，绝不覆盖已有的同名 MP4。
     m_tempPath = outputPath + QStringLiteral(".mvpremux");
@@ -138,6 +159,7 @@ void MediaRemux::remuxToMp4(const QString &videoPath, const QString &audioPath,
                 if (error != QProcess::FailedToStart || m_process == nullptr)
                     return;
                 const QString detail = m_process->errorString();
+                MVP_LOG_WARNING(lcMediaRemux) << "FFmpeg 启动失败" << detail;
                 m_process->deleteLater();
                 m_process = nullptr;
                 QFile::remove(tempPath);
@@ -174,12 +196,20 @@ void MediaRemux::remuxToMp4(const QString &videoPath, const QString &audioPath,
                 if (success && QFileInfo::exists(outputPath)) {
                     success = false;
                     error = tr("目标 MP4 已存在，未覆盖：%1").arg(outputPath);
+                    MVP_LOG_WARNING(lcMediaRemux) << "目标 MP4 已存在，拒绝覆盖" << outputPath;
                 } else if (success && !QFile::rename(tempPath, outputPath)) {
                     success = false;
                     error = tr("无法把临时 MP4 改名到 %1").arg(outputPath);
+                    MVP_LOG_WARNING(lcMediaRemux) << "临时 MP4 改名失败" << tempPath
+                                                   << outputPath;
                 }
                 if (!success)
                     QFile::remove(tempPath);
+
+                if (success)
+                    MVP_LOG_INFO(lcMediaRemux) << "FFmpeg 转封装完成" << outputPath;
+                else
+                    MVP_LOG_WARNING(lcMediaRemux) << "FFmpeg 转封装失败" << outputPath << error;
 
                 m_process->deleteLater();
                 m_process = nullptr;
@@ -215,6 +245,7 @@ void MediaRemux::remuxToMp4(const QString &videoPath, const QString &audioPath,
         if (m_process->state() == QProcess::NotRunning)
             return;
         m_timedOut = true;
+        MVP_LOG_WARNING(lcMediaRemux) << "FFmpeg 转封装超过 10 分钟，强制结束" << m_tempPath;
         m_process->kill();
     });
 }

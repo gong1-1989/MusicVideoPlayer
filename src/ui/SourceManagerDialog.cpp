@@ -8,18 +8,22 @@
 #include "ui/SourceProbeDialog.h"
 #include "ui/ThemeManager.h"
 #include "ui_SourceManagerDialog.h"
+#include "util/Logging.h"
 
 #include <QAction>
 #include <QDateTime>
 #include <QGuiApplication>
 #include <QLabel>
 #include <QListWidget>
+#include <QLoggingCategory>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScreen>
 #include <QUrl>
+
+Q_LOGGING_CATEGORY(lcSourceManagerDialog, "mvp.ui.sources")
 
 SourceManagerDialog::SourceManagerDialog(SourceRegistry *registry, QWidget *parent,
                                          bool deferCommit)
@@ -28,6 +32,7 @@ SourceManagerDialog::SourceManagerDialog(SourceRegistry *registry, QWidget *pare
     , m_registry(registry)
     , m_deferCommit(deferCommit)
 {
+    MVP_LOG_INFO(lcSourceManagerDialog) << "初始化源管理窗口，延迟提交" << deferCommit;
     ui->setupUi(this);
     setModal(true);
 
@@ -222,6 +227,7 @@ void SourceManagerDialog::onItemChanged(QListWidgetItem *item)
 void SourceManagerDialog::onAdd()
 {
     if (m_parserSettings.command.trimmed().isEmpty()) {
+        MVP_LOG_WARNING(lcSourceManagerDialog) << "新增源前未配置外部解析器";
         QMessageBox::warning(this, tr("缺少解析器"),
                              tr("请先配置外部解析器命令，再新增源。"));
         return;
@@ -244,6 +250,7 @@ void SourceManagerDialog::onAdd()
         m_drafts.append(config);
     }
     const int added = m_drafts.size() - firstAdded;
+    MVP_LOG_INFO(lcSourceManagerDialog) << "新增搜索源" << added;
     reloadLists(added > 0 ? m_drafts.at(firstAdded).id : QString());
     ui->label_status->setText(
         tr("已添加 %1 个源，保存后生效。").arg(added));
@@ -260,6 +267,7 @@ void SourceManagerDialog::onRefreshSelected()
         return;
     }
     if (m_parserSettings.command.trimmed().isEmpty()) {
+        MVP_LOG_WARNING(lcSourceManagerDialog) << "更新源前未配置外部解析器";
         QMessageBox::warning(this, tr("缺少解析器"),
                              tr("请先配置外部解析器命令，再更新源。"));
         return;
@@ -292,6 +300,7 @@ void SourceManagerDialog::onRefreshSelected()
     // 媒体类型可能被探测结果改写（用户换方向更新），重建两列而不是只改了单列。
     m_drafts[index] = config;
     reloadLists(config.id);
+    MVP_LOG_INFO(lcSourceManagerDialog) << "更新搜索源" << config.name << config.id;
     ui->label_status->setText(tr("已更新“%1”，保存后生效。").arg(config.name));
 }
 
@@ -311,6 +320,7 @@ void SourceManagerDialog::onRemoveSelected()
         return;
     }
     m_drafts.removeAt(index);
+    MVP_LOG_INFO(lcSourceManagerDialog) << "删除搜索源" << index;
     // 删除后把选中落到同位置的邻居，避免每次都跳回列表第一项。
     const int neighbor = index + 1 < m_drafts.size() ? index + 1
                                                      : (index - 1 >= 0 ? index - 1 : -1);
@@ -411,15 +421,18 @@ bool SourceManagerDialog::saveAll()
         return true;
     }
     if (!m_registry->replaceAll(m_drafts)) {
+        MVP_LOG_WARNING(lcSourceManagerDialog) << "保存搜索源失败" << m_registry->lastError();
         QMessageBox::warning(this, tr("保存失败"), m_registry->lastError());
         return false;
     }
     m_committedSources = m_registry->sources();
+    MVP_LOG_INFO(lcSourceManagerDialog) << "保存搜索源完成" << m_committedSources.size();
     return true;
 }
 
 void SourceManagerDialog::accept()
 {
+    MVP_LOG_INFO(lcSourceManagerDialog) << "确认源管理修改";
     if (!saveAll())
         return;
     // 延迟提交时只回传草稿，解析器配置由系统设置页确认后统一写盘；

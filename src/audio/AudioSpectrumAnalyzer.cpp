@@ -3,13 +3,17 @@
 #include "audio/AudioSpectrumAnalyzer.h"
 
 #include "audio/SpectrumMath.h"
+#include "util/Logging.h"
 
 #include <QAudioBuffer>
 #include <QAudioBufferOutput>
+#include <QLoggingCategory>
 #include <QMediaPlayer>
 #include <QTimer>
 
 #include <cmath>
+
+Q_LOGGING_CATEGORY(lcAudioSpectrum, "mvp.audio")
 
 namespace {
 
@@ -55,6 +59,7 @@ void AudioSpectrumAnalyzer::attachPlayer(QMediaPlayer *player)
 {
     if (m_player == player)
         return;
+    MVP_LOG_INFO(lcAudioSpectrum) << "切换频谱分析播放器" << (player != nullptr);
     stopCapture();
     if (m_player != nullptr) {
         m_player->setAudioBufferOutput(nullptr);
@@ -63,6 +68,7 @@ void AudioSpectrumAnalyzer::attachPlayer(QMediaPlayer *player)
 
     m_player = player;
     if (m_player == nullptr) {
+        MVP_LOG_WARNING(lcAudioSpectrum) << "播放器为空，频谱分析不可用";
         emit unavailable(tr("播放器音频缓冲尚未就绪，动感视图继续使用拟真动画。"));
         return;
     }
@@ -88,9 +94,11 @@ void AudioSpectrumAnalyzer::startCapture()
     if (m_enabled)
         return;
     if (m_player == nullptr || m_bufferOutput == nullptr) {
+        MVP_LOG_WARNING(lcAudioSpectrum) << "音频缓冲未就绪，无法开始频谱采集";
         emit unavailable(tr("播放器音频缓冲尚未就绪，动感视图继续使用拟真动画。"));
         return;
     }
+    MVP_LOG_INFO(lcAudioSpectrum) << "开始频谱采集";
     m_enabled = true;
     m_mono.clear();
     m_smoothed.fill(0.0f, SpectrumMath::kBandCount);
@@ -105,6 +113,7 @@ void AudioSpectrumAnalyzer::stopCapture()
 {
     if (!m_enabled)
         return;
+    MVP_LOG_DEBUG(lcAudioSpectrum) << "停止频谱采集";
     m_enabled = false;
     m_idleTimer->stop();
     m_mono.clear();
@@ -116,6 +125,8 @@ void AudioSpectrumAnalyzer::stopCapture()
 /// @param format 新的 PCM 格式（采样率/通道/样本类型）。
 void AudioSpectrumAnalyzer::resetAnalysis(const QAudioFormat &format)
 {
+    MVP_LOG_DEBUG(lcAudioSpectrum) << "音频格式变化，重置频谱分析" << format.sampleRate()
+                                   << format.channelCount();
     m_format = format;
     m_mono.clear();
     m_smoothed.fill(0.0f, SpectrumMath::kBandCount);

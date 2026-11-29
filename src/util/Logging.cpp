@@ -37,6 +37,7 @@ QString moduleForCategory(const QString &category)
 {
     static const QHash<QString, QString> modules = {
         {QStringLiteral("mvp.app"), QStringLiteral("启动")},
+        {QStringLiteral("mvp.storage"), QStringLiteral("存储路径")},
         {QStringLiteral("mvp.player"), QStringLiteral("播放器")},
         {QStringLiteral("mvp.store"), QStringLiteral("播放列表存储")},
         {QStringLiteral("mvp.playlist"), QStringLiteral("播放列表")},
@@ -46,9 +47,12 @@ QString moduleForCategory(const QString &category)
         {QStringLiteral("mvp.stream"), QStringLiteral("流代理")},
         {QStringLiteral("mvp.hls.cache"), QStringLiteral("HLS 缓存")},
         {QStringLiteral("mvp.cache"), QStringLiteral("缓存")},
+        {QStringLiteral("mvp.cache.media"), QStringLiteral("播放缓存")},
+        {QStringLiteral("mvp.cache.lyrics"), QStringLiteral("歌词缓存")},
         {QStringLiteral("mvp.cache.preloadindex"), QStringLiteral("预加载索引")},
         {QStringLiteral("mvp.download"), QStringLiteral("下载")},
         {QStringLiteral("mvp.download.manager"), QStringLiteral("下载管理")},
+        {QStringLiteral("mvp.download.remux"), QStringLiteral("转封装")},
         {QStringLiteral("mvp.lyrics"), QStringLiteral("歌词")},
         {QStringLiteral("mvp.lyrics.download"), QStringLiteral("歌词下载")},
         {QStringLiteral("mvp.lyrics.ui"), QStringLiteral("歌词界面")},
@@ -62,8 +66,17 @@ QString moduleForCategory(const QString &category)
         {QStringLiteral("mvp.search"), QStringLiteral("搜索")},
         {QStringLiteral("mvp.sources"), QStringLiteral("源注册")},
         {QStringLiteral("mvp.update"), QStringLiteral("更新")},
+        {QStringLiteral("mvp.update.session"), QStringLiteral("更新会话")},
+        {QStringLiteral("mvp.update.install"), QStringLiteral("更新安装")},
+        {QStringLiteral("mvp.update.cache"), QStringLiteral("更新缓存")},
+        {QStringLiteral("mvp.audio"), QStringLiteral("音频分析")},
         {QStringLiteral("mvp.ui.theme"), QStringLiteral("主题")},
         {QStringLiteral("mvp.ui.musicvisual"), QStringLiteral("音乐可视化")},
+        {QStringLiteral("mvp.ui.download"), QStringLiteral("下载界面")},
+        {QStringLiteral("mvp.ui.search"), QStringLiteral("搜索界面")},
+        {QStringLiteral("mvp.ui.playback"), QStringLiteral("播放界面")},
+        {QStringLiteral("mvp.ui.settings"), QStringLiteral("设置界面")},
+        {QStringLiteral("mvp.ui.sources"), QStringLiteral("源管理")},
     };
 
     if (category.isEmpty() || category == QStringLiteral("default")
@@ -523,7 +536,8 @@ int pruneOldLogs(const QString &directory, int keep, const QString &currentPath)
                 continue;
             candidates.append({entry.absoluteFilePath(), stamp});
         } else if (legacyNames.contains(name)) {
-            candidates.append({entry.absoluteFilePath(), entry.lastModified()});
+            // 旧轮转格式已废弃，排序时视为最旧，优先于任何会话文件清理。
+            candidates.append({entry.absoluteFilePath(), QDateTime()});
         }
     }
 

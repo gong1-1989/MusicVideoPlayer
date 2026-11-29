@@ -3,8 +3,12 @@
 #include "net/HttpClient.h"
 #include "update/UpdateDownloader.h"
 #include "update/UpdateInstallLauncher.h"
+#include "util/Logging.h"
 
 #include <QCoreApplication>
+#include <QLoggingCategory>
+
+Q_LOGGING_CATEGORY(lcUpdateSession, "mvp.update.session")
 
 UpdateSession::UpdateSession(HttpClient *http, QObject *parent)
     : QObject(parent)
@@ -44,15 +48,24 @@ bool UpdateSession::startDownload(QString *error)
         return false;
     };
 
-    if (m_downloader != nullptr)
+    if (m_downloader != nullptr) {
+        MVP_LOG_WARNING(lcUpdateSession) << "更新包已经在下载中，拒绝重复下载";
         return fail(tr("更新包已经在下载中。"));
+    }
 
     const UpdateManifest manifest = m_controller->lastManifest();
-    if (manifest.version.isEmpty() || manifest.package.sha256.isEmpty())
+    if (manifest.version.isEmpty() || manifest.package.sha256.isEmpty()) {
+        MVP_LOG_WARNING(lcUpdateSession) << "没有可用的更新清单，无法开始下载";
         return fail(tr("没有可用的更新清单。"));
-    if (!UpdateInstallLauncher::updaterAvailable())
+    }
+    if (!UpdateInstallLauncher::updaterAvailable()) {
+        MVP_LOG_WARNING(lcUpdateSession) << "程序目录缺少更新助手，无法安装"
+                                        << manifest.version;
         return fail(tr("程序目录缺少 mvp_updater.exe。请下载完整发布包后覆盖安装。"));
+    }
 
+    MVP_LOG_INFO(lcUpdateSession) << "开始下载更新包" << manifest.version
+                                  << manifest.package.url.toString();
     m_received = 0;
     m_total = 0;
     m_rate = 0;
@@ -75,8 +88,10 @@ bool UpdateSession::startDownload(QString *error)
 
 void UpdateSession::cancelDownload()
 {
-    if (m_downloader != nullptr)
+    if (m_downloader != nullptr) {
+        MVP_LOG_INFO(lcUpdateSession) << "用户取消更新包下载";
         m_downloader->cancel();
+    }
 }
 
 /// @brief 下载结束：成功就启动更新助手并退出主程序，失败则把原因交给界面。
@@ -90,16 +105,19 @@ void UpdateSession::handleDownloadFinished(bool success, const QString &path,
     }
 
     if (!success) {
+        MVP_LOG_WARNING(lcUpdateSession) << "更新包下载失败" << error;
         emit downloadFinished(false, path, error);
         return;
     }
 
     QString launchError;
     if (!UpdateInstallLauncher::launch(m_controller->lastManifest(), path, &launchError)) {
+        MVP_LOG_WARNING(lcUpdateSession) << "更新助手启动失败" << launchError << path;
         emit downloadFinished(false, path, tr("无法启动更新助手：%1").arg(launchError));
         return;
     }
 
+    MVP_LOG_INFO(lcUpdateSession) << "更新助手已启动，准备退出主程序" << path;
     emit downloadFinished(true, path, QString());
     QCoreApplication::quit();
 }
