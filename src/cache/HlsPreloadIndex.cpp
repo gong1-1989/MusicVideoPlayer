@@ -109,6 +109,9 @@ void HlsPreloadIndex::openJournal(const QString &path)
         const QUrl parsed(url);
         const QByteArray range =
             QByteArray::fromBase64(object.value(QStringLiteral("r")).toString().toLatin1());
+        // 索引项只保留规范化的上游 Range；`bytes=0-` 是整段资源，不能当作
+        // 非零源偏移去构造 206。
+        slice.range = normalizeRange(range);
         if (parsed.isValid())
             m_slices.insert(keyFor(identity, parsed, range), slice);
     }
@@ -134,6 +137,7 @@ void HlsPreloadIndex::recordMany(const QString &identity, const QList<HlsPreload
         slice.offset = entry.offset;
         slice.size = entry.size;
         slice.contentType = entry.contentType;
+        slice.range = normalizeRange(entry.range);
         m_slices.insert(keyFor(identity, entry.url, entry.range), slice);
         payload += entryPayload(identity, entry);
     }

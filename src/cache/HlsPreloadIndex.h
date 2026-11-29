@@ -26,6 +26,10 @@ struct HlsPreloadSlice
     qint64 offset = 0;
     qint64 size = 0;
     QByteArray contentType;
+    /// 登记时的上游字节范围；空表示整段资源（普通 HLS 分片）。
+    /// 不能把 offset 当成 HTTP 字节范围：offset 是合并轨道文件里的位置，
+    /// 第二条普通分片开始就会大于 0，但它的上游资源仍从第 0 字节开始。
+    QByteArray range;
 };
 
 /// 后台 HLS 整段缓存的分片索引。

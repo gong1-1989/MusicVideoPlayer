@@ -140,6 +140,29 @@ bool isOpenEndedRange(const QString &spec)
     return spec.trimmed().compare(QLatin1String("bytes=0-"), Qt::CaseInsensitive) == 0;
 }
 
+/// 解析预加载索引里登记的上游显式字节区间（`bytes=a-b`）。
+/// 返回的是源资源内的偏移，不是合并轨道文件里的切片偏移，二者不能混用。
+bool parseStoredByteRange(const QByteArray &spec, qint64 *start, qint64 *end)
+{
+    if (start == nullptr || end == nullptr || spec.isEmpty())
+        return false;
+    const QRegularExpressionMatch match =
+        QRegularExpression(QStringLiteral("^bytes=(\\d+)-(\\d+)$"),
+                           QRegularExpression::CaseInsensitiveOption)
+            .match(QString::fromLatin1(spec));
+    if (!match.hasMatch())
+        return false;
+    bool startOk = false;
+    bool endOk = false;
+    const qint64 first = match.captured(1).toLongLong(&startOk);
+    const qint64 last = match.captured(2).toLongLong(&endOk);
+    if (!startOk || !endOk || first < 0 || last < first)
+        return false;
+    *start = first;
+    *end = last;
+    return true;
+}
+
 /// 独立音轨常见于 `/a1/`、`/aud1/`、`/audio/` 这类目录。
 /// 只用于把播放器最近请求的播放列表分成视频/音频，避免缓存选到音轨。
 bool looksLikeAudioPlaylist(const QUrl &url)
@@ -428,56 +451,68 @@ void StreamProxy::handleClient(QTcpSocket *client, const QByteArray &payload)
             if (file.open(QIODevice::ReadOnly) && file.seek(slice.offset)) {
                 QByteArray bytes = file.read(slice.size);
                 if (bytes.size() == slice.size) {
-                    // 非零偏移的 BYTERANGE 切片不能塞进通用 CacheEntry：
-                    // serveFromCache 以 data[0] 对应资源第 0 字节，遇到
-                    // bytes=200000-399999 会把 total=200000 判成越界并回 416。
-                    // 这里按切片自身的绝对偏移直接构造 206；总长未知时用 '*'，
-                    // 播放器只读取本次请求的区间，不需要整文件长度。
-                    if (slice.offset > 0) {
-                        QByteArray contentType = slice.contentType;
-                        if (contentType.isEmpty() || contentType.contains('\r')
-                            || contentType.contains('\n')) {
-                            contentType = guessContentType(upstream);
+                    // 只有登记时就带显式上游字节区间的切片才需要回 206。此时
+                    // Content-Range 必须用源资源偏移（slice.range），不能改用
+                    // slice.offset —— 后者是合并轨道文件里的位置，普通 HLS 分片
+                    // 从第二片起就大于 0，但它们的源资源仍从第 0 字节开始。
+                    if (!slice.range.isEmpty()) {
+                        qint64 sourceStart = -1;
+                        qint64 sourceEnd = -1;
+                        if (parseStoredByteRange(slice.range, &sourceStart, &sourceEnd)
+                            && sourceEnd - sourceStart + 1 == slice.size) {
+                            QByteArray contentType = slice.contentType;
+                            if (contentType.isEmpty() || contentType.contains('\r')
+                                || contentType.contains('\n')) {
+                                contentType = guessContentType(upstream);
+                            }
+                            QByteArray head = "HTTP/1.1 206 Partial Content\r\n"
+                                              "Content-Type: " + contentType + "\r\n"
+                                              "Content-Range: bytes "
+                                              + QByteArray::number(sourceStart) + "-"
+                                              + QByteArray::number(sourceEnd) + "/*\r\n"
+                                              "Content-Length: "
+                                              + QByteArray::number(slice.size) + "\r\n"
+                                              "Accept-Ranges: bytes\r\n"
+                                              "Connection: close\r\n\r\n";
+                            client->write(head);
+                            client->write(bytes);
+                            client->disconnectFromHost();
+                            qCInfo(lcProxy) << "流转预加载命中，直接读本地分片"
+                                            << HttpClient::redactUrl(upstream)
+                                            << "源区间" << slice.range << "轨道偏移"
+                                            << slice.offset << "长度" << slice.size;
+                            return;
                         }
-                        const qint64 sliceEnd = slice.offset + slice.size - 1;
-                        QByteArray head = "HTTP/1.1 206 Partial Content\r\n"
-                                          "Content-Type: " + contentType + "\r\n"
-                                          "Content-Range: bytes "
-                                          + QByteArray::number(slice.offset) + "-"
-                                          + QByteArray::number(sliceEnd) + "/*\r\n"
-                                          "Content-Length: "
-                                          + QByteArray::number(slice.size) + "\r\n"
-                                          "Accept-Ranges: bytes\r\n"
-                                          "Connection: close\r\n\r\n";
-                        client->write(head);
-                        client->write(bytes);
-                        client->disconnectFromHost();
-                        qCInfo(lcProxy) << "流转预加载命中，直接读本地分片"
-                                        << HttpClient::redactUrl(upstream)
-                                        << "偏移" << slice.offset << "长度" << slice.size;
-                        return;
+                        // 索引里的 Range 与切片长度不一致时不能猜一个区间返回，
+                        // 否则播放器会收到错位字节。交给后面的正常回源流程。
+                        qCWarning(lcProxy) << "流转预加载索引 Range 无效，回退上游"
+                                           << HttpClient::redactUrl(upstream)
+                                           << slice.range << slice.size;
+                    } else {
+                        // 整段分片（range 为空）无论落在轨道文件哪个偏移，HTTP
+                        // 语义都是从资源第 0 字节开始的完整响应；用临时 CacheEntry
+                        // 让 serveFromCache 正确生成 200 或按客户端 Range 切 206。
+                        auto cached = QSharedPointer<CacheEntry>::create();
+                        cached->data = bytes;
+                        cached->dataSize = bytes.size();
+                        cached->total = bytes.size();
+                        cached->complete = true;
+                        cached->transient = true;
+                        cached->contentType = slice.contentType.isEmpty()
+                                                   ? guessContentType(upstream)
+                                                   : slice.contentType;
+                        cached->cacheIdentity = cacheIdentity;
+                        cached->upstream = upstream;
+                        m_cache.insert(cacheKey, cached);
+                        if (serveFromCache(client, cached, cacheKey, request.range, hasRange)) {
+                            qCInfo(lcProxy) << "流转预加载命中，直接读本地分片"
+                                            << HttpClient::redactUrl(upstream)
+                                            << "轨道偏移" << slice.offset << "长度"
+                                            << slice.size;
+                            return;
+                        }
+                        m_cache.remove(cacheKey);
                     }
-                    auto cached = QSharedPointer<CacheEntry>::create();
-                    cached->data = bytes;
-                    cached->dataSize = bytes.size();
-                    cached->total = bytes.size();
-                    cached->complete = true;
-                    cached->transient = true;
-                    cached->contentType = slice.contentType.isEmpty()
-                                               ? guessContentType(upstream)
-                                               : slice.contentType;
-                    cached->cacheIdentity = cacheIdentity;
-                    cached->upstream = upstream;
-                    // 索引命中是瞬时响应：插到缓存表让 serveFromCache 统一
-                    // 处理 200/206 头，客户端断开后按 transient 移除。
-                    m_cache.insert(cacheKey, cached);
-                    if (serveFromCache(client, cached, cacheKey, request.range, hasRange)) {
-                        qCInfo(lcProxy) << "流转预加载命中，直接读本地分片"
-                                        << HttpClient::redactUrl(upstream)
-                                        << "偏移" << slice.offset << "长度" << slice.size;
-                        return;
-                    }
-                    m_cache.remove(cacheKey);
                 }
             }
         }

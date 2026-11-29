@@ -4465,8 +4465,12 @@ void CoreLogicTest::streamProxyServesPreloadedSegmentWithoutUpstream()
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     const QString trackPath = dir.path() + QStringLiteral("/track.video");
+    // 模拟普通 HLS 的第二片：它是独立 URL，源资源仍从第 0 字节开始，
+    // 但在合并轨道文件里前面还有第一片的 10 字节前缀。
+    const QByteArray prefix(10, 'p');
     QFile file(trackPath);
     QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(prefix), qint64(prefix.size()));
     QCOMPARE(file.write(upstream.body), qint64(upstream.body.size()));
     file.close();
 
@@ -4477,11 +4481,14 @@ void CoreLogicTest::streamProxyServesPreloadedSegmentWithoutUpstream()
     entry.url = segmentUrl;
     entry.range = QByteArrayLiteral("bytes=0-");
     entry.filePath = trackPath;
-    entry.offset = 0;
+    entry.offset = prefix.size();
     entry.size = upstream.body.size();
     entry.contentType = QByteArrayLiteral("video/mp2t");
     HlsPreloadIndex::instance().openJournal(dir.path() + QStringLiteral("/index.preload.jsonl"));
     HlsPreloadIndex::instance().record(identity, entry);
+    // 下载与播放通常是两个进程：重新打开日志，确保 range/轨道偏移随索引落盘后
+    // 仍能正确区分“完整分片”和“源字节区间”。
+    HlsPreloadIndex::instance().openJournal(dir.path() + QStringLiteral("/index.preload.jsonl"));
 
     StreamProxy proxy;
     QVERIFY(proxy.start());
@@ -4523,6 +4530,11 @@ void CoreLogicTest::streamProxyServesPreloadedSegmentWithoutUpstream()
         QByteArrayLiteral("bytes=0-") + QByteArray::number(upstream.body.size() - 1);
     QVERIFY(fetch(rewritten->segments.first(), boundedRange, &segmentHead, &segmentBody));
     QVERIFY2(segmentHead.startsWith("HTTP/1.1 206"), segmentHead.constData());
+    // 轨道偏移是 10，但这是独立分片的完整资源请求，Content-Range 必须从 0 开始。
+    const QByteArray expectedContentRange =
+        "Content-Range: bytes 0-" + QByteArray::number(upstream.body.size() - 1) + "/"
+        + QByteArray::number(upstream.body.size());
+    QVERIFY2(segmentHead.contains(expectedContentRange), segmentHead.constData());
     QCOMPARE(segmentBody, upstream.body);
     // 根播放列表只回源一次；分片必须由本地索引命中，不能产生第二次上游请求。
     QCOMPARE(upstream.requestCount, 1);
@@ -4537,8 +4549,12 @@ void CoreLogicTest::streamProxyServesPreloadedByteRangeAtOffset()
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     const QString trackPath = dir.path() + QStringLiteral("/track.video");
+    // 轨道文件不保证切片偏移等于源文件偏移：前面可能还有别的索引写入。
+    // 这里故意加 100 字节前缀，确保响应头必须使用源 Range 而不是轨道偏移。
+    const QByteArray prefix(100, 'r');
     QFile file(trackPath);
     QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(prefix), qint64(prefix.size()));
     QCOMPARE(file.write(upstream.body), qint64(upstream.body.size()));
     file.close();
 
@@ -4549,11 +4565,13 @@ void CoreLogicTest::streamProxyServesPreloadedByteRangeAtOffset()
     entry.url = mediaUrl;
     entry.range = QByteArrayLiteral("bytes=200000-399999");
     entry.filePath = trackPath;
-    entry.offset = 200000;
+    entry.offset = prefix.size() + 200000;
     entry.size = 200000;
     entry.contentType = QByteArrayLiteral("video/mp4");
     HlsPreloadIndex::instance().openJournal(dir.path() + QStringLiteral("/index.preload.jsonl"));
     HlsPreloadIndex::instance().record(identity, entry);
+    // 与下载进程分开加载索引，验证源 Range 也能从日志恢复，而不是只存在内存里。
+    HlsPreloadIndex::instance().openJournal(dir.path() + QStringLiteral("/index.preload.jsonl"));
 
     StreamProxy proxy;
     QVERIFY(proxy.start());
