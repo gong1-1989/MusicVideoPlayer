@@ -34,7 +34,7 @@ SourceManagerDialog::SourceManagerDialog(SourceRegistry *registry, QWidget *pare
     const QRect available = screen() != nullptr ? screen()->availableGeometry()
                                                 : QRect(0, 0, 1280, 800);
     setMaximumSize(available.width(), available.height() - 20);
-    resize(qMin(760, available.width() - 40), qMin(600, available.height() - 60));
+    resize(qMin(820, available.width() - 40), qMin(620, available.height() - 60));
     if (available.height() <= 800) {
         ui->layout_root->setContentsMargins(12, 8, 12, 6);
         ui->layout_root->setSpacing(6);

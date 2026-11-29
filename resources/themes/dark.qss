@@ -791,6 +791,13 @@ QDialog#SourceManagerDialog QListWidget#list_video {
     color: #dfe4ff;
 }
 
+/* 搜索源管理的音乐/视频两列各自是独立卡片，需要显式底色与描边 */
+QDialog#SourceManagerDialog QFrame#settingsCard {
+    background: #15162b;
+    border: 1px solid #29304c;
+    border-radius: 14px;
+}
+
 QDialog#SourceProbeDialog QListWidget {
     background: rgba(255, 255, 255, 5%);
     border: 1px solid rgba(160, 190, 255, 14%);
