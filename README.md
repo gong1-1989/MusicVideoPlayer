@@ -143,6 +143,7 @@ cmake --install build --prefix release
 - `BUILD_TESTING` 是 CMake/CTest 标准开关，设为 `OFF` 时 `mvp_tests`、`mvp_integration`、`mvp_storage_tests`、`mvp_ui_tests` 不会构建。
 - `MVP_INSTALL_TESTS` 默认 `OFF`，即使开发构建里生成了测试程序，`cmake --install` 也不会把它们装进发布目录；只有显式设置 `-DMVP_INSTALL_TESTS=ON` 才会安装测试程序。
 - 安装脚本会通过 `qt_generate_deploy_app_script` 部署 Qt 运行库，并把 FFmpeg 放到发布目录的 `bin/ffmpeg/`。
+- `tools/release.ps1` 按版本分目录输出：`dist/<version>/latest.json`、`dist/<version>/files.json` 和 `dist/<version>/MusicVideoPlayer-<version>-win64.zip`，新版本不会覆盖上一版清单与安装包。
 
 ## 许可证
 

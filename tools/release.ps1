@@ -7,10 +7,10 @@
     Qt 运行库/插件和 ffmpeg。Data/、log/、icons/ 属于用户数据，不进入发布包，
     更新助手也会拒绝覆盖这三个目录。
 
-    默认产出：
-      dist/latest.json
-      dist/files.json
-      dist/MusicVideoPlayer-<version>-win64.zip
+    默认产出（每个版本一个独立目录，互不覆盖）：
+      dist/<version>/latest.json
+      dist/<version>/files.json
+      dist/<version>/MusicVideoPlayer-<version>-win64.zip
 
 .PARAMETER BuildDir
     Release 构建目录，默认 build-release。
@@ -34,7 +34,7 @@
     跳过配置与编译，直接安装已有 BuildDir。
 
 .PARAMETER KeepStaging
-    保留 dist/staging 便于检查；默认成功后删除。
+    保留 dist/<version>/staging 便于检查；默认成功后删除。
 
 .PARAMETER QtRoot
     Qt 6 MinGW 64-bit 套件根目录，例如 C:\Qt\6.10.1\mingw_64。
@@ -386,12 +386,18 @@ function Write-JsonFile {
 $version = Get-ProjectVersion
 $buildPath = Join-Path $repo $BuildDir
 $distPath = Join-Path $repo $OutputDir
-$staging = Join-Path $distPath 'staging'
+# 每个版本单独一个目录：latest.json/files.json 与 ZIP 一起归档，
+# 下次构建新版本不会再覆盖上一版的清单。
+$versionPath = Join-Path $distPath $version
+$staging = Join-Path $versionPath 'staging'
 $packageName = "MusicVideoPlayer-$version-win64.zip"
-$packagePath = Join-Path $distPath $packageName
+$packagePath = Join-Path $versionPath $packageName
+
+New-Item -ItemType Directory -Path $versionPath -Force | Out-Null
 
 Write-Host "版本：$version"
 Write-Host "构建目录：$buildPath"
+Write-Host "发布目录：$versionPath"
 
 if (-not $SkipBuild) {
     if (-not (Test-Path -LiteralPath $cmake)) { throw "找不到 CMake：$cmake" }
@@ -526,9 +532,9 @@ $latest = [ordered]@{
         format = 'zip'
     }
 }
-$latestPath = Join-Path $distPath 'latest.json'
+$latestPath = Join-Path $versionPath 'latest.json'
 Write-JsonFile $latestPath $latest
-Copy-Item -LiteralPath $filesJsonPath -Destination (Join-Path $distPath 'files.json') -Force
+Copy-Item -LiteralPath $filesJsonPath -Destination (Join-Path $versionPath 'files.json') -Force
 
 if (-not $KeepStaging) {
     Remove-Item -LiteralPath $staging -Recurse -Force
@@ -538,7 +544,7 @@ Write-Host ''
 Write-Host '发布产物：'
 Write-Host "  $packagePath"
 Write-Host "  $latestPath"
-Write-Host "  $(Join-Path $distPath 'files.json')"
+Write-Host "  $(Join-Path $versionPath 'files.json')"
 Write-Host ("  ZIP 大小：{0:N1} MB" -f ($packageInfo.Length / 1MB))
 Write-Host ("  SHA-256：{0}" -f $sha256)
 Write-Host ("  更新包地址：{0}" -f $packageUrl)
