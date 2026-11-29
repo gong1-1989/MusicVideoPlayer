@@ -220,6 +220,7 @@
 
 - 不把 150 个候选节点全量写进 `SourceRegistry`；只保留 4 个公开可验证候选：iTunes、Audius、Radio Browser、ccMixter。
 - 这 4 个候选全部 `enabled=false`，且 `builtin=false`，作为可选模板，不默认启用，也不阻止用户删除。
+- 2026-11-29 重新复核：iTunes、ccMixter、Radio Browser（搜索 + 按标签）仍可匿名搜索并给出可请求直链，已作为 `builtin=true`、`enabled=false` 的候选写入 `SourceRegistry` 种子；`radio_browser` 的按名称与 `hidebroken` 变体返回同一批电台，未重复内置。
 - 认证类音乐源（Subsonic/Navidrome、Jellyfin、Ampache）默认不进种子；需要凭据时由用户自己建源并填 Cookie/Authorization 等头。
 - `music-nodes.json` 里的公开 demo 账号已脱敏为 `{user}` / `{password}` 占位；真实测试凭据只留在 `probe_music_nodes.ps1` 的测试表，不写进正式配置。
 - `HttpClient::redactUrl` 增加对 Subsonic 单字母参数 `u/p/t/s` 和 URL userInfo 的脱敏，避免日志再次泄漏账号或 token。

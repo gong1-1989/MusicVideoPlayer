@@ -1687,7 +1687,7 @@ void CoreLogicTest::sourceRegistryKeepsLongTermSeedsOnly()
     SourceRegistry registry;
     QVERIFY2(registry.load(), qPrintable(registry.lastError()));
 
-    // 只保留三个长期可用源，全部作为受保护的内置源并默认启用。
+    // 三个长期可用源默认启用；复核补入的候选是受保护的内置源但默认关闭。
     const QStringList keptIds = {QStringLiteral("netease"), QStringLiteral("web_dmxq"),
                                  QStringLiteral("audius")};
     for (const QString &id : keptIds) {
@@ -1697,12 +1697,27 @@ void CoreLogicTest::sourceRegistryKeepsLongTermSeedsOnly()
         QVERIFY2(config.builtin, qPrintable(id));
         QVERIFY2(config.isValid(), qPrintable(config.validationError()));
     }
-    QCOMPARE(registry.sources().size(), keptIds.size());
+    // 2026-11-29 复核补入的候选：内置、默认关闭、配置有效。
+    for (const QString &id : {QStringLiteral("web_360zy"), QStringLiteral("web_lzizy5"),
+                              QStringLiteral("itunes"), QStringLiteral("ccmixter"),
+                              QStringLiteral("radio_browser"),
+                              QStringLiteral("radio_browser_bytag")}) {
+        const SourceConfig config = registry.sourceById(id);
+        QVERIFY2(!config.id.isEmpty(), qPrintable(id));
+        QVERIFY2(!config.enabled, qPrintable(id));
+        QVERIFY2(config.builtin, qPrintable(id));
+        QVERIFY2(config.isValid(), qPrintable(config.validationError()));
+    }
+    QCOMPARE(registry.sources().size(), 21);
+    // 21 个种子都必须是有效配置，避免把拼错的字段带进内置源。
+    for (const SourceConfig &seed : registry.sources()) {
+        QVERIFY2(seed.builtin, qPrintable(seed.id));
+        QVERIFY2(seed.isValid(), qPrintable(seed.id + QLatin1String(": ")
+                                            + seed.validationError()));
+    }
 
     // 旧示例/试验源不再作为种子，也不能通过 upsert 重新加回来。
-    for (const QString &retired : {QStringLiteral("itunes"), QStringLiteral("radio_browser"),
-                                   QStringLiteral("ccmixter"),
-                                   QStringLiteral("web_studioslob"),
+    for (const QString &retired : {QStringLiteral("web_studioslob"),
                                    QStringLiteral("movie_example")}) {
         QVERIFY2(registry.sourceById(retired).id.isEmpty(), qPrintable(retired));
     }

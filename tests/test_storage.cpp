@@ -326,7 +326,7 @@ void StorageTest::sourceRegistrySeedsAndPersists()
     SourceRegistry registry;
     QVERIFY(registry.load());
     QVERIFY(registry.lastError().isEmpty());
-    // 现在只保留网易云、大米星球、Audius 三个长期可用内置源，默认全部启用。
+    // 三个长期可用内置源默认启用；2026-11-29 复核补入的候选默认关闭。
     QCOMPARE(registry.enabledSources().size(), 3);
     QVERIFY(QFile::exists(registry.storagePath()));
 
@@ -373,8 +373,7 @@ void StorageTest::sourceRegistryRemovesRetiredSeeds()
     // 模拟旧版本 sources.json：历史示例/试验源仍留在文件里。
     const QString path = StoragePaths::dataFile(QStringLiteral("sources.json"));
     QJsonArray array;
-    for (const QString &id : {QStringLiteral("itunes"), QStringLiteral("radio_browser"),
-                              QStringLiteral("ccmixter"), QStringLiteral("web_studioslob"),
+    for (const QString &id : {QStringLiteral("web_studioslob"),
                               QStringLiteral("movie_example")}) {
         QJsonObject object;
         object.insert(QStringLiteral("id"), id);
@@ -389,17 +388,17 @@ void StorageTest::sourceRegistryRemovesRetiredSeeds()
 
     SourceRegistry registry;
     QVERIFY(registry.load());
-    for (const QString &id : {QStringLiteral("itunes"), QStringLiteral("radio_browser"),
-                              QStringLiteral("ccmixter"), QStringLiteral("web_studioslob"),
+    for (const QString &id : {QStringLiteral("web_studioslob"),
                               QStringLiteral("movie_example")}) {
         QVERIFY2(registry.sourceById(id).id.isEmpty(), qPrintable(id));
     }
-    QCOMPARE(registry.sources().size(), 3);
+    // 清掉两条下线源后应只剩预置源本身。
+    QCOMPARE(registry.sources().size(), 21);
 
     // 清理结果应回写，下一次启动不再出现旧示例源。
     SourceRegistry reloaded;
     QVERIFY(reloaded.load());
-    QCOMPARE(reloaded.sources().size(), 3);
+    QCOMPARE(reloaded.sources().size(), 21);
 }
 
 void StorageTest::sourceRegistryReloadUsesPrimary()

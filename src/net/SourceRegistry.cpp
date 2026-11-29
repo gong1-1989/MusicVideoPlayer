@@ -22,7 +22,10 @@ namespace {
 /// 源配置通常只有几十 KB；限制读取上限，避免误选/损坏文件把内存撑满。
 constexpr qint64 kMaxSourceFileBytes = 16 * 1024 * 1024;
 
-/// 预置源：只保留长期可用的三个源；其余示例/试验源不再随版本补入。
+/// 预置源：2026-11-29 对 docs/source-probe 里"已验证可用"的节点重新联网复核后，
+/// 把仍能返回真实结果的源补为内置候选；新补的候选默认不启用，避免一升级就并发打到
+/// 十几个站点。同一站点的主接口与 /from/xxx/ 优化通道返回同一批数据，只保留主接口，
+/// 避免搜索结果重复。
 /// 网易云完全由配置描述，fee 过滤规则也在配置里，用户可自行修改。
 const char *kSeedSources = R"JSON(
 [
@@ -92,18 +95,402 @@ const char *kSeedSources = R"JSON(
     "detailUrl": "https://api.audius.co/v1/tracks/{id}?app_name=MVP",
     "detailItemsPath": "data",
     "detailFields": { "streamUrl": "stream.url" }
+  },
+  {
+    "id": "web_360zy",
+    "name": "360资源",
+    "enabled": false,
+    "builtin": true,
+    "mediaType": "video",
+    "method": "GET",
+    "url": "https://360zy.com/api.php/provide/vod/?ac=detail&wd={keyword}",
+    "itemsPath": "list",
+    "streamKind": "episodes",
+    "fields": {
+      "id": "vod_id",
+      "title": "vod_name",
+      "artist": "vod_actor",
+      "posterUrl": "vod_pic",
+      "year": "vod_year",
+      "area": "vod_area",
+      "genre": "type_name",
+      "description": "vod_blurb",
+      "streamUrl": "vod_play_url"
+    }
+  },
+  {
+    "id": "web_bdzy",
+    "name": "百度云资源",
+    "enabled": false,
+    "builtin": true,
+    "mediaType": "video",
+    "method": "GET",
+    "url": "https://api.apibdzy.com/api.php/provide/vod/?ac=detail&wd={keyword}",
+    "itemsPath": "list",
+    "streamKind": "episodes",
+    "fields": {
+      "id": "vod_id",
+      "title": "vod_name",
+      "artist": "vod_actor",
+      "posterUrl": "vod_pic",
+      "year": "vod_year",
+      "area": "vod_area",
+      "genre": "type_name",
+      "description": "vod_blurb",
+      "streamUrl": "vod_play_url"
+    }
+  },
+  {
+    "id": "web_hhzy",
+    "name": "豪华资源",
+    "enabled": false,
+    "builtin": true,
+    "mediaType": "video",
+    "method": "GET",
+    "url": "https://hhzyapi.com/api.php/provide/vod/?ac=detail&wd={keyword}",
+    "itemsPath": "list",
+    "streamKind": "episodes",
+    "fields": {
+      "id": "vod_id",
+      "title": "vod_name",
+      "artist": "vod_actor",
+      "posterUrl": "vod_pic",
+      "year": "vod_year",
+      "area": "vod_area",
+      "genre": "type_name",
+      "description": "vod_blurb",
+      "streamUrl": "vod_play_url"
+    }
+  },
+  {
+    "id": "web_hnzy",
+    "name": "红牛资源",
+    "enabled": false,
+    "builtin": true,
+    "mediaType": "video",
+    "method": "GET",
+    "url": "https://www.hongniuzy2.com/api.php/provide/vod/?ac=detail&wd={keyword}",
+    "itemsPath": "list",
+    "streamKind": "episodes",
+    "fields": {
+      "id": "vod_id",
+      "title": "vod_name",
+      "artist": "vod_actor",
+      "posterUrl": "vod_pic",
+      "year": "vod_year",
+      "area": "vod_area",
+      "genre": "type_name",
+      "description": "vod_blurb",
+      "streamUrl": "vod_play_url"
+    }
+  },
+  {
+    "id": "web_zuid",
+    "name": "最大资源",
+    "enabled": false,
+    "builtin": true,
+    "mediaType": "video",
+    "method": "GET",
+    "url": "https://api.zuidapi.com/api.php/provide/vod/?ac=detail&wd={keyword}",
+    "itemsPath": "list",
+    "streamKind": "episodes",
+    "fields": {
+      "id": "vod_id",
+      "title": "vod_name",
+      "artist": "vod_actor",
+      "posterUrl": "vod_pic",
+      "year": "vod_year",
+      "area": "vod_area",
+      "genre": "type_name",
+      "description": "vod_blurb",
+      "streamUrl": "vod_play_url"
+    }
+  },
+  {
+    "id": "web_wujin",
+    "name": "无尽资源",
+    "enabled": false,
+    "builtin": true,
+    "mediaType": "video",
+    "method": "GET",
+    "url": "https://api.wujinapi.com/api.php/provide/vod/?ac=detail&wd={keyword}",
+    "itemsPath": "list",
+    "streamKind": "episodes",
+    "fields": {
+      "id": "vod_id",
+      "title": "vod_name",
+      "artist": "vod_actor",
+      "posterUrl": "vod_pic",
+      "year": "vod_year",
+      "area": "vod_area",
+      "genre": "type_name",
+      "description": "vod_blurb",
+      "streamUrl": "vod_play_url"
+    }
+  },
+  {
+    "id": "web_jyzy1",
+    "name": "金鹰备用A",
+    "enabled": false,
+    "builtin": true,
+    "mediaType": "video",
+    "method": "GET",
+    "url": "https://jyzy1.com/api.php/provide/vod/?ac=detail&wd={keyword}",
+    "itemsPath": "list",
+    "streamKind": "episodes",
+    "fields": {
+      "id": "vod_id",
+      "title": "vod_name",
+      "artist": "vod_actor",
+      "posterUrl": "vod_pic",
+      "year": "vod_year",
+      "area": "vod_area",
+      "genre": "type_name",
+      "description": "vod_blurb",
+      "streamUrl": "vod_play_url"
+    }
+  },
+  {
+    "id": "web_jyzy2",
+    "name": "金鹰备用B",
+    "enabled": false,
+    "builtin": true,
+    "mediaType": "video",
+    "method": "GET",
+    "url": "https://jyzy2.com/api.php/provide/vod/?ac=detail&wd={keyword}",
+    "itemsPath": "list",
+    "streamKind": "episodes",
+    "fields": {
+      "id": "vod_id",
+      "title": "vod_name",
+      "artist": "vod_actor",
+      "posterUrl": "vod_pic",
+      "year": "vod_year",
+      "area": "vod_area",
+      "genre": "type_name",
+      "description": "vod_blurb",
+      "streamUrl": "vod_play_url"
+    }
+  },
+  {
+    "id": "web_jyzy3",
+    "name": "金鹰备用C",
+    "enabled": false,
+    "builtin": true,
+    "mediaType": "video",
+    "method": "GET",
+    "url": "https://jyzy3.com/api.php/provide/vod/?ac=detail&wd={keyword}",
+    "itemsPath": "list",
+    "streamKind": "episodes",
+    "fields": {
+      "id": "vod_id",
+      "title": "vod_name",
+      "artist": "vod_actor",
+      "posterUrl": "vod_pic",
+      "year": "vod_year",
+      "area": "vod_area",
+      "genre": "type_name",
+      "description": "vod_blurb",
+      "streamUrl": "vod_play_url"
+    }
+  },
+  {
+    "id": "web_lzizy1",
+    "name": "量子备用A",
+    "enabled": false,
+    "builtin": true,
+    "mediaType": "video",
+    "method": "GET",
+    "url": "https://lzizy1.com/api.php/provide/vod/?ac=detail&wd={keyword}",
+    "itemsPath": "list",
+    "streamKind": "episodes",
+    "fields": {
+      "id": "vod_id",
+      "title": "vod_name",
+      "artist": "vod_actor",
+      "posterUrl": "vod_pic",
+      "year": "vod_year",
+      "area": "vod_area",
+      "genre": "type_name",
+      "description": "vod_blurb",
+      "streamUrl": "vod_play_url"
+    }
+  },
+  {
+    "id": "web_lzizy2",
+    "name": "量子备用2",
+    "enabled": false,
+    "builtin": true,
+    "mediaType": "video",
+    "method": "GET",
+    "url": "https://lzizy2.com/api.php/provide/vod/?ac=detail&wd={keyword}",
+    "itemsPath": "list",
+    "streamKind": "episodes",
+    "fields": {
+      "id": "vod_id",
+      "title": "vod_name",
+      "artist": "vod_actor",
+      "posterUrl": "vod_pic",
+      "year": "vod_year",
+      "area": "vod_area",
+      "genre": "type_name",
+      "description": "vod_blurb",
+      "streamUrl": "vod_play_url"
+    }
+  },
+  {
+    "id": "web_lzizy3",
+    "name": "量子备用3",
+    "enabled": false,
+    "builtin": true,
+    "mediaType": "video",
+    "method": "GET",
+    "url": "https://lzizy3.com/api.php/provide/vod/?ac=detail&wd={keyword}",
+    "itemsPath": "list",
+    "streamKind": "episodes",
+    "fields": {
+      "id": "vod_id",
+      "title": "vod_name",
+      "artist": "vod_actor",
+      "posterUrl": "vod_pic",
+      "year": "vod_year",
+      "area": "vod_area",
+      "genre": "type_name",
+      "description": "vod_blurb",
+      "streamUrl": "vod_play_url"
+    }
+  },
+  {
+    "id": "web_lzizy4",
+    "name": "量子备用4",
+    "enabled": false,
+    "builtin": true,
+    "mediaType": "video",
+    "method": "GET",
+    "url": "https://lzizy4.com/api.php/provide/vod/?ac=detail&wd={keyword}",
+    "itemsPath": "list",
+    "streamKind": "episodes",
+    "fields": {
+      "id": "vod_id",
+      "title": "vod_name",
+      "artist": "vod_actor",
+      "posterUrl": "vod_pic",
+      "year": "vod_year",
+      "area": "vod_area",
+      "genre": "type_name",
+      "description": "vod_blurb",
+      "streamUrl": "vod_play_url"
+    }
+  },
+  {
+    "id": "web_lzizy5",
+    "name": "量子备用5",
+    "enabled": false,
+    "builtin": true,
+    "mediaType": "video",
+    "method": "GET",
+    "url": "https://lzizy5.com/api.php/provide/vod/?ac=detail&wd={keyword}",
+    "itemsPath": "list",
+    "streamKind": "episodes",
+    "fields": {
+      "id": "vod_id",
+      "title": "vod_name",
+      "artist": "vod_actor",
+      "posterUrl": "vod_pic",
+      "year": "vod_year",
+      "area": "vod_area",
+      "genre": "type_name",
+      "description": "vod_blurb",
+      "streamUrl": "vod_play_url"
+    }
+  },
+  {
+    "id": "itunes",
+    "name": "iTunes 音乐",
+    "enabled": false,
+    "builtin": true,
+    "mediaType": "music",
+    "method": "GET",
+    "url": "https://itunes.apple.com/search?term={keyword}&media=music&limit={limit}",
+    "itemsPath": "results",
+    "fields": {
+      "id": "trackId",
+      "title": "trackName",
+      "artist": "artistName",
+      "durationMs": "trackTimeMillis",
+      "streamUrl": "previewUrl",
+      "posterUrl": "artworkUrl100",
+      "webUrl": "trackViewUrl",
+      "description": "collectionName"
+    }
+  },
+  {
+    "id": "ccmixter",
+    "name": "ccMixter 音乐",
+    "enabled": false,
+    "builtin": true,
+    "mediaType": "music",
+    "method": "GET",
+    "url": "https://ccmixter.org/api/query?f=json&search={keyword}&limit={limit}",
+    "itemsPath": "",
+    "fields": {
+      "id": "upload_id",
+      "title": "upload_name",
+      "artist": "user_name",
+      "streamUrl": "files[0].download_url",
+      "webUrl": "file_page_url",
+      "description": "upload_description_plain"
+    }
+  },
+  {
+    "id": "radio_browser",
+    "name": "Radio Browser 电台",
+    "enabled": false,
+    "builtin": true,
+    "mediaType": "music",
+    "method": "GET",
+    "url": "https://de1.api.radio-browser.info/json/stations/search?name={keyword}&limit={limit}&hidebroken=true",
+    "itemsPath": "",
+    "fields": {
+      "id": "stationuuid",
+      "title": "name",
+      "artist": "country",
+      "streamUrl": "url_resolved",
+      "posterUrl": "favicon",
+      "webUrl": "homepage",
+      "genre": "tags"
+    },
+    "skipIf": { "any": [ { "path": "url_resolved", "op": "empty" } ] }
+  },
+  {
+    "id": "radio_browser_bytag",
+    "name": "Radio Browser 按标签",
+    "enabled": false,
+    "builtin": true,
+    "mediaType": "music",
+    "method": "GET",
+    "url": "https://de1.api.radio-browser.info/json/stations/bytag/{keyword}?limit={limit}&hidebroken=true",
+    "itemsPath": "",
+    "fields": {
+      "id": "stationuuid",
+      "title": "name",
+      "artist": "country",
+      "streamUrl": "url_resolved",
+      "posterUrl": "favicon",
+      "webUrl": "homepage",
+      "genre": "tags"
+    },
+    "skipIf": { "any": [ { "path": "url_resolved", "op": "empty" } ] }
   }
 ]
 )JSON";
 
 /// 已下线的历史预置源：旧 sources.json 里可能仍留有这些条目。
 /// 只按 id 清理，避免用户升级后继续看到失效的示例/试验源。
+/// iTunes / ccMixter / Radio Browser 在 2026-11-29 复核后重新内置，已移出该名单。
 bool isRetiredSeedId(const QString &id)
 {
-    return id == QLatin1String("itunes")
-        || id == QLatin1String("radio_browser")
-        || id == QLatin1String("ccmixter")
-        || id == QLatin1String("web_studioslob")
+    return id == QLatin1String("web_studioslob")
         || id == QLatin1String("movie_example");
 }
 
@@ -397,7 +784,7 @@ bool SourceRegistry::load()
             dirty = true;
             continue;
         }
-        // 版本升级后只保留长期可用的三个内置源；旧 itunes/电台/示例源一并清理。
+        // 已下线的示例/试验源（web_studioslob、movie_example）一并清理。
         if (isRetiredSeedId(config.id)) {
             qCInfo(lcRegistry) << "移除已下线示例源：" << config.id << config.name;
             dirty = true;
