@@ -100,8 +100,14 @@ qt_add_library(mvp_core STATIC
     src/lyrics/LrcParser.cpp
     src/lyrics/LyricsService.h
     src/lyrics/LyricsService.cpp
+    src/lyrics/LyricsText.h
+    src/lyrics/LyricsText.cpp
+    src/lyrics/LyricsDownloader.h
+    src/lyrics/LyricsDownloader.cpp
     src/download/DownloadTask.h
     src/download/DownloadTask.cpp
+    src/download/DownloadConcurrency.h
+    src/download/DownloadConcurrency.cpp
     src/download/DownloadJob.h
     src/download/DownloadJob.cpp
     src/download/DownloadPaths.h
@@ -247,8 +253,8 @@ qt_add_executable(MusicVideoPlayer WIN32
     src/ui/UpdateSettingsWidget.h
     src/ui/UpdateSettingsWidget.cpp
     src/ui/SettingsDialog.ui
-    src/ui/ShortcutSettingsDialog.h
-    src/ui/ShortcutSettingsDialog.cpp
+    src/ui/ShortcutSettingsWidget.h
+    src/ui/ShortcutSettingsWidget.cpp
     src/ui/SourceManagerDialog.h
     src/ui/SourceManagerDialog.cpp
     src/ui/SourceManagerDialog.ui
@@ -337,7 +343,7 @@ add_executable(mvp_ui_tests
     src/ui/SettingsDialog.cpp
     src/ui/SettingsDialog.ui
     src/ui/UpdateSettingsWidget.cpp
-    src/ui/ShortcutSettingsDialog.cpp
+    src/ui/ShortcutSettingsWidget.cpp
     src/ui/SourceManagerDialog.cpp
     src/ui/SourceManagerDialog.ui
     src/ui/SourceParserSettingsDialog.cpp

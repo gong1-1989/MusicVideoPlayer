@@ -12,6 +12,7 @@
 class DownloadManager;
 class DownloadManagerDialog;
 class HttpClient;
+class LyricsDownloader;
 class QWidget;
 
 /// 下载入口：按设置里的默认目录直接生成不冲突的文件名，不再弹路径选择。
@@ -32,6 +33,8 @@ public:
 
     void download(const MediaItem &item);
     void openManager();
+    /// 读取设置并应用同时下载路数；智能推荐会按当前 CPU/网络重新计算。
+    void applyDownloadConcurrency();
 
     bool hasActiveDownloads() const;
     int activeDownloadCount() const;
@@ -42,9 +45,14 @@ signals:
     void itemDownloaded(const MediaItem &item, const QString &localPath);
 
 private:
+    QWidget *lyricsMessageParent() const;
+    void saveLyrics(const MediaItem &item, const QString &targetPath, const QString &text);
+    void reportLyricsFailure(const MediaItem &item, const QString &message);
+
     HttpClient *m_http;
     QWidget *m_dialogParent;
     DownloadManager *m_manager = nullptr;
+    LyricsDownloader *m_lyricsDownloader = nullptr;
     QPointer<DownloadManagerDialog> m_dialog;
     std::function<MediaItem(const MediaItem &)> m_itemResolver;
     std::function<QUrl(const MediaItem &)> m_activeSourceResolver;

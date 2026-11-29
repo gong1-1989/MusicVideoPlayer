@@ -1,9 +1,8 @@
-/// @file ShortcutSettingsDialog.cpp
-/// @brief 快捷键草稿编辑对话框实现。
-#include "ui/ShortcutSettingsDialog.h"
+/// @file ShortcutSettingsWidget.cpp
+/// @brief 可嵌入设置页的快捷键草稿编辑控件实现。
+#include "ui/ShortcutSettingsWidget.h"
 
 #include "settings/AppShortcuts.h"
-#include "ui/ThemeManager.h"
 
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -16,20 +15,12 @@
 #include <QVBoxLayout>
 
 /// @brief 构建快捷键编辑表格。
-/// @param bindings 打开对话框时的当前绑定；会与 AppSettings 中的值合并，
-///        调用方传入的草稿优先。
-/// @param parent 对话框父窗口。
-/// @note 本对话框只维护草稿，不写 AppSettings；保存由调用方在系统设置页
-///       统一提交，取消时整页回滚。
-ShortcutSettingsDialog::ShortcutSettingsDialog(const QHash<QString, QString> &bindings,
+/// @param bindings 当前草稿；会与 AppSettings 中的值合并，传入草稿优先。
+ShortcutSettingsWidget::ShortcutSettingsWidget(const QHash<QString, QString> &bindings,
                                                QWidget *parent)
-    : QDialog(parent)
+    : QWidget(parent)
 {
-    setWindowTitle(tr("快捷键设置"));
-    setObjectName(QStringLiteral("ShortcutSettingsDialog"));
-    setModal(true);
-    resize(760, 600);
-    setMinimumSize(560, 420);
+    setObjectName(QStringLiteral("ShortcutSettingsWidget"));
 
     m_defaults = AppShortcuts::defaultBindings();
     m_bindings = AppShortcuts::currentBindings();
@@ -37,7 +28,7 @@ ShortcutSettingsDialog::ShortcutSettingsDialog(const QHash<QString, QString> &bi
         m_bindings.insert(it.key(), AppShortcuts::normalizeSequence(it.value()));
 
     auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(18, 16, 18, 14);
+    root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(10);
 
     auto *title = new QLabel(tr("自定义快捷键"), this);
@@ -70,6 +61,8 @@ ShortcutSettingsDialog::ShortcutSettingsDialog(const QHash<QString, QString> &bi
     m_table->setColumnWidth(1, 250);
     m_table->setColumnWidth(2, 110);
     m_table->setColumnWidth(3, 100);
+    // 嵌入滚动页后表格没有整窗高度可撑，给一个舒适下限，超出时表格内部滚动。
+    m_table->setMinimumHeight(360);
     root->addWidget(m_table, 1);
 
     m_hint = new QLabel(this);
@@ -79,28 +72,25 @@ ShortcutSettingsDialog::ShortcutSettingsDialog(const QHash<QString, QString> &bi
 
     auto *buttons = new QHBoxLayout;
     auto *defaultsButton = new QPushButton(tr("全部恢复缺省值"), this);
-    auto *cancelButton = new QPushButton(tr("取消"), this);
-    auto *saveButton = new QPushButton(tr("保存"), this);
-    saveButton->setDefault(true);
     buttons->addWidget(defaultsButton);
     buttons->addStretch(1);
-    buttons->addWidget(cancelButton);
-    buttons->addWidget(saveButton);
     root->addLayout(buttons);
 
     connect(defaultsButton, &QPushButton::clicked, this,
-            &ShortcutSettingsDialog::resetAllToDefaults);
-    connect(cancelButton, &QPushButton::clicked, this, &QDialog::reject);
-    connect(saveButton, &QPushButton::clicked, this, &ShortcutSettingsDialog::accept);
+            &ShortcutSettingsWidget::resetAllToDefaults);
 
     buildRows();
     refreshConflictHint();
-    ThemeManager::instance().applyWindowChrome(this);
+}
+
+QHash<QString, QString> ShortcutSettingsWidget::bindings() const
+{
+    return collectBindings();
 }
 
 /// @brief 按全局动作表创建每一行：动作名、快捷键编辑器、缺省值和恢复按钮。
 /// @note 编辑器只允许一个组合键；空快捷键表示该动作不绑定，不做默认回落。
-void ShortcutSettingsDialog::buildRows()
+void ShortcutSettingsWidget::buildRows()
 {
     const QVector<AppShortcuts::Action> &actions = AppShortcuts::actions();
     m_table->setRowCount(actions.size());
@@ -161,8 +151,8 @@ void ShortcutSettingsDialog::buildRows()
 }
 
 /// @brief 把所有动作恢复为缺省快捷键，并立即刷新冲突提示。
-/// @note 只改界面草稿，用户点“保存”后才会真正落盘。
-void ShortcutSettingsDialog::resetAllToDefaults()
+/// @note 只改界面草稿，用户点主设置页“保存”后才会真正落盘。
+void ShortcutSettingsWidget::resetAllToDefaults()
 {
     for (const AppShortcuts::Action &action : AppShortcuts::actions()) {
         if (QKeySequenceEdit *edit = m_editors.value(action.id)) {
@@ -176,7 +166,7 @@ void ShortcutSettingsDialog::resetAllToDefaults()
 
 /// @brief 从表格收集当前草稿。
 /// @return 动作 id 到规范化快捷键的映射；空编辑器对应空字符串。
-QHash<QString, QString> ShortcutSettingsDialog::collectBindings() const
+QHash<QString, QString> ShortcutSettingsWidget::collectBindings() const
 {
     QHash<QString, QString> bindings;
     for (const AppShortcuts::Action &action : AppShortcuts::actions()) {
@@ -192,7 +182,7 @@ QHash<QString, QString> ShortcutSettingsDialog::collectBindings() const
 
 /// @brief 保存前校验快捷键是否重复。
 /// @return 无冲突返回 true；有冲突时弹出中文说明并返回 false。
-bool ShortcutSettingsDialog::validateAndWarn()
+bool ShortcutSettingsWidget::validateAndWarn(QWidget *dialogParent)
 {
     const QHash<QString, QString> bindings = collectBindings();
     const QVector<AppShortcuts::Conflict> duplicate =
@@ -201,7 +191,7 @@ bool ShortcutSettingsDialog::validateAndWarn()
         return true;
 
     QMessageBox::warning(
-        this, tr("快捷键重复"),
+        dialogParent != nullptr ? dialogParent : this, tr("快捷键重复"),
         tr("同一个快捷键只能绑定一个动作。请先改掉下面这些重复项：\n\n%1\n\n"
            "播放 / 暂停、全屏 / 退出全屏已经是切换动作，不需要再分别绑定“播放”和“暂停”。")
             .arg(AppShortcuts::conflictMessage(duplicate)));
@@ -209,8 +199,8 @@ bool ShortcutSettingsDialog::validateAndWarn()
 }
 
 /// @brief 实时刷新表格下方的重复提示。
-/// @note 冲突只做提示，不阻止用户继续编辑；真正拦截发生在 accept()。
-void ShortcutSettingsDialog::refreshConflictHint()
+/// @note 冲突只做提示，不阻止继续编辑；真正拦截发生在主设置页保存。
+void ShortcutSettingsWidget::refreshConflictHint()
 {
     if (m_hint == nullptr)
         return;
@@ -225,13 +215,4 @@ void ShortcutSettingsDialog::refreshConflictHint()
                                                              QStringLiteral("；"))));
         m_hint->setStyleSheet(QStringLiteral("color:#ff6b92;"));
     }
-}
-
-/// @brief 确认保存：先校验冲突，通过后把草稿固化为最终绑定并关闭对话框。
-void ShortcutSettingsDialog::accept()
-{
-    if (!validateAndWarn())
-        return;
-    m_bindings = collectBindings();
-    QDialog::accept();
 }

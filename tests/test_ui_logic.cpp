@@ -118,6 +118,7 @@ private slots:
     void comboPopupUsesDarkPaletteInsteadOfSystemWhite();
     void playlistSaveFailureKeepsDirtyAndRetries();
     void videoTreeViewDrawsChevronWithoutCrash();
+    void settingsDialogMovesLayoutShortcutsAndConcurrency();
     void previewItemNeverPersistsUnlessPromoted();
     void addSearchItemsAddsWholeCollectionInOneBatch();
     void downloadedItemSwitchesPlaylistToLocalSource();
@@ -776,12 +777,13 @@ void UiLogicTest::settingsDialogUsesPagedTabs()
     SettingsDialog dialog;
     QTabWidget *tabs = dialog.findChild<QTabWidget *>(QStringLiteral("tabs_settings"));
     QVERIFY(tabs != nullptr);
-    QCOMPARE(tabs->count(), 5);
+    QCOMPARE(tabs->count(), 6);
     QCOMPARE(tabs->tabText(0), QStringLiteral("基本设置"));
-    QCOMPARE(tabs->tabText(1), QStringLiteral("播放与布局"));
-    QCOMPARE(tabs->tabText(2), QStringLiteral("搜索源管理"));
-    QCOMPARE(tabs->tabText(3), QStringLiteral("更新"));
-    QCOMPARE(tabs->tabText(4), QStringLiteral("系统信息"));
+    QCOMPARE(tabs->tabText(1), QStringLiteral("快捷键设置"));
+    QCOMPARE(tabs->tabText(2), QStringLiteral("下载设置"));
+    QCOMPARE(tabs->tabText(3), QStringLiteral("搜索源管理"));
+    QCOMPARE(tabs->tabText(4), QStringLiteral("更新"));
+    QCOMPARE(tabs->tabText(5), QStringLiteral("系统信息"));
     QVERIFY(dialog.findChild<QWidget *>(QStringLiteral("page_update")) != nullptr);
     QVERIFY(dialog.findChild<QWidget *>(QStringLiteral("page_system_info")) != nullptr);
     // 系统信息页必须随包提供资源与版权入口。
@@ -1042,6 +1044,48 @@ exit 0
     const QVector<SourceConfig> configs = dialog.probedConfigs();
     QCOMPARE(configs.size(), 1);
     QCOMPARE(configs.first().id, QStringLiteral("fake_site"));
+}
+
+void UiLogicTest::settingsDialogMovesLayoutShortcutsAndConcurrency()
+{
+    SettingsDialog dialog(nullptr, nullptr);
+    QTabWidget *tabs = dialog.findChild<QTabWidget *>(QStringLiteral("tabs_settings"));
+    QVERIFY(tabs != nullptr);
+    QCOMPARE(tabs->count(), 6);
+    QCOMPARE(tabs->tabText(0), QStringLiteral("基本设置"));
+    QCOMPARE(tabs->tabText(1), QStringLiteral("快捷键设置"));
+    QCOMPARE(tabs->tabText(2), QStringLiteral("下载设置"));
+    QCOMPARE(tabs->tabText(3), QStringLiteral("搜索源管理"));
+
+    // 布局卡必须落在基本设置页；搜索条数必须落在搜索源管理页。
+    // 卡片在 .ui 里把 objectName 统一设成 settingsCard 供样式命中，
+    // 所以按子控件归属判断所在页面，而不是按 card_layout 的 objectName 查找。
+    QWidget *basicContent = dialog.findChild<QWidget *>(QStringLiteral("basic_content"));
+    QWidget *sourcesContent =
+        dialog.findChild<QWidget *>(QStringLiteral("sources_content"));
+    QCheckBox *sidebar = dialog.findChild<QCheckBox *>(QStringLiteral("checkbox_sidebar"));
+    QComboBox *searchLimit =
+        dialog.findChild<QComboBox *>(QStringLiteral("combo_searchLimit"));
+    QVERIFY(basicContent != nullptr);
+    QVERIFY(sourcesContent != nullptr);
+    QVERIFY(sidebar != nullptr);
+    QVERIFY(searchLimit != nullptr);
+    QVERIFY(basicContent->isAncestorOf(sidebar));
+    QVERIFY(sourcesContent->isAncestorOf(searchLimit));
+
+    // 快捷键页直接嵌入表格，不再有“编辑快捷键…”按钮。
+    QVERIFY(dialog.findChild<QTableWidget *>(QStringLiteral("table_shortcuts")) != nullptr);
+    QVERIFY(dialog.findChild<QPushButton *>(QStringLiteral("btn_shortcuts")) == nullptr);
+
+    // 同时下载数量：智能推荐 + 1..10，且下拉框不可编辑。
+    QComboBox *concurrency =
+        dialog.findChild<QComboBox *>(QStringLiteral("combo_concurrentDownloads"));
+    QVERIFY(concurrency != nullptr);
+    QVERIFY(!concurrency->isEditable());
+    QCOMPARE(concurrency->count(), 11);
+    QCOMPARE(concurrency->itemData(0).toInt(), 0);
+    QCOMPARE(concurrency->itemData(1).toInt(), 1);
+    QCOMPARE(concurrency->itemData(10).toInt(), 10);
 }
 
 QTEST_MAIN(UiLogicTest)

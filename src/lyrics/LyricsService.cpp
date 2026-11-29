@@ -3,43 +3,15 @@
 #include "lyrics/LyricsService.h"
 
 #include "cache/LyricsCache.h"
+#include "lyrics/LyricsText.h"
 #include "net/HttpClient.h"
 #include "net/NetLimits.h"
 
 #include <QFile>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QLoggingCategory>
 #include <QNetworkReply>
 
 Q_LOGGING_CATEGORY(lcLyrics, "mvp.lyrics")
-
-namespace {
-
-/// @brief 从网易云风格的 JSON 响应中提取 LRC 文本。
-/// @return 依次取 lrc（原文）、klyric（卡拉 OK）、tlyric（翻译），
-///         都不存在或为空时返回空字符串。
-QString extractLyricText(const QByteArray &payload)
-{
-    QJsonParseError error{};
-    const QJsonDocument doc = QJsonDocument::fromJson(payload, &error);
-    if (error.error != QJsonParseError::NoError || !doc.isObject())
-        return QString();
-
-    const QJsonObject root = doc.object();
-    const QString main = root.value(QStringLiteral("lrc")).toObject().value(QStringLiteral("lyric")).toString();
-    if (!main.trimmed().isEmpty())
-        return main;
-
-    const QString karaoke =
-        root.value(QStringLiteral("klyric")).toObject().value(QStringLiteral("lyric")).toString();
-    if (!karaoke.trimmed().isEmpty())
-        return karaoke;
-
-    return root.value(QStringLiteral("tlyric")).toObject().value(QStringLiteral("lyric")).toString();
-}
-
-} // namespace
 
 /// @brief 构造歌词服务。
 /// @param http 共享 HTTP 客户端，可为空；为空时在线加载直接失败。
@@ -184,16 +156,8 @@ void LyricsService::onFinished(int generation)
 /// @param payload 原始响应体，可能是 JSON 包裹或纯 LRC。
 void LyricsService::deliverPayload(const QByteArray &payload)
 {
-    QVector<LrcLine> lines;
-    if (payload.trimmed().startsWith('{')) {
-        // 网易云 /api/song/lyric 返回 JSON，真正歌词在 lrc.lyric 字段里
-        const QString text = extractLyricText(payload);
-        if (!text.isEmpty())
-            lines = LrcParser::parse(text);
-    } else {
-        lines = LrcParser::parseBytes(payload);
-    }
-
+    // JSON 包裹和纯 LRC 的分支统一交给 LyricsText，下载旁车歌词使用同一实现。
+    const QVector<LrcLine> lines = LyricsText::parsePayload(payload);
     qCDebug(lcLyrics) << "在线歌词行数" << lines.size();
     emit lyricsReady(lines);
 }

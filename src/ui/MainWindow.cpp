@@ -396,6 +396,9 @@ MainWindow::MainWindow(QWidget *parent)
         m_panels->applyVisibility();
         m_lyrics->refreshHighlight();
         rebuildShortcuts();
+        // 下载设置里的“同时下载数量”可能刚被改成固定路数或智能推荐；
+        // 运行中的任务不打断，只让调度器按新上限补拉/停拉排队任务。
+        m_downloads->applyDownloadConcurrency();
     });
 
     // 启动自动检查只读官方清单，不下载、不弹窗；发现新版本只在状态栏提示。

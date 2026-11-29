@@ -2,6 +2,8 @@
 /// @brief 下载队列管理：任务持久化、并发调度、路径预留、缓存导入与失败恢复。
 #include "download/DownloadManager.h"
 
+#include "download/DownloadConcurrency.h"
+
 #include "cache/MediaCache.h"
 #include "cache/LyricsCache.h"
 #include "download/DownloadPaths.h"
@@ -24,6 +26,7 @@
 #include <QTimer>
 #include <QUuid>
 
+#include <algorithm>
 #include <utility>
 
 Q_LOGGING_CATEGORY(lcDownloadManager, "mvp.download.manager")
@@ -34,9 +37,8 @@ const int kMaxCompletedJobs = 100;
 /// 下载状态只是队列元数据，正常远小于播放列表；给手工编辑/异常膨胀设上限，
 /// 避免启动时 readAll() 把几十 MB 内容整体读进内存。
 constexpr qint64 kMaxStateFileBytes = 16LL * 1024 * 1024;
-/// 批量点下载时不要把所有任务同时拉起来：HLS 单任务还可能再开多路 Range，
-/// 2 路并发已经足够跑满普通带宽，也能避免大量连接和缓存同时上涨。
-constexpr int kMaxConcurrentDownloads = 2;
+/// 批量点下载时不要把所有任务同时拉起来：HLS 单任务还可能再开多路 Range。
+/// 默认 2 路由 setMaxConcurrentDownloads() 按用户设置覆盖，范围 1..10。
 
 bool sameQueueIdentity(const MediaItem &a, const MediaItem &b)
 {
@@ -314,7 +316,7 @@ QString DownloadManager::importFromCache(const MediaItem &item, const QString &c
     }
     // 缓存复制不经过 pumpQueue，必须在入口自己检查并发，否则批量下载
     // 会同时打开任意数量的缓存文件和目标文件。
-    if (activeCount() >= kMaxConcurrentDownloads) {
+    if (activeCount() >= m_maxConcurrentDownloads) {
         emit statusMessage(tr("下载任务已满，请稍后再试"));
         return QString();
     }
@@ -378,6 +380,21 @@ int DownloadManager::activeCount() const
             ++count;
     }
     return count;
+}
+
+/// @brief 更新同时下载上限，并立即尝试补拉排队任务。
+/// @note 已在下载的任务不打断；调低上限时只影响后续调度，等活跃数自然回落。
+void DownloadManager::setMaxConcurrentDownloads(int max)
+{
+    // 这里接收的是“实际路数”，不能沿用 clampMode 的 0=智能推荐；
+    // 否则误传 0 会让调度上限变成 0，队列停摆。
+    const int value = std::clamp(max, DownloadConcurrency::kMin,
+                                 DownloadConcurrency::kMax);
+    if (value == m_maxConcurrentDownloads)
+        return;
+    m_maxConcurrentDownloads = value;
+    if (!m_shuttingDown)
+        pumpQueue();
 }
 
 /// @brief 启动时恢复上次未完成任务，并重新填充下载队列。
@@ -1326,7 +1343,7 @@ void DownloadManager::pumpQueue()
     if (m_shuttingDown)
         return;
 
-    while (activeCount() < kMaxConcurrentDownloads) {
+    while (activeCount() < m_maxConcurrentDownloads) {
         QString nextId;
         for (const DownloadJob &job : std::as_const(m_jobs)) {
             if (job.status != DownloadJob::Status::Paused || job.pausedByUser)

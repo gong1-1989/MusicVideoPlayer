@@ -234,52 +234,6 @@
          </widget>
         </item>
         <item>
-         <spacer name="spacer_basic">
-          <property name="orientation">
-           <enum>Qt::Vertical</enum>
-          </property>
-          <property name="sizeHint" stdset="0">
-           <size>
-            <width>20</width>
-            <height>40</height>
-           </size>
-          </property>
-         </spacer>
-        </item>
-       </layout>
-      </widget>
-     </widget>
-     <widget class="QScrollArea" name="page_playback">
-      <attribute name="title">
-       <string>播放与布局</string>
-      </attribute>
-      <property name="frameShape">
-       <enum>QFrame::NoFrame</enum>
-      </property>
-      <property name="widgetResizable">
-       <bool>true</bool>
-      </property>
-      <property name="horizontalScrollBarPolicy">
-       <enum>Qt::ScrollBarAlwaysOff</enum>
-      </property>
-      <widget class="QWidget" name="playback_content">
-       <layout class="QVBoxLayout" name="layout_playback">
-        <property name="spacing">
-         <number>12</number>
-        </property>
-        <property name="leftMargin">
-         <number>4</number>
-        </property>
-        <property name="topMargin">
-         <number>4</number>
-        </property>
-        <property name="rightMargin">
-         <number>4</number>
-        </property>
-        <property name="bottomMargin">
-         <number>4</number>
-        </property>
-        <item>
          <widget class="QFrame" name="card_layout">
           <property name="objectName">
            <string>settingsCard</string>
@@ -344,6 +298,146 @@
          </widget>
         </item>
         <item>
+         <spacer name="spacer_basic">
+          <property name="orientation">
+           <enum>Qt::Vertical</enum>
+          </property>
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>20</width>
+            <height>40</height>
+           </size>
+          </property>
+         </spacer>
+        </item>
+       </layout>
+      </widget>
+     </widget>
+     <widget class="QScrollArea" name="page_shortcuts">
+      <attribute name="title">
+       <string>快捷键设置</string>
+      </attribute>
+      <property name="frameShape">
+       <enum>QFrame::NoFrame</enum>
+      </property>
+      <property name="widgetResizable">
+       <bool>true</bool>
+      </property>
+      <property name="horizontalScrollBarPolicy">
+       <enum>Qt::ScrollBarAlwaysOff</enum>
+      </property>
+      <widget class="QWidget" name="shortcuts_content">
+       <layout class="QVBoxLayout" name="layout_shortcutsPage">
+        <property name="spacing">
+         <number>12</number>
+        </property>
+        <property name="leftMargin">
+         <number>4</number>
+        </property>
+        <property name="topMargin">
+         <number>4</number>
+        </property>
+        <property name="rightMargin">
+         <number>4</number>
+        </property>
+        <property name="bottomMargin">
+         <number>4</number>
+        </property>
+        <item>
+         <widget class="QFrame" name="card_shortcuts">
+          <property name="objectName">
+           <string>settingsCard</string>
+          </property>
+          <property name="frameShape">
+           <enum>QFrame::NoFrame</enum>
+          </property>
+          <layout class="QVBoxLayout" name="layout_shortcutsCard">
+           <property name="spacing">
+            <number>10</number>
+           </property>
+           <property name="leftMargin">
+            <number>18</number>
+           </property>
+           <property name="topMargin">
+            <number>14</number>
+           </property>
+           <property name="rightMargin">
+            <number>18</number>
+           </property>
+           <property name="bottomMargin">
+            <number>16</number>
+           </property>
+           <item>
+            <widget class="QWidget" name="shortcutHost">
+             <layout class="QVBoxLayout" name="layout_shortcutsHost">
+              <property name="spacing">
+               <number>0</number>
+              </property>
+              <property name="leftMargin">
+               <number>0</number>
+              </property>
+              <property name="topMargin">
+               <number>0</number>
+              </property>
+              <property name="rightMargin">
+               <number>0</number>
+              </property>
+              <property name="bottomMargin">
+               <number>0</number>
+              </property>
+             </layout>
+            </widget>
+           </item>
+          </layout>
+         </widget>
+        </item>
+        <item>
+         <spacer name="spacer_shortcuts">
+          <property name="orientation">
+           <enum>Qt::Vertical</enum>
+          </property>
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>20</width>
+            <height>40</height>
+           </size>
+          </property>
+         </spacer>
+        </item>
+       </layout>
+      </widget>
+     </widget>
+     <widget class="QScrollArea" name="page_playback">
+      <attribute name="title">
+       <string>下载设置</string>
+      </attribute>
+      <property name="frameShape">
+       <enum>QFrame::NoFrame</enum>
+      </property>
+      <property name="widgetResizable">
+       <bool>true</bool>
+      </property>
+      <property name="horizontalScrollBarPolicy">
+       <enum>Qt::ScrollBarAlwaysOff</enum>
+      </property>
+      <widget class="QWidget" name="playback_content">
+       <layout class="QVBoxLayout" name="layout_playback">
+        <property name="spacing">
+         <number>12</number>
+        </property>
+        <property name="leftMargin">
+         <number>4</number>
+        </property>
+        <property name="topMargin">
+         <number>4</number>
+        </property>
+        <property name="rightMargin">
+         <number>4</number>
+        </property>
+        <property name="bottomMargin">
+         <number>4</number>
+        </property>
+        <item>
          <widget class="QFrame" name="card_behavior">
           <property name="objectName">
            <string>settingsCard</string>
@@ -373,7 +467,7 @@
               <string>label_sectionTitle</string>
              </property>
              <property name="text">
-              <string>播放与搜索</string>
+              <string>下载设置</string>
              </property>
             </widget>
            </item>
@@ -386,26 +480,39 @@
               <number>8</number>
              </property>
              <item row="0" column="0">
-              <widget class="QLabel" name="label_limitCaption">
-               <property name="text">
-                <string>单源搜索条数</string>
-               </property>
-              </widget>
-             </item>
-             <item row="0" column="1">
-              <widget class="QComboBox" name="combo_searchLimit"/>
-             </item>
-             <item row="1" column="0">
               <widget class="QLabel" name="label_downloadLimitCaption">
                <property name="text">
                 <string>单个下载上限</string>
                </property>
               </widget>
              </item>
-             <item row="1" column="1">
+             <item row="0" column="1">
               <widget class="QComboBox" name="combo_downloadLimit"/>
              </item>
+             <item row="1" column="0">
+              <widget class="QLabel" name="label_concurrencyCaption">
+               <property name="text">
+                <string>同时下载数量</string>
+               </property>
+              </widget>
+             </item>
+             <item row="1" column="1">
+              <widget class="QComboBox" name="combo_concurrentDownloads"/>
+             </item>
             </layout>
+           </item>
+           <item>
+            <widget class="QLabel" name="label_concurrencyHint">
+             <property name="objectName">
+              <string>label_hint</string>
+             </property>
+             <property name="text">
+              <string>智能推荐会按 CPU 核数与当前网络类型计算；HLS 单任务还会额外开多路连接，固定路数建议不超过 4。</string>
+             </property>
+             <property name="wordWrap">
+              <bool>true</bool>
+             </property>
+            </widget>
            </item>
            <item>
             <widget class="QLabel" name="label_downloadDirCaption">
@@ -441,40 +548,6 @@
               <string>下载完成后清理播放缓存与歌词缓存</string>
              </property>
             </widget>
-           </item>
-           <item>
-            <layout class="QHBoxLayout" name="layout_shortcut">
-             <property name="spacing">
-              <number>10</number>
-             </property>
-             <item>
-              <widget class="QLabel" name="label_shortcutCaption">
-               <property name="text">
-                <string>快捷键</string>
-               </property>
-              </widget>
-             </item>
-             <item>
-              <widget class="QPushButton" name="btn_shortcuts">
-               <property name="text">
-                <string>编辑快捷键…</string>
-               </property>
-              </widget>
-             </item>
-             <item>
-              <spacer name="spacer_shortcut">
-               <property name="orientation">
-                <enum>Qt::Horizontal</enum>
-               </property>
-               <property name="sizeHint" stdset="0">
-                <size>
-                 <width>40</width>
-                 <height>20</height>
-                </size>
-               </property>
-              </spacer>
-             </item>
-            </layout>
            </item>
           </layout>
          </widget>
@@ -525,6 +598,76 @@
         <property name="bottomMargin">
          <number>4</number>
         </property>
+        <item>
+         <widget class="QFrame" name="card_searchSettings">
+          <property name="objectName">
+           <string>settingsCard</string>
+          </property>
+          <property name="frameShape">
+           <enum>QFrame::NoFrame</enum>
+          </property>
+          <layout class="QVBoxLayout" name="layout_searchSettingsCard">
+           <property name="spacing">
+            <number>10</number>
+           </property>
+           <property name="leftMargin">
+            <number>18</number>
+           </property>
+           <property name="topMargin">
+            <number>14</number>
+           </property>
+           <property name="rightMargin">
+            <number>18</number>
+           </property>
+           <property name="bottomMargin">
+            <number>16</number>
+           </property>
+           <item>
+            <widget class="QLabel" name="label_searchSettingsTitle">
+             <property name="objectName">
+              <string>label_sectionTitle</string>
+             </property>
+             <property name="text">
+              <string>搜索设置</string>
+             </property>
+            </widget>
+           </item>
+           <item>
+            <layout class="QGridLayout" name="grid_searchSettings">
+             <property name="horizontalSpacing">
+              <number>14</number>
+             </property>
+             <property name="verticalSpacing">
+              <number>8</number>
+             </property>
+             <item row="0" column="0">
+              <widget class="QLabel" name="label_searchLimitCaption">
+               <property name="text">
+                <string>单条搜索条数</string>
+               </property>
+              </widget>
+             </item>
+             <item row="0" column="1">
+              <widget class="QComboBox" name="combo_searchLimit"/>
+             </item>
+            </layout>
+           </item>
+           <item>
+            <widget class="QLabel" name="label_searchLimitHint">
+             <property name="objectName">
+              <string>label_hint</string>
+             </property>
+             <property name="text">
+              <string>所有搜索源都按这里的条数抓取；条数越大，单源耗时越长。</string>
+             </property>
+             <property name="wordWrap">
+              <bool>true</bool>
+             </property>
+            </widget>
+           </item>
+          </layout>
+         </widget>
+        </item>
         <item>
          <widget class="QFrame" name="card_sources">
           <property name="objectName">

@@ -2,6 +2,9 @@
 /// @brief 核心纯逻辑测试：歌词解析、频谱数学、媒体身份/缓存、网址映射、
 ///        搜索源校验、播放列表模型与下载任务状态机。
 #include "lyrics/LrcParser.h"
+#include "lyrics/LyricsDownloader.h"
+#include "lyrics/LyricsText.h"
+#include "download/DownloadConcurrency.h"
 #include "audio/SpectrumMath.h"
 #include "cache/MediaCache.h"
 #include "cache/HlsCacheManifest.h"
@@ -1062,6 +1065,9 @@ private slots:
     void hlsCacheManifestParsesMasterAndSingleFile();
     void lyricsCacheRoundTrip();
     void lyricsCacheHashedFallbackIsReachable();
+    void lyricsTextExtractsJsonAndPlain();
+    void lyricsDownloaderBuildsSidecarAndWritesFile();
+    void downloadConcurrencyClampsFixedModes();
     void shortcutsDefaultConflictDetection();
     void streamProxyHandlesSuffixlessTextPlaylist();
     void streamProxyDoesNotReuseLocalPrefixEntry();
@@ -3985,6 +3991,67 @@ void CoreLogicTest::lyricsCacheHashedFallbackIsReachable()
 
     QVERIFY(LyricsCache::removeForItem(music));
     QVERIFY(QDir(root).entryList(QDir::Files | QDir::NoDotAndDotDot).isEmpty());
+}
+
+void CoreLogicTest::lyricsTextExtractsJsonAndPlain()
+{
+    const QByteArray json =
+        QByteArrayLiteral("{\"lrc\":{\"lyric\":\"[00:01.00]第一行\\n[00:02.00]第二行\"}}");
+    QCOMPARE(LyricsText::fromPayload(json),
+             QStringLiteral("[00:01.00]第一行\n[00:02.00]第二行"));
+    QCOMPARE(LyricsText::parsePayload(json).size(), 2);
+
+    const QByteArray plain = QByteArrayLiteral("[00:03.00]纯 LRC");
+    QCOMPARE(LyricsText::fromPayload(plain), QStringLiteral("[00:03.00]纯 LRC"));
+    QCOMPARE(LyricsText::parsePayload(plain).size(), 1);
+
+    QCOMPARE(LyricsText::parsePayload(QByteArrayLiteral("{\"lrc\":{\"lyric\":\"\"}}")).size(),
+             0);
+}
+
+void CoreLogicTest::lyricsDownloaderBuildsSidecarAndWritesFile()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+
+    const QString audioPath = temp.filePath(QStringLiteral("song (1).mp3"));
+    QFile audio(audioPath);
+    QVERIFY(audio.open(QIODevice::WriteOnly));
+    audio.write("audio");
+    audio.close();
+
+    const QString sidecar = LyricsDownloader::sidecarPathFor(audioPath);
+    QCOMPARE(sidecar, temp.filePath(QStringLiteral("song (1).lrc")));
+
+    QString error;
+    QVERIFY2(LyricsDownloader::writeLyricsFile(
+                 sidecar, QStringLiteral("[00:01.00]旁车歌词"), &error),
+             qPrintable(error));
+    QFile lrc(sidecar);
+    QVERIFY(lrc.open(QIODevice::ReadOnly));
+    const QByteArray data = lrc.readAll();
+    QVERIFY(data.startsWith(QStringLiteral("[00:01.00]旁车歌词").toUtf8()));
+    QVERIFY(data.endsWith('\n'));
+
+    QVERIFY(LyricsDownloader::hasPlayableLyrics(
+        QByteArrayLiteral("{\"lrc\":{\"lyric\":\"[00:01]有效\"}}")));
+    QVERIFY(!LyricsDownloader::hasPlayableLyrics(
+        QByteArrayLiteral("{\"lrc\":{\"lyric\":\"\"}}")));
+}
+
+void CoreLogicTest::downloadConcurrencyClampsFixedModes()
+{
+    QCOMPARE(DownloadConcurrency::clampMode(-5), DownloadConcurrency::kSmart);
+    QCOMPARE(DownloadConcurrency::clampMode(0), DownloadConcurrency::kSmart);
+    QCOMPARE(DownloadConcurrency::clampMode(11), DownloadConcurrency::kMax);
+    QCOMPARE(DownloadConcurrency::resolve(5), 5);
+    QVERIFY(DownloadConcurrency::isSmart(0));
+    QVERIFY(!DownloadConcurrency::isSmart(1));
+
+    // 智能推荐必须落在 1..4，不受当前网络与核心数影响越界。
+    const int recommended = DownloadConcurrency::recommended();
+    QVERIFY(recommended >= DownloadConcurrency::kMin);
+    QVERIFY(recommended <= DownloadConcurrency::kRecommendedMax);
 }
 
 void CoreLogicTest::shortcutsDefaultConflictDetection()

@@ -3,16 +3,21 @@
 #include "ui/DownloadController.h"
 
 #include "cache/MediaCache.h"
+#include "download/DownloadConcurrency.h"
 #include "download/DownloadManager.h"
 #include "download/DownloadPaths.h"
 #include "download/DownloadTask.h"
+#include "lyrics/LyricsDownloader.h"
 #include "settings/AppSettings.h"
 #include "ui/DownloadManagerDialog.h"
 #include "util/NetworkAddressPolicy.h"
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QMessageBox>
+#include <QNetworkInformation>
+#include <QSaveFile>
 #include <QUrl>
 
 #include <utility>
@@ -37,7 +42,41 @@ DownloadController::DownloadController(HttpClient *http, QWidget *dialogParent, 
                     m_dialog->setStatusMessage(message);
             });
     connect(m_manager, &DownloadManager::jobCompleted,
-            this, &DownloadController::itemDownloaded);
+            this, [this](const MediaItem &item, const QString &localPath) {
+                emit itemDownloaded(item, localPath);
+                // 音频落盘成功后再抓歌词。两条下载收尾路径（网络下载和缓存
+                // 导入）最终都会发 jobCompleted，因此这里只需接一次。
+                if (m_lyricsDownloader != nullptr)
+                    m_lyricsDownloader->enqueue(item, localPath);
+            });
+
+    m_lyricsDownloader = new LyricsDownloader(http, this);
+    connect(m_lyricsDownloader, &LyricsDownloader::lyricsFetched,
+            this, &DownloadController::saveLyrics);
+    connect(m_lyricsDownloader, &LyricsDownloader::lyricsFailed,
+            this, &DownloadController::reportLyricsFailure);
+
+    applyDownloadConcurrency();
+    // 智能推荐依赖当前网络类型：切到蜂窝/计费网络时立即收紧，恢复 Wi-Fi/
+    // 有线后再按 CPU 和网络重新放开。固定路数不受网络变化影响。
+    QNetworkInformation::loadDefaultBackend();
+    if (QNetworkInformation *network = QNetworkInformation::instance()) {
+        const auto refresh = [this] {
+            if (DownloadConcurrency::isSmart(AppSettings::downloadConcurrency()))
+                applyDownloadConcurrency();
+        };
+        connect(network, &QNetworkInformation::transportMediumChanged, this, refresh);
+        connect(network, &QNetworkInformation::reachabilityChanged, this, refresh);
+    }
+}
+
+/// @brief 把设置里的并发模式解析成实际路数并交给下载管理器。
+void DownloadController::applyDownloadConcurrency()
+{
+    if (m_manager == nullptr)
+        return;
+    const int mode = AppSettings::downloadConcurrency();
+    m_manager->setMaxConcurrentDownloads(DownloadConcurrency::resolve(mode));
 }
 
 /// @brief 设置条目补全回调（通常注入 SourceRegistry::mediaItemWithCredentials）。
@@ -201,6 +240,48 @@ void DownloadController::openManager()
     if (!m_lastStatus.isEmpty())
         dialog->setStatusMessage(m_lastStatus);
     dialog->show();
+}
+
+/// @brief 歌词弹窗的父窗口：优先下载管理器，其次主窗口。
+QWidget *DownloadController::lyricsMessageParent() const
+{
+    if (m_dialog != nullptr)
+        return m_dialog.data();
+    return m_dialogParent;
+}
+
+/// @brief 把下载到的歌词写成音频同名 .lrc。
+/// @note 目标已存在且非空时必须由用户确认覆盖；歌词失败不影响音频下载状态。
+void DownloadController::saveLyrics(const MediaItem &item, const QString &targetPath,
+                                    const QString &text)
+{
+    const QFileInfo info(targetPath);
+    if (info.isFile() && info.size() > 0) {
+        const int answer = QMessageBox::question(
+            lyricsMessageParent(), tr("歌词文件已存在"),
+            tr("《%1》的同名歌词文件已经存在：\n%2\n\n是否用刚下载的歌词覆盖？")
+                .arg(item.title, QDir::toNativeSeparators(targetPath)),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes)
+            return;
+    }
+
+    QString error;
+    if (!LyricsDownloader::writeLyricsFile(targetPath, text, &error)) {
+        QMessageBox::warning(
+            lyricsMessageParent(), tr("歌词保存失败"),
+            tr("无法写入歌词文件：\n%1\n\n%2").arg(QDir::toNativeSeparators(targetPath),
+                                                   error));
+    }
+}
+
+/// @brief 歌词获取失败提示；音频文件已经正常下载，不改变下载任务状态。
+void DownloadController::reportLyricsFailure(const MediaItem &item, const QString &message)
+{
+    QMessageBox::warning(
+        lyricsMessageParent(), tr("歌词下载失败"),
+        tr("《%1》的歌词没有下载成功：\n%2\n\n音频文件已正常保存，可稍后手动补歌词。")
+            .arg(item.title, message));
 }
 
 /// @brief 是否还有进行中的下载任务（退出前提示用）。

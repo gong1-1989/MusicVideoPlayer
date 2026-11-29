@@ -56,6 +56,10 @@ public:
     const QVector<DownloadJob> &jobs() const { return m_jobs; }
 
     int activeCount() const;
+    int maxConcurrentDownloads() const { return m_maxConcurrentDownloads; }
+    /// 设置同时下载上限；范围 1..10，已在运行的任务不会被打断，
+    /// 调高后立即补拉排队任务，调低后等活跃数自然回落。
+    void setMaxConcurrentDownloads(int max);
     bool isEmpty() const { return m_jobs.isEmpty(); }
 
     void resumePending();
@@ -174,6 +178,8 @@ private:
     QTimer *m_chunkCopyTimer = nullptr;
     QTimer *m_cacheCleanupTimer = nullptr;
     QString m_statePath;
+    /// 同时下载路数；默认保持旧的 2 路，启动后由下载控制器按设置覆盖。
+    int m_maxConcurrentDownloads = 2;
     bool m_shuttingDown = false;
     /// 状态文件超过上限且无法安全裁剪时只提示一次，避免每次自动保存都刷状态栏。
     bool m_stateLimitWarned = false;

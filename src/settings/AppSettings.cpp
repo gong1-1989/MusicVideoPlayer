@@ -2,6 +2,8 @@
 /// @brief 应用设置的键名、默认值、范围收口与兼容读取实现。
 #include "settings/AppSettings.h"
 
+#include "download/DownloadConcurrency.h"
+
 #include <QDir>
 #include <QSettings>
 #include <QStandardPaths>
@@ -23,6 +25,7 @@ const char kLastItemIdentity[] = "playback/lastItemIdentity";
 const char kSearchLimit[] = "search/limit";
 const char kSearchHistory[] = "search/history";
 const char kDownloadLimitMb[] = "download/limitMb";
+const char kDownloadConcurrency[] = "download/concurrency";
 const char kDownloadDir[] = "download/dir";
 const char kRemovePlaybackCacheAfterDownload[] = "download/removePlaybackCache";
 const char kSourceParserCommand[] = "search/sourceParser/command";
@@ -52,6 +55,7 @@ const int kMaxFontSizePx = 20;
 const int kFallbackVolume = 60;
 const int kDefaultSearchLimit = 20;
 const int kDefaultDownloadLimitMb = 8192;
+const int kDefaultDownloadConcurrency = 0;
 const int kDefaultMode = 0;
 /// 内置解析器与主程序一起发布；只写文件名，运行时按程序目录解析。
 const char kDefaultSourceParserCommand[] = "source-probe-cli.exe";
@@ -291,6 +295,22 @@ void setSearchHistory(const QStringList &history)
             cleaned.append(trimmed);
     }
     settings().setValue(QLatin1String(kSearchHistory), cleaned.mid(0, 8));
+}
+
+/// @brief 读取同时下载任务数。
+/// @return 0 表示智能推荐；1..10 为用户固定路数。手工改坏配置时夹回合法范围。
+int downloadConcurrency()
+{
+    const int value =
+        settings().value(QLatin1String(kDownloadConcurrency), kDefaultDownloadConcurrency)
+            .toInt();
+    return DownloadConcurrency::clampMode(value);
+}
+
+void setDownloadConcurrency(int concurrency)
+{
+    settings().setValue(QLatin1String(kDownloadConcurrency),
+                        DownloadConcurrency::clampMode(concurrency));
 }
 
 /// @brief 读取单个下载任务的体积上限（MB）。

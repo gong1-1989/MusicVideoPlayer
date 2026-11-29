@@ -23,11 +23,12 @@ public:
     /// 解析原始字节：自动识别 UTF-8 BOM，无效 UTF-8 时回退系统编码（GBK 等）。
     static QVector<LrcLine> parseBytes(const QByteArray &data);
 
+    /// 解码 LRC 原始字节但不解析时间轴。下载旁车歌词需要保留完整原文，
+    /// 因此把编码探测单独暴露给 LyricsText 复用。
+    static QString decode(const QByteArray &data);
+
     /// 返回 posMs 时刻应高亮的行下标，早于第一行时返回 -1。
     static int indexAt(const QVector<LrcLine> &lines, qint64 posMs);
-
-private:
-    static QString decode(const QByteArray &data);
 };
 
 #endif // LRCPARSER_H

@@ -2,11 +2,12 @@
 /// @brief 系统设置页的控件绑定、草稿提交与保存流程实现。
 #include "ui/SettingsDialog.h"
 
+#include "download/DownloadConcurrency.h"
 #include "net/SourceRegistry.h"
 #include "settings/AppSettings.h"
 #include "settings/AppShortcuts.h"
 #include "settings/WindowPreset.h"
-#include "ui/ShortcutSettingsDialog.h"
+#include "ui/ShortcutSettingsWidget.h"
 #include "ui/SourceManagerDialog.h"
 #include "ui/ThemeManager.h"
 #include "ui/UpdateSettingsWidget.h"
@@ -49,8 +50,8 @@ SettingsDialog::SettingsDialog(SourceRegistry *registry, HttpClient *http, QWidg
     ui->setupUi(this);
     // 卡片放在选项卡的滚动容器里时，半透明背景需要显式开启 styled background 才会绘制
     QFrame *cards[] = {ui->card_appearance, ui->card_layout, ui->card_window,
-                       ui->card_behavior, ui->card_sources, ui->card_about,
-                       ui->card_licenses};
+                       ui->card_behavior, ui->card_searchSettings, ui->card_shortcuts,
+                       ui->card_sources, ui->card_about, ui->card_licenses};
     for (QFrame *card : cards) {
         card->setAttribute(Qt::WA_StyledBackground, true);
         // setWidget 会在 retranslateUi 之前先 polish 子控件，此时对象名还是旧值。
@@ -64,7 +65,7 @@ SettingsDialog::SettingsDialog(SourceRegistry *registry, HttpClient *http, QWidg
     // QSS 只把 QScrollArea 本身设成透明并不能覆盖 viewport。卡片下方
     // 会因此露出一整块白底，和深色梦幻主题完全断裂；这里显式关掉
     // viewport 的自动填充并让内容层透明，露出对话框自己的渐变背景。
-    QScrollArea *pages[] = {ui->page_basic, ui->page_playback,
+    QScrollArea *pages[] = {ui->page_basic, ui->page_shortcuts, ui->page_playback,
                             ui->page_sources, ui->page_system_info};
     for (QScrollArea *page : pages) {
         if (page->viewport() != nullptr) {
@@ -108,6 +109,11 @@ SettingsDialog::SettingsDialog(SourceRegistry *registry, HttpClient *http, QWidg
 
     setWindowTitle(tr("系统设置"));
     setModal(true);
+
+    // 快捷键不再弹独立对话框：把编辑控件直接嵌入“快捷键设置”页。
+    // 控件只维护草稿，主设置页点保存时才统一校验和落盘。
+    m_shortcutWidget = new ShortcutSettingsWidget(AppShortcuts::currentBindings(), this);
+    ui->layout_shortcutsHost->addWidget(m_shortcutWidget);
     // 版本号以 main.cpp 的 setApplicationVersion 为准，避免关于卡和构建配置各写一份。
     if (!QCoreApplication::applicationVersion().isEmpty())
         ui->label_aboutVersion->setText(QCoreApplication::applicationVersion());
@@ -147,6 +153,7 @@ void SettingsDialog::bindUi()
     m_windowSize = ui->combo_windowSize;
     m_searchLimit = ui->combo_searchLimit;
     m_downloadLimit = ui->combo_downloadLimit;
+    m_concurrentDownloads = ui->combo_concurrentDownloads;
     m_downloadDir = ui->edit_downloadDir;
     m_browseDownloadDir = ui->btn_browseDownloadDir;
     m_removePlaybackCache = ui->checkbox_removePlaybackCache;
@@ -211,13 +218,23 @@ void SettingsDialog::bindUi()
     m_downloadLimit->setToolTip(
         tr("单个文件超过该体积会停止下载并提示失败，避免异常大文件占满磁盘。"));
 
+    // 智能推荐是 0；其余为固定路数。QComboBox 默认不可编辑，避免键盘输入
+    // 任意数字绕过 1..10 的范围。
+    m_concurrentDownloads->setEditable(false);
+    m_concurrentDownloads->addItem(
+        tr("智能推荐（当前 %1 路）").arg(DownloadConcurrency::recommended()),
+        DownloadConcurrency::kSmart);
+    for (int count = DownloadConcurrency::kMin; count <= DownloadConcurrency::kMax; ++count)
+        m_concurrentDownloads->addItem(tr("%1 路").arg(count), count);
+    m_concurrentDownloads->setToolTip(
+        tr("智能推荐按 CPU 核数与网络类型计算；固定路数范围 1–10。"
+           "HLS 单任务会额外开多路连接，过高容易触发源站限流。"));
+
     m_downloadDir->setToolTip(
         tr("下载任务直接保存到这个目录，不再弹路径选择；同名文件会自动加序号。"));
 
     connect(m_sourcesButton, &QPushButton::clicked, this,
             &SettingsDialog::openSourceManager);
-    connect(ui->btn_shortcuts, &QPushButton::clicked, this,
-            &SettingsDialog::openShortcutSettings);
     connect(ui->btn_openLicenses, &QPushButton::clicked, this,
             &SettingsDialog::openLicensesFolder);
     connect(m_browseDownloadDir, &QPushButton::clicked, this, [this] {
@@ -276,6 +293,11 @@ void SettingsDialog::loadValues()
     }
     if (downloadIndex >= 0)
         m_downloadLimit->setCurrentIndex(downloadIndex);
+
+    const int concurrency = AppSettings::downloadConcurrency();
+    const int concurrencyIndex = m_concurrentDownloads->findData(concurrency);
+    if (concurrencyIndex >= 0)
+        m_concurrentDownloads->setCurrentIndex(concurrencyIndex);
 
     m_downloadDir->setText(AppSettings::downloadDir());
     m_downloadDir->setCursorPosition(0);
@@ -339,20 +361,6 @@ void SettingsDialog::openSourceManager()
     }
 }
 
-/// @brief 打开快捷键设置窗口，只接收草稿绑定。
-void SettingsDialog::openShortcutSettings()
-{
-    // 和搜索源一样只改本页草稿；系统设置页“保存”才真正写 QSettings，
-    // 点“取消”时快捷键修改也会一起丢弃。
-    const QHash<QString, QString> draft =
-        m_shortcutsDirty ? m_stagedShortcuts : AppShortcuts::currentBindings();
-    ShortcutSettingsDialog dialog(draft, this);
-    if (dialog.exec() == QDialog::Accepted) {
-        m_stagedShortcuts = dialog.bindings();
-        m_shortcutsDirty = true;
-    }
-}
-
 /// @brief 打开随发布包提供的许可证目录。
 /// @note 源码构建目录通常没有 licenses/；此时给出明确路径提示，不伪造文件。
 void SettingsDialog::openLicensesFolder()
@@ -379,6 +387,13 @@ void SettingsDialog::openLicensesFolder()
 ///       目录失败导致无法整体回滚；源配置写失败则停留在本页。
 void SettingsDialog::accept()
 {
+    // 快捷键是纯内存草稿，先校验重复；冲突时停在设置页并直接切到快捷键页，
+    // 避免已经写了一半的源配置或下载目录留下半套状态。
+    if (m_shortcutWidget != nullptr && !m_shortcutWidget->validateAndWarn(this)) {
+        ui->tabs_settings->setCurrentWidget(ui->page_shortcuts);
+        return;
+    }
+
     // 先校验唯一可能失败的外部副作用（下载目录），再提交源配置和设置。
     // 目录失败时不会留下已写一半的源设置。
     QString downloadDir = m_downloadDir->text().trimmed();
@@ -424,21 +439,21 @@ void SettingsDialog::accept()
     AppSettings::setWindowPresetId(m_windowSize->currentData().toString());
     AppSettings::setSearchLimit(m_searchLimit->currentData().toInt());
     AppSettings::setDownloadLimitMb(m_downloadLimit->currentData().toInt());
+    AppSettings::setDownloadConcurrency(m_concurrentDownloads->currentData().toInt());
 
     AppSettings::setDownloadDir(dir.absolutePath());
     AppSettings::setRemovePlaybackCacheAfterDownload(m_removePlaybackCache->isChecked());
     AppSettings::setSidebarAutoHide(m_sidebarAutoHide->isChecked());
     AppSettings::setControlsAutoHide(m_controlsAutoHide->isChecked());
-    if (m_shortcutsDirty) {
-        AppShortcuts::storeBindings(m_stagedShortcuts);
-        m_shortcutsDirty = false;
-    }
+    if (m_shortcutWidget != nullptr)
+        AppShortcuts::storeBindings(m_shortcutWidget->bindings());
 
     qCInfo(lcSettings) << "系统设置已保存：主题" << m_theme->currentData().toString()
                        << "字号" << m_fontSize->currentData().toInt() << "px"
                        << "窗口" << m_windowSize->currentData().toString()
                        << "单源条数" << m_searchLimit->currentData().toInt()
                        << "下载上限" << m_downloadLimit->currentData().toInt() << "MB"
+                       << "同时下载" << m_concurrentDownloads->currentData().toInt()
                        << "下载后清缓存" << m_removePlaybackCache->isChecked();
     QDialog::accept();
 }

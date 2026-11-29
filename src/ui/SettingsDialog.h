@@ -17,6 +17,7 @@ class QPushButton;
 class SourceRegistry;
 class UpdateSession;
 class UpdateSettingsWidget;
+class ShortcutSettingsWidget;
 QT_BEGIN_NAMESPACE
 namespace Ui {
 class SettingsDialog;
@@ -44,7 +45,6 @@ private:
     void loadValues();
     void refreshSourcesLabel();
     void openSourceManager();
-    void openShortcutSettings();
     void openLicensesFolder();
 
     Ui::SettingsDialog *ui;
@@ -55,14 +55,12 @@ private:
     SourceParserSettings m_stagedParserSettings;
     bool m_parserDirty = false;
 
-    QHash<QString, QString> m_stagedShortcuts;
-    bool m_shortcutsDirty = false;
-
     QComboBox *m_theme = nullptr;
     QComboBox *m_fontSize = nullptr;
     QComboBox *m_windowSize = nullptr;
     QComboBox *m_searchLimit = nullptr;
     QComboBox *m_downloadLimit = nullptr;
+    QComboBox *m_concurrentDownloads = nullptr;
     QLineEdit *m_downloadDir = nullptr;
     QPushButton *m_browseDownloadDir = nullptr;
     QCheckBox *m_removePlaybackCache = nullptr;
@@ -74,6 +72,7 @@ private:
     UpdateSession *m_ownedUpdateSession = nullptr;
     QLabel *m_sourcesLabel = nullptr;
     QPushButton *m_sourcesButton = nullptr;
+    ShortcutSettingsWidget *m_shortcutWidget = nullptr;
 };
 
 #endif // SETTINGSDIALOG_H

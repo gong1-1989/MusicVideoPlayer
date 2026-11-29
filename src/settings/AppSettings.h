@@ -74,6 +74,11 @@ int sourceParserTimeoutMs();
 void setSourceParserTimeoutMs(int timeoutMs);
 
 // ---------------------------------------------------------------- 下载
+/// 同时下载任务数。0 表示智能推荐；1–10 表示用户固定路数。
+/// 智能值由 CPU 核数与网络类型计算，HLS 单任务仍会额外开多路连接。
+int downloadConcurrency();
+void setDownloadConcurrency(int concurrency);
+
 /// 单个下载任务允许落盘的最大体积（MB）。默认 8 GB，设置页可选 2/4/8/16 GB。
 int downloadLimitMb();
 void setDownloadLimitMb(int limitMb);
