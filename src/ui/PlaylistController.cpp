@@ -992,6 +992,40 @@ void PlaylistController::removeCollection(MediaType type, const QString &key)
         emit statusMessage(tr("已从列表移除整部剧：%1").arg(name));
 }
 
+/// @brief 退出前清理所有临时条目的播放缓存与歌词缓存。
+/// @return 成功清理的条目数。
+/// @note 临时条目只存在内存模型，保存时会被 persistentItems() 过滤，
+///       因此退出后不可能再命中它的磁盘缓存；这里必须同步清掉，
+///       否则每次试听都会在 Data/media-cache 与 Data/lyrics-cache 留下孤儿。
+int PlaylistController::cleanupPreviewCaches()
+{
+    int cleaned = 0;
+    const MediaType types[] = {MediaType::Music, MediaType::Video};
+    for (MediaType type : types) {
+        PlaylistModel *model = modelFor(type);
+        if (model == nullptr)
+            continue;
+
+        for (int row = 0; row < model->rowCount(); ++row) {
+            const MediaItem item = model->itemAt(row);
+            if (!item.previewOnly)
+                continue;
+
+            m_player->releaseStreamCacheForItem(item);
+            const bool lyricsRemoved = LyricsCache::removeForItem(item);
+            const bool mediaRemoved = MediaCache::removeForItem(item);
+            if (lyricsRemoved && mediaRemoved) {
+                ++cleaned;
+            } else {
+                qCWarning(lcPlaylist) << "临时条目缓存清理失败：" << item.title
+                                      << "歌词" << lyricsRemoved
+                                      << "播放缓存" << mediaRemoved;
+            }
+        }
+    }
+    return cleaned;
+}
+
 /// @brief 停止播放后清理条目的歌词缓存与播放缓存，文件被占用时重试。
 /// @param item 被删除的媒体条目。
 /// @param attempt 重试序号；达到 9 时共尝试 0..9 十次（约 4.5 秒）后放弃。

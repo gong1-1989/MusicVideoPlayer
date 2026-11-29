@@ -189,11 +189,16 @@ PlaybackController::PlaybackController(QObject *parent)
             });
 }
 
-/// @brief 析构时异步关闭流转代理线程。
+/// @brief 退出时异步关闭流转代理线程。
 /// @note 不使用 BlockingQueuedConnection 从 GUI 线程等待代理线程：代理卡在网络
 ///       回调或析构里时会无限阻塞退出流程。这里把 shutdown 和 quit 投递到代理
 ///       线程自己的事件循环，最多等 3 秒。
 PlaybackController::~PlaybackController()
+{
+    shutdownStreamProxy();
+}
+
+void PlaybackController::shutdownStreamProxy()
 {
     m_proxyReady = false;
 

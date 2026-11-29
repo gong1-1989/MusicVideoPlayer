@@ -697,6 +697,13 @@ void MainWindow::closeEvent(QCloseEvent *event)
     if (m_fullscreen != nullptr)
         m_fullscreen->exitFullScreen();
     m_player->stop();
+    // 临时条目不会写入播放列表，退出后没有再次命中的可能。先关掉流转代理，
+    // 释放它对 media-cache 文件的长期句柄，再按模型里的 previewOnly 条目
+    // 同步删除播放/歌词缓存，避免每次试听都留下孤儿缓存。
+    m_player->shutdownStreamProxy();
+    const int cleanedPreviewCaches = m_playlists->cleanupPreviewCaches();
+    if (cleanedPreviewCaches > 0)
+        qCInfo(lcWindow) << "已清理临时条目缓存数" << cleanedPreviewCaches;
 
     m_settings->save();
     QMainWindow::closeEvent(event);

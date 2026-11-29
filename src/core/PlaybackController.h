@@ -67,6 +67,11 @@ public:
     /// MediaCache::removeForItem 在 Windows 上会因占用而删不掉。
     void releaseStreamCacheForItem(const MediaItem &item);
 
+    /// 退出时同步关闭流转代理：先释放代理线程持有的全部缓存文件句柄，
+    /// 再让调用方删除临时条目缓存。最多等待 3 秒，避免网络回调卡死退出。
+    /// @note 与析构共用同一套关闭流程，可重复调用。
+    void shutdownStreamProxy();
+
     bool hasCurrentItem() const;
     MediaItem currentItem() const;
     int currentRow() const { return m_row; }

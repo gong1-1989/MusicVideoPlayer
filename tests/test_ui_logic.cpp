@@ -3,6 +3,8 @@
 ///        本地文件过滤器（含播放器专用格式拦截）。
 #include "core/PlaybackController.h"
 #include "core/PlaylistStore.h"
+#include "cache/MediaCache.h"
+#include "cache/LyricsCache.h"
 #include "media/MediaItem.h"
 #include "net/HttpClient.h"
 #include "net/SourceRegistry.h"
@@ -28,6 +30,7 @@
 #include <QComboBox>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QFrame>
 #include <QImage>
 #include <QLineEdit>
@@ -487,6 +490,7 @@ void UiLogicTest::previewItemNeverPersistsUnlessPromoted()
     preview.type = MediaType::Music;
     preview.title = QStringLiteral("试听条目");
     preview.url = QUrl(QStringLiteral("https://example.com/preview.mp3?token=old"));
+    preview.lyricUrl = QUrl(QStringLiteral("https://example.com/preview.lrc"));
     preview.online = true;
     preview.previewOnly = true;
 
@@ -495,6 +499,25 @@ void UiLogicTest::previewItemNeverPersistsUnlessPromoted()
     QVERIFY(!controller.hasUnsavedChanges());
     QVERIFY(controller.save());
     QVERIFY(PlaylistStore::load(MediaType::Music).isEmpty());
+
+    // 试听产生的播放缓存必须和临时条目一起消失：条目退出后不再存在，
+    // 缓存若留下就是用户看不见的孤儿。
+    const QString cachePath = MediaCache::filePathForItem(preview);
+    QVERIFY(!cachePath.isEmpty());
+    QVERIFY(QDir().mkpath(QFileInfo(cachePath).absolutePath()));
+    QFile cacheFile(cachePath);
+    QVERIFY(cacheFile.open(QIODevice::WriteOnly));
+    QCOMPARE(cacheFile.write("preview", 7), qint64(7));
+    cacheFile.close();
+    QVERIFY(MediaCache::writeState(cachePath, MediaCache::cacheIdentity(preview), preview.url,
+                                   QByteArrayLiteral("audio/mpeg"), 7, true,
+                                   QStringLiteral(".mp3")));
+    QVERIFY(LyricsCache::store(preview, QByteArrayLiteral("[00:00.00]试听")));
+    QVERIFY(QFileInfo::exists(cachePath));
+    QCOMPARE(controller.cleanupPreviewCaches(), 1);
+    QVERIFY(!QFileInfo::exists(cachePath));
+    QByteArray cachedLyrics;
+    QVERIFY(!LyricsCache::load(preview, &cachedLyrics));
 
     // 用户把同一内容加入搜索列表：预览行提升为永久条目并立即保存，
     // 同时把已经过期的签名直链刷新成新地址。
@@ -514,6 +537,11 @@ void UiLogicTest::previewItemNeverPersistsUnlessPromoted()
     const QVector<MediaItem> latest = PlaylistStore::load(MediaType::Music);
     QCOMPARE(latest.size(), 1);
     QCOMPARE(latest.first().url, refreshed.url);
+
+    // 退出流程会先关闭流转代理再清理缓存；重复调用必须安全，
+    // 避免 closeEvent 已关闭后析构再次等待代理线程。
+    player.shutdownStreamProxy();
+    player.shutdownStreamProxy();
 
     if (oldDataDir.isEmpty())
         qunsetenv("MVP_DATA_DIR");
