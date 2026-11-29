@@ -40,6 +40,7 @@
 #include <QNetworkReply>
 #include <QProcess>
 #include <QSaveFile>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTcpServer>
@@ -304,6 +305,7 @@ private slots:
     void responseLimitOnHttpErrorKeepsStatus();
     void requestLogsRedactQuerySecrets();
     void downloadLimitSettingClampsAndPersists();
+    void downloadDirSettingPersistsInAppJson();
     void videoPositionRestoredAfterSwitch();
     void pageResolutionDoesNotReviveStoppedOrSwitchedPlayback();
     void pageResolutionCacheInvalidatesOnDemand();
@@ -4617,6 +4619,63 @@ void IntegrationTest::downloadLimitSettingClampsAndPersists()
     AppSettings::setDownloadLimitMb(0);
     QCOMPARE(AppSettings::downloadLimitMb(), 512);
     AppSettings::setDownloadLimitMb(original);
+}
+
+void IntegrationTest::downloadDirSettingPersistsInAppJson()
+{
+    const QString appJson = StoragePaths::dataFile(QStringLiteral("app.json"));
+    QFile::remove(appJson);
+
+    // 旧版把下载目录写在注册表；首次升级必须迁到 app.json，随后删除旧键。
+    const QString legacyDir = m_tempDir.filePath(QStringLiteral("legacy-download"));
+    {
+        QSettings legacy;
+        legacy.setValue(QStringLiteral("download/dir"), legacyDir);
+        legacy.sync();
+    }
+    QCOMPARE(AppSettings::downloadDir(), QDir::cleanPath(legacyDir));
+    QVERIFY2(QFileInfo::exists(appJson), qPrintable(appJson));
+
+    {
+        QSettings legacy;
+        QVERIFY(!legacy.contains(QStringLiteral("download/dir")));
+    }
+    {
+        QFile file(appJson);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+        QCOMPARE(root.value(QStringLiteral("version")).toInt(), 1);
+        QCOMPARE(root.value(QStringLiteral("download"))
+                     .toObject()
+                     .value(QStringLiteral("dir"))
+                     .toString(),
+                 QDir::cleanPath(legacyDir));
+    }
+
+    const QString newDir = m_tempDir.filePath(QStringLiteral("new-download"));
+    AppSettings::setDownloadDir(newDir);
+    QCOMPARE(AppSettings::downloadDir(), QDir::cleanPath(newDir));
+    {
+        QFile file(appJson);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+        QCOMPARE(root.value(QStringLiteral("download"))
+                     .toObject()
+                     .value(QStringLiteral("dir"))
+                     .toString(),
+                 QDir::cleanPath(newDir));
+    }
+
+    // 恢复默认不能写空字符串，必须删除字段，避免设置页读出“.”。
+    AppSettings::setDownloadDir(QString());
+    const QString fallback = AppSettings::downloadDir();
+    QVERIFY(!fallback.isEmpty());
+    {
+        QFile file(appJson);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+        QVERIFY(!root.contains(QStringLiteral("download")));
+    }
 }
 
 /// 网页播放页解析是异步的：用户在中途按停止或切到另一个列表后，旧回调

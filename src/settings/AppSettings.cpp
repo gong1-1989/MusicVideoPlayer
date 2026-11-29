@@ -3,8 +3,16 @@
 #include "settings/AppSettings.h"
 
 #include "download/DownloadConcurrency.h"
+#include "storage/StoragePaths.h"
 
+#include <QDebug>
 #include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
+#include <QSaveFile>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QStringList>
@@ -62,6 +70,65 @@ const char kDefaultSourceParserCommand[] = "source-probe-cli.exe";
 const char kDefaultSourceParserArguments[] =
     "--site {site} --type {type} --mode {mode}";
 const int kDefaultSourceParserTimeoutMs = 120000;
+
+/// 应用配置文件固定在 Data/app.json；下载目录不再写入 Windows 注册表。
+/// JSON 只保存文件型配置，恢复默认值时删除对应字段而不是写空字符串。
+QString appConfigPath()
+{
+    return StoragePaths::dataFile(QStringLiteral("app.json"));
+}
+
+QJsonObject loadAppConfig()
+{
+    QFile file(appConfigPath());
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    QJsonParseError error;
+    const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &error);
+    if (error.error != QJsonParseError::NoError || !document.isObject())
+        return {};
+    return document.object();
+}
+
+bool saveAppConfig(const QJsonObject &root)
+{
+    if (!QDir().mkpath(StoragePaths::dataDir()))
+        return false;
+    QSaveFile file(appConfigPath());
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    return file.commit();
+}
+
+/// 首次升级时把旧注册表里的下载目录搬到 app.json，成功后删除旧键。
+/// 只执行一次：app.json 一旦存在就不再读取 QSettings。
+void migrateLegacyDownloadDirOnce()
+{
+    if (QFileInfo::exists(appConfigPath()))
+        return;
+
+    QSettings legacy;
+    const QString legacyDir = legacy.value(QLatin1String(kDownloadDir)).toString().trimmed();
+
+    QJsonObject root;
+    root.insert(QStringLiteral("version"), 1);
+    if (!legacyDir.isEmpty()) {
+        QJsonObject download;
+        download.insert(QStringLiteral("dir"), QDir::cleanPath(legacyDir));
+        root.insert(QStringLiteral("download"), download);
+    }
+    if (!saveAppConfig(root)) {
+        qWarning() << "无法创建配置文件，下载目录暂用默认值：" << appConfigPath();
+        return;
+    }
+
+    // app.json 落盘成功后再清旧键；否则配置搬家中断时还能在下次启动重试。
+    if (legacy.contains(QLatin1String(kDownloadDir))) {
+        legacy.remove(QLatin1String(kDownloadDir));
+        legacy.sync();
+    }
+}
 
 /// @brief 每次读写都创建新的 QSettings，保证跨线程/多窗口看到最新值。
 QSettings settings()
@@ -330,7 +397,7 @@ void setDownloadLimitMb(int limitMb)
 
 /// @brief 读取默认下载根目录。
 /// @return 用户配置的绝对目录；未配置或清理过时返回“下载/MusicVideoPlayer”。
-/// @note 返回路径不做存在性检查，由下载管理器在创建任务时确保目录可用。
+/// @note 配置保存在 Data/app.json 的 download.dir；旧注册表值只在首次升级时迁移。
 QString downloadDir()
 {
     QString fallback =
@@ -339,18 +406,38 @@ QString downloadDir()
         fallback = QDir::homePath();
     fallback = QDir(fallback).filePath(QStringLiteral("MusicVideoPlayer"));
 
+    migrateLegacyDownloadDirOnce();
     const QString configured =
-        settings().value(QLatin1String(kDownloadDir)).toString().trimmed();
+        loadAppConfig()
+            .value(QStringLiteral("download"))
+            .toObject()
+            .value(QStringLiteral("dir"))
+            .toString()
+            .trimmed();
     return configured.isEmpty() ? fallback : QDir::cleanPath(configured);
 }
 
 void setDownloadDir(const QString &dir)
 {
     const QString cleaned = QDir::cleanPath(dir.trimmed());
+    migrateLegacyDownloadDirOnce();
+
+    QJsonObject root = loadAppConfig();
+    if (!root.contains(QStringLiteral("version")))
+        root.insert(QStringLiteral("version"), 1);
+    QJsonObject download = root.value(QStringLiteral("download")).toObject();
     if (cleaned.isEmpty() || cleaned == QLatin1String("."))
-        settings().remove(QLatin1String(kDownloadDir));
+        download.remove(QStringLiteral("dir"));
     else
-        settings().setValue(QLatin1String(kDownloadDir), cleaned);
+        download.insert(QStringLiteral("dir"), cleaned);
+
+    if (download.isEmpty())
+        root.remove(QStringLiteral("download"));
+    else
+        root.insert(QStringLiteral("download"), download);
+
+    if (!saveAppConfig(root))
+        qWarning() << "保存下载目录失败：" << appConfigPath();
 }
 
 bool removePlaybackCacheAfterDownload()
