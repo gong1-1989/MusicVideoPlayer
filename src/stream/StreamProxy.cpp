@@ -2090,8 +2090,13 @@ void StreamProxy::attachUpstream(QTcpSocket *client, QNetworkReply *reply, const
         if (*finalized)
             return;
         QTcpSocket *socket = guard.data();
-        if (socket == nullptr) {
+        if (socket == nullptr
+            || socket->state() != QAbstractSocket::ConnectedState) {
+            // 播放器已经断开或正在关闭时，剩余正文没有接收方；继续等
+            // bytesWritten 会永远等不到，reply 只能挂到 HttpClient 销毁。
             *finalized = true;
+            if (socket != nullptr)
+                socket->setProperty(kUpstreamFinishPending, false);
             reply->deleteLater();
             return;
         }
@@ -2125,7 +2130,9 @@ void StreamProxy::attachUpstream(QTcpSocket *client, QNetworkReply *reply, const
                     flushUpstream(socket, reply, upstream);
             });
 
-    connect(reply, &QNetworkReply::finished, client, finish);
+    // 收尾必须绑在 reply 自己身上：客户端先销毁时，以 client 为 context
+    // 的连接会被自动断开，finished 就没人 deleteLater，reply 会留在 manager。
+    connect(reply, &QNetworkReply::finished, reply, finish);
 }
 
 void StreamProxy::flushUpstream(QTcpSocket *client, QNetworkReply *reply, const QUrl &upstream)

@@ -321,7 +321,8 @@ void SourceProbeDialog::startProbe()
 
 void SourceProbeDialog::startNextSite()
 {
-    if (m_nextSite >= m_sites.size()) {
+    if (m_nextSite < 0 || m_nextSite >= m_sites.size()
+        || m_nextSite >= m_siteRows.size()) {
         m_busy = false;
         m_btnProbe->setEnabled(true);
         int successCount = 0;
@@ -439,7 +440,8 @@ void SourceProbeDialog::finishCurrentProbe()
         return;
     }
 
-    if (m_nextSite < 0 || m_nextSite >= m_siteRows.size()) {
+    if (m_nextSite < 0 || m_nextSite >= m_sites.size()
+        || m_nextSite >= m_siteRows.size()) {
         // 站点行可能因提前结束/动态增删而消失；at() 越界会直接抛异常。
         showFailure(tr("解析器返回时站点行已不存在"));
         return;
