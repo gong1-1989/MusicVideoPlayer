@@ -20,9 +20,12 @@
 #include "ui/ThemeManager.h"
 
 #include <QApplication>
+#include <QAbstractItemView>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDir>
 #include <QFile>
+#include <QImage>
 #include <QLineEdit>
 #include <QListView>
 #include <QLabel>
@@ -103,6 +106,7 @@ private slots:
     void progressSliderClickJumpsToAbsolutePosition();
     void listPageSizeFollowsViewport();
     void themeFontScaleChangesFixedPixelSizes();
+    void comboPopupUsesDarkPaletteInsteadOfSystemWhite();
     void playlistSaveFailureKeepsDirtyAndRetries();
     void previewItemNeverPersistsUnlessPromoted();
     void addSearchItemsAddsWholeCollectionInOneBatch();
@@ -212,6 +216,55 @@ void UiLogicTest::themeFontScaleChangesFixedPixelSizes()
              QStringLiteral("QWidget { font-size: 16px; } QLabel { font-size: 18px; }"));
     QCOMPARE(ThemeManager::scaledStyleSheet(qss, 10),
              QStringLiteral("QWidget { font-size: 10px; } QLabel { font-size: 12px; }"));
+}
+
+void UiLogicTest::comboPopupUsesDarkPaletteInsteadOfSystemWhite()
+{
+    // 默认主题是 dark；弹层视图、viewport 和容器都必须显式拿到深色底，
+    // 不能再依赖 QSS 是否命中 QComboBoxPrivateContainer。
+    ThemeManager &manager = ThemeManager::instance();
+    QComboBox combo;
+    combo.addItems({QStringLiteral("深色梦幻"), QStringLiteral("轻快明亮梦幻")});
+
+    manager.applyComboBoxTheme(&combo);
+    QAbstractItemView *view = combo.view();
+    QVERIFY(view != nullptr);
+    QVERIFY(view->viewport() != nullptr);
+
+    const QColor expectedBackground(0x14, 0x12, 0x2e);
+    const QColor expectedText(0xe6, 0xec, 0xff);
+    QCOMPARE(view->palette().color(QPalette::Base), expectedBackground);
+    QCOMPARE(view->viewport()->palette().color(QPalette::Base), expectedBackground);
+    QCOMPARE(view->palette().color(QPalette::Text), expectedText);
+    QVERIFY(view->styleSheet().contains(QStringLiteral("#14122e")));
+
+    QWidget *container = view->parentWidget();
+    QVERIFY(container != nullptr);
+    if (QLatin1String(container->metaObject()->className())
+        == QLatin1String("QComboBoxPrivateContainer")) {
+        QCOMPARE(container->palette().color(QPalette::Window), expectedBackground);
+        QVERIFY(container->styleSheet().contains(QStringLiteral("#14122e")));
+    }
+
+    // 真正把弹层显示出来再抓像素：背景像素里不能再出现成片纯白。
+    combo.show();
+    combo.showPopup();
+    QTest::qWait(50);
+    const QImage popup = view->viewport()->grab().toImage();
+    QVERIFY(!popup.isNull());
+    int whitePixels = 0;
+    for (int y = 0; y < popup.height(); ++y) {
+        for (int x = 0; x < popup.width(); ++x) {
+            const QColor pixel = popup.pixelColor(x, y);
+            if (pixel.red() > 240 && pixel.green() > 240 && pixel.blue() > 240)
+                ++whitePixels;
+        }
+    }
+    QVERIFY2(whitePixels < popup.width() * popup.height() / 20,
+             qPrintable(QStringLiteral("弹层抓图仍有过量白底像素：%1/%2")
+                            .arg(whitePixels)
+                            .arg(popup.width() * popup.height())));
+    combo.hidePopup();
 }
 
 void UiLogicTest::playlistSaveFailureKeepsDirtyAndRetries()

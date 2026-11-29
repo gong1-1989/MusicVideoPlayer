@@ -19,6 +19,7 @@ struct ThemeInfo {
     QColor stageBorder;   ///< 视频舞台描边
 };
 
+class QComboBox;
 class QWidget;
 
 class ThemeManager : public QObject
@@ -27,6 +28,7 @@ class ThemeManager : public QObject
 
 public:
     static ThemeManager &instance();
+    ~ThemeManager() override;
 
     const QVector<ThemeInfo> &themes() const { return m_themes; }
     ThemeInfo current() const;
@@ -40,11 +42,19 @@ public:
     /// QSS 会覆盖 QApplication 的字体设置，因此字号必须在这里改，不能只改应用字体。
     static QString scaledStyleSheet(const QString &qss, int basePx);
 
+    /// 按主题给 QComboBox 弹层直接写入调色板/局部样式。
+    /// QSS 的 QComboBox QAbstractItemView 在部分平台上命不中弹层，弹层会回落到
+    /// Fusion 的白色窗口底；这里绕过选择器匹配，保证弹层底色和条目文字可控。
+    void applyComboBoxTheme(QComboBox *combo) const;
+
     /// 按当前主题给窗口原生标题栏上色（Windows 生效，其它平台空实现）
     void applyWindowChrome(QWidget *window) const;
 
 signals:
     void themeChanged(const ThemeInfo &theme);
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     ThemeManager();

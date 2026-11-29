@@ -175,9 +175,9 @@ QComboBox QAbstractItemView {
     selection-color: #2b2b45;
 }
 
-/* 弹层容器和条目都显式给浅色底/深色字，避免系统调色板在部分平台反色 */
+/* 弹层容器是独立顶层窗口，显式给不透明浅色底，避免平台默认白窗穿透。 */
 QComboBoxPrivateContainer {
-    background: transparent;
+    background: #ffffff;
     border: none;
 }
 

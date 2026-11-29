@@ -4,9 +4,13 @@
 
 #include "ui/WindowChrome.h"
 
+#include <QAbstractItemView>
 #include <QApplication>
+#include <QComboBox>
+#include <QEvent>
 #include <QFile>
 #include <QLoggingCategory>
+#include <QPalette>
 #include <QRegularExpression>
 #include <QWidget>
 
@@ -33,6 +37,29 @@ ThemeManager::ThemeManager()
          QColor(120, 130, 220, 70)},
     };
     m_currentId = m_themes.isEmpty() ? QString() : m_themes.first().id;
+
+    // 弹层的 QComboBoxPrivateContainer 是运行时才创建的独立顶层窗口；
+    // 在 Polish/Show 时补一次调色板，能覆盖启动后才创建的下拉框。
+    if (qApp != nullptr)
+        qApp->installEventFilter(this);
+}
+
+/// @brief 退出时解除全局事件过滤，避免 QApplication 先销毁后留下悬空过滤器。
+ThemeManager::~ThemeManager()
+{
+    if (qApp != nullptr)
+        qApp->removeEventFilter(this);
+}
+
+/// @brief 监听下拉框的创建/显示，给运行时新建的弹层补主题。
+/// @note 只处理 Polish/Show，不拦截事件本身，避免影响下拉框正常交互。
+bool ThemeManager::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() == QEvent::Polish || event->type() == QEvent::Show) {
+        if (QComboBox *combo = qobject_cast<QComboBox *>(watched))
+            applyComboBoxTheme(combo);
+    }
+    return QObject::eventFilter(watched, event);
 }
 
 /// @brief 按 id 查找主题；未知 id 回落到第一个内置主题。
@@ -67,10 +94,19 @@ bool ThemeManager::apply(const QString &id)
 
     const QString styleSheet = ThemeManager::scaledStyleSheet(
         QString::fromUtf8(file.readAll()), AppSettings::uiFontSizePx());
-    if (qApp != nullptr)
-        qApp->setStyleSheet(styleSheet);
-
+    // 先切 m_currentId，随后补下拉框弹层时 applyComboBoxTheme 才能取到新主题。
     m_currentId = theme.id;
+    if (qApp != nullptr) {
+        qApp->setStyleSheet(styleSheet);
+        // 全局 QSS 对 QComboBoxPrivateContainer 的命中在不同平台不一致；
+        // 对已存在的下拉框逐个补写弹层调色板，运行时新建的由 eventFilter 兜底。
+        const QList<QWidget *> widgets = QApplication::allWidgets();
+        for (QWidget *widget : widgets) {
+            if (QComboBox *combo = qobject_cast<QComboBox *>(widget))
+                applyComboBoxTheme(combo);
+        }
+    }
+
     qCInfo(lcTheme) << "已应用主题：" << theme.id
                     << "界面字号：" << AppSettings::uiFontSizePx() << "px";
     emit themeChanged(theme);
@@ -105,6 +141,83 @@ QString ThemeManager::scaledStyleSheet(const QString &qss, int basePx)
     }
     scaled += qss.mid(cursor);
     return scaled;
+}
+
+/// @brief 给 QComboBox 弹层直接写入当前主题的底色、文字和选中态。
+/// @param combo 目标下拉框；为空或弹层视图尚未创建时直接返回。
+/// @note 不依赖 QSS 后代选择器是否命中 QComboBoxPrivateContainer：
+///       1) 弹层视图和 viewport 都写入 QPalette，Fusion 不会再拿白底绘制；
+///       2) 视图使用局部样式表，覆盖全局 QListView 的 transparent；
+///       3) 容器窗口本身写入不透明底色，杜绝透明后露出系统白窗。
+void ThemeManager::applyComboBoxTheme(QComboBox *combo) const
+{
+    if (combo == nullptr)
+        return;
+    QAbstractItemView *view = combo->view();
+    if (view == nullptr || view->viewport() == nullptr)
+        return;
+
+    const bool dark = current().fadeColor.lightness() < 128;
+    const QColor background = dark ? QColor(0x14, 0x12, 0x2e) : QColor(0xff, 0xff, 0xff);
+    const QColor text = dark ? QColor(0xe6, 0xec, 0xff) : QColor(0x2b, 0x2b, 0x45);
+    const QColor border = dark ? QColor(0x45, 0x3f, 0x78) : QColor(0xd8, 0xd2, 0xf2);
+    const QColor hover = dark ? QColor(0x23, 0x20, 0x4a) : QColor(0xf1, 0xed, 0xff);
+    const QColor selected = dark ? QColor(0x4b, 0x3f, 0xbf) : QColor(0xe6, 0xe0, 0xff);
+    const QColor selectedText = dark ? QColor(Qt::white) : text;
+
+    QPalette palette = view->palette();
+    palette.setColor(QPalette::Base, background);
+    palette.setColor(QPalette::Window, background);
+    palette.setColor(QPalette::Text, text);
+    palette.setColor(QPalette::WindowText, text);
+    palette.setColor(QPalette::Highlight, selected);
+    palette.setColor(QPalette::HighlightedText, selectedText);
+    view->setPalette(palette);
+    view->viewport()->setPalette(palette);
+    view->viewport()->setAutoFillBackground(true);
+
+    view->setStyleSheet(QStringLiteral(
+        "QAbstractItemView {"
+        "  background-color: %1;"
+        "  color: %2;"
+        "  border: 1px solid %3;"
+        "  border-radius: 10px;"
+        "  outline: 0;"
+        "  padding: 4px;"
+        "  selection-background-color: %4;"
+        "  selection-color: %5;"
+        "}"
+        "QAbstractItemView::item {"
+        "  min-height: 24px;"
+        "  padding: 4px 8px;"
+        "  background-color: transparent;"
+        "  color: %2;"
+        "}"
+        "QAbstractItemView::item:hover {"
+        "  background-color: %6;"
+        "  color: %2;"
+        "}"
+        "QAbstractItemView::item:selected {"
+        "  background-color: %4;"
+        "  color: %5;"
+        "}")
+        .arg(background.name(), text.name(), border.name(), selected.name(),
+             selectedText.name(), hover.name()));
+
+    // QComboBoxPrivateContainer 是弹层的黑底宿主；它默认透明时会露出
+    // Fusion 为顶层窗口准备的白色背景，这正是截图里白底浅字的来源。
+    QWidget *container = view->parentWidget();
+    if (container != nullptr
+        && QLatin1String(container->metaObject()->className())
+               == QLatin1String("QComboBoxPrivateContainer")) {
+        container->setAutoFillBackground(true);
+        QPalette containerPalette = container->palette();
+        containerPalette.setColor(QPalette::Window, background);
+        containerPalette.setColor(QPalette::Base, background);
+        container->setPalette(containerPalette);
+        container->setStyleSheet(
+            QStringLiteral("background-color: %1;").arg(background.name()));
+    }
 }
 
 /// @brief 按 AppSettings 中保存的主题 id 应用主题。
