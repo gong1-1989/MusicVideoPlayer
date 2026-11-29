@@ -1105,10 +1105,10 @@ bool SearchPanelController::eventFilter(QObject *watched, QEvent *event)
             // 输入框已经持有焦点时再点一次不会再发 FocusIn，这里补一次展开。
             m_suggestionsSuppressed = false;
             updateSuggestions(true);
-        } else if (event->type() == QEvent::FocusOut) {
-            hideSuggestions();
-        } else if (event->type() == QEvent::KeyPress
-                   && static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
+        } else if (event->type() == QEvent::FocusOut
+                   || (event->type() == QEvent::KeyPress
+                       && static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape)) {
+            // 失焦与 Esc 都只是收起建议列表，合并处理避免重复分支。
             hideSuggestions();
         }
     }

@@ -44,9 +44,8 @@ int networkCap()
         return 1;
     case QNetworkInformation::TransportMedium::WiFi:
         return 3;
-    case QNetworkInformation::TransportMedium::Ethernet:
-        return DownloadConcurrency::kRecommendedMax;
     default:
+        // 以太网与未知介质都按推荐上限处理，合并成同一分支。
         return DownloadConcurrency::kRecommendedMax;
     }
 }

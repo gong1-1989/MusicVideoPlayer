@@ -104,8 +104,8 @@ qint64 StreamProxy::openCacheFile(CacheEntry &entry, const QString &path,
         actual = existingBytes;
     } else if (actual < existingBytes) {
         // 元数据记录的长度比真实文件大（上次崩溃在写入与刷盘之间），
-        // 以真实文件长度为准，避免在空洞后面追加。
-        existingBytes = actual;
+        // 以真实文件长度为准，避免在空洞后面追加；entry.dataSize 以 actual
+        // 为准，existingBytes 这里不再回写，避免留下无效赋值。
     }
 
     entry.file = file.release();

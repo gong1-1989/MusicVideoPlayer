@@ -1792,13 +1792,19 @@ void Prober::done(const Result &result)
     if (m_finished)
         return;
     m_finished = true;
+    // 先摘成员再 abort：abort 可能同步触发该 provider 的 finished 回调，
+    // 回调里看到成员已空就不会再驱动旧一轮探查。最后 deleteLater 回收。
     if (m_validator != nullptr) {
-        m_validator->deleteLater();
+        ConfigSearchProvider *validator = m_validator;
         m_validator = nullptr;
+        validator->abort();
+        validator->deleteLater();
     }
     if (m_webValidator != nullptr) {
-        m_webValidator->deleteLater();
+        MaccmsWebProvider *validator = m_webValidator;
         m_webValidator = nullptr;
+        validator->abort();
+        validator->deleteLater();
     }
     emit finished(result);
 }

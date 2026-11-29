@@ -164,8 +164,15 @@ void MediaPageResolver::resolve(const MediaItem &item, Callback callback)
     m_http->fetch(
         pageUrl, QByteArray(), headers,
         [self, item, pageUrl, callback](QNetworkReply *reply) {
-            if (self.isNull())
+            if (self.isNull()) {
+                // HttpClient 只交付 reply、不负责释放；解析器销毁后的迟到
+                // 响应必须在这里自己收尾，否则会挂在共享 manager 上。
+                if (reply != nullptr) {
+                    reply->abort();
+                    reply->deleteLater();
+                }
                 return;
+            }
             self->finishResolve(reply, item, pageUrl, callback);
         },
         NetLimits::kHtmlBytes, item.sourceOrigin);

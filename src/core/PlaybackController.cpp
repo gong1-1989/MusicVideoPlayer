@@ -205,7 +205,14 @@ void PlaybackController::shutdownStreamProxy()
 
     QThread *proxyThread = m_proxyThread;
     StreamProxy *proxy = m_proxy;
-    if (proxyThread == nullptr || !proxyThread->isRunning()) {
+    if (proxyThread == nullptr
+        || (!proxyThread->isRunning() && !proxyThread->isFinished())) {
+        // 线程从未启动成功时 finished 不会发出，deleteLater 也没有事件循环
+        // 可处理；这是启动失败的兜底，必须直接析构代理，否则无父对象泄漏。
+        if (proxy != nullptr) {
+            proxy->disconnect();
+            delete proxy;
+        }
         m_proxy = nullptr;
         return;
     }

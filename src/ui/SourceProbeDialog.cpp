@@ -370,9 +370,8 @@ void SourceProbeDialog::startSiteProbe(const QUrl &site)
     if (programInfo.isRelative()) {
         const QDir appDir(QCoreApplication::applicationDirPath());
         const QString local = appDir.filePath(program);
-        if (QFileInfo::exists(local))
-            program = local;
-        else if (program.contains(QLatin1Char('/')))
+        // 本地存在，或路径带目录分隔符时，都按 appDir 下的相对路径解析。
+        if (QFileInfo::exists(local) || program.contains(QLatin1Char('/')))
             program = local;
     }
 
@@ -440,6 +439,11 @@ void SourceProbeDialog::finishCurrentProbe()
         return;
     }
 
+    if (m_nextSite < 0 || m_nextSite >= m_siteRows.size()) {
+        // 站点行可能因提前结束/动态增删而消失；at() 越界会直接抛异常。
+        showFailure(tr("解析器返回时站点行已不存在"));
+        return;
+    }
     const int row = m_siteRows.at(m_nextSite);
     const QString output = QString::fromUtf8(m_output).trimmed();
     if (exitStatus == QProcess::CrashExit && output.isEmpty()) {

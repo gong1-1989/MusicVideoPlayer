@@ -85,7 +85,9 @@ SettingsDialog::SettingsDialog(SourceRegistry *registry, HttpClient *http, QWidg
         m_ownedUpdateSession = new UpdateSession(m_http, this);
         m_updateSession = m_ownedUpdateSession;
     }
-    m_updateWidget = new UpdateSettingsWidget(m_updateSession);
+    // 先挂到页面下，避免布局类型异常时控件没有父对象而泄漏；
+    // setWidget() 成功后会把它重设父对象到滚动区 viewport。
+    m_updateWidget = new UpdateSettingsWidget(m_updateSession, ui->page_update);
     if (QVBoxLayout *updateLayout = qobject_cast<QVBoxLayout *>(ui->page_update->layout())) {
         while (QLayoutItem *item = updateLayout->takeAt(0)) {
             if (QWidget *widget = item->widget()) {

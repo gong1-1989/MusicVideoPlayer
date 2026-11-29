@@ -99,6 +99,13 @@ ConfigSearchProvider::ConfigSearchProvider(const SourceConfig &config, HttpClien
 {
 }
 
+ConfigSearchProvider::~ConfigSearchProvider()
+{
+    // 协调器可能直接 deleteLater provider；析构兜底 abort，避免主请求或
+    // 详情请求因调用方漏掉 abort 而继续挂在共享 HttpClient 上。
+    abort();
+}
+
 /// @brief 发起一次搜索。
 /// @param keyword 用户关键词，按 URL 组件编码后填入模板。
 /// @param limit 期望条数；<=0 时默认 20。
@@ -182,9 +189,9 @@ void ConfigSearchProvider::abort()
     }
     // 详情阶段最多 3 路并发；取消/超时后必须把它们一起中止并从集合移除，
     // 否则会继续占用连接、甚至在新搜索开始后回写旧结果。
-    const QSet<QNetworkReply *> details = m_detailReplies;
+    const QVector<QPointer<QNetworkReply>> details = m_detailReplies;
     m_detailReplies.clear();
-    for (QNetworkReply *reply : details) {
+    for (const QPointer<QNetworkReply> &reply : details) {
         if (reply == nullptr)
             continue;
         reply->abort();
@@ -482,7 +489,7 @@ void ConfigSearchProvider::launchDetails()
             ++m_filtered;
             continue;
         }
-        m_detailReplies.insert(reply);
+        m_detailReplies.append(reply);
 
         ++m_activeDetails;
         QElapsedTimer timer;
@@ -504,7 +511,7 @@ void ConfigSearchProvider::launchDetails()
 void ConfigSearchProvider::onDetailFinished(QNetworkReply *reply, int index, qint64 elapsedMs)
 {
     if (reply != nullptr)
-        m_detailReplies.remove(reply);
+        m_detailReplies.removeAll(QPointer<QNetworkReply>(reply));
     if (m_done) {
         if (reply != nullptr)
             reply->deleteLater();

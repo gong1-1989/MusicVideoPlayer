@@ -8,7 +8,7 @@
 #include <QElapsedTimer>
 #include <QObject>
 #include <QPointer>
-#include <QSet>
+#include <QVector>
 
 class HttpClient;
 class QNetworkReply;
@@ -21,6 +21,7 @@ class ConfigSearchProvider : public SearchProviderBase
 
 public:
     ConfigSearchProvider(const SourceConfig &config, HttpClient *http, QObject *parent = nullptr);
+    ~ConfigSearchProvider() override;
 
     void search(const QString &keyword, int limit) override;
     void abort() override;
@@ -61,7 +62,7 @@ private:
     QVector<QVector<MediaItem>> m_detailBuckets;
     /// 搜索主请求之外，详情请求也必须能取消：否则超时/关闭搜索窗口后
     /// 它们仍在后台跑，并可能在新的搜索开始后回写旧结果。
-    QSet<QNetworkReply *> m_detailReplies;
+    QVector<QPointer<QNetworkReply>> m_detailReplies;
 };
 
 #endif // CONFIGSEARCHPROVIDER_H
