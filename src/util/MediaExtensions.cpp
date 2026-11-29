@@ -33,6 +33,7 @@ bool isCacheSafeSuffix(const QString &suffix)
         QStringLiteral("oga"),  QStringLiteral("opus"), QStringLiteral("mp4"),
         QStringLiteral("m4v"),  QStringLiteral("flv"), QStringLiteral("webm"),
         QStringLiteral("mov"),  QStringLiteral("mkv"), QStringLiteral("ts"),
+        QStringLiteral("rm"),   QStringLiteral("rmvb"),
     };
     return contains(suffixes, suffix);
 }
@@ -52,8 +53,9 @@ bool isDownloadVideoSuffix(const QString &suffix)
     static const QSet<QString> suffixes = {
         QStringLiteral("mp4"), QStringLiteral("m4v"), QStringLiteral("mkv"),
         QStringLiteral("webm"), QStringLiteral("mov"), QStringLiteral("flv"),
-        QStringLiteral("avi"), QStringLiteral("wmv"), QStringLiteral("mpg"),
-        QStringLiteral("mpeg"), QStringLiteral("ts"),
+        QStringLiteral("avi"),  QStringLiteral("wmv"), QStringLiteral("mpg"),
+        QStringLiteral("mpeg"), QStringLiteral("ts"),  QStringLiteral("rm"),
+        QStringLiteral("rmvb"),
     };
     return contains(suffixes, suffix);
 }
@@ -73,6 +75,7 @@ bool isMediaContentSuffix(const QString &suffix)
         QStringLiteral("wav"),  QStringLiteral("flac"), QStringLiteral("webm"),
         QStringLiteral("mkv"),  QStringLiteral("avi"),  QStringLiteral("wmv"),
         QStringLiteral("mpg"),  QStringLiteral("mpeg"), QStringLiteral("m3u8"),
+        QStringLiteral("rm"),   QStringLiteral("rmvb"),
     };
     return contains(suffixes, suffix);
 }
@@ -85,7 +88,7 @@ bool isDirectLinkSuffix(const QString &suffix)
         QStringLiteral("opus"), QStringLiteral("mp4"), QStringLiteral("m4v"),
         QStringLiteral("mov"),  QStringLiteral("webm"), QStringLiteral("mkv"),
         QStringLiteral("flv"),  QStringLiteral("ts"),  QStringLiteral("m3u8"),
-        QStringLiteral("mpd"),
+        QStringLiteral("mpd"),  QStringLiteral("rm"),  QStringLiteral("rmvb"),
     };
     return contains(suffixes, suffix);
 }

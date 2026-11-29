@@ -2876,6 +2876,14 @@ void CoreLogicTest::mediaExtensionsKeepCategorySets()
     QVERIFY(MediaExtensions::isMediaContentSuffix(QStringLiteral("m4s")));
     QVERIFY(MediaExtensions::isDirectLinkSuffix(QStringLiteral("mpd")));
     QVERIFY(!MediaExtensions::isCacheSafeSuffix(QStringLiteral("mpd")));
+    // RealMedia 容器已由内置 FFmpeg 实际解码验证（rv30/rv40 + cook/aac），
+    // 四个后缀表必须一致，否则本地导入、页面解析和下载路径会各自漏掉。
+    QVERIFY(MediaExtensions::isDownloadVideoSuffix(QStringLiteral("rmvb")));
+    QVERIFY(MediaExtensions::isDownloadVideoSuffix(QStringLiteral("rm")));
+    QVERIFY(MediaExtensions::isMediaContentSuffix(QStringLiteral("rmvb")));
+    QVERIFY(MediaExtensions::isDirectLinkSuffix(QStringLiteral("rm")));
+    QVERIFY(MediaExtensions::isCacheSafeSuffix(QStringLiteral("rmvb")));
+    QVERIFY(!MediaExtensions::isAudioSuffix(QStringLiteral("rmvb")));
     QVERIFY(MediaExtensions::isAudioSuffix(QStringLiteral("wma")));
     QVERIFY(MediaExtensions::isLosslessAudioSuffix(QStringLiteral("ape")));
     QVERIFY(!MediaExtensions::isLosslessAudioSuffix(QStringLiteral("mp3")));

@@ -73,6 +73,14 @@ DownloadManagerDialog::DownloadManagerDialog(DownloadManager *manager, QWidget *
 {
     ui->setupUi(this);
     m_tree = ui->downloadManagerTree;
+    // 下载列表是两级的“分组 + 任务”，但不需要树干分支列：Windows 上
+    // QTreeWidget 即使行内没有箭头，也会在每行左侧保留 branch/indent 区域，
+    // 浅色主题下显示成一块白色占位符。缩进归零后分支区消失，分组行仍可
+    // 通过双击展开/收起。
+    m_tree->setRootIsDecorated(false);
+    m_tree->setIndentation(0);
+    m_tree->setItemsExpandable(true);
+    m_tree->setExpandsOnDoubleClick(true);
     m_tree->setHeaderLabels({tr("名称"), tr("状态"), tr("进度"), tr("速度"),
                              tr("大小"), tr("保存位置")});
     m_summary = ui->label_downloadSummary;

@@ -11,6 +11,39 @@
 #include <QPainter>
 #include <QStyle>
 #include <QStyleOptionViewItem>
+#include <QVector>
+
+#include <utility>
+
+/// @brief 计算一行文字的可用矩形，必须与 paint 使用同一套 QSS/样式选项。
+/// @note 音乐 QListView 与影视 QTreeView 的 item padding 不同；之前 advance
+///       用 visualRect().width()-24 粗估，QSS 实际文本区更窄时会得出“放得下”
+///       的错误结论，于是 40ms 定时器一直不推进。这里统一按 SE_ItemViewItemText
+///       真实矩形判断。
+QRect MarqueeDelegate::textRectFor(const QModelIndex &index) const
+{
+    if (!index.isValid() || m_view == nullptr)
+        return QRect();
+
+    QStyleOptionViewItem opt;
+    opt.initFrom(m_view);
+    opt.widget = m_view;
+    opt.rect = m_view->visualRect(index);
+    opt.state |= QStyle::State_Enabled;
+    initStyleOption(&opt, index);
+
+    QStyle *style = m_view->style() != nullptr ? m_view->style() : QApplication::style();
+    QRect textRect = style->subElementRect(QStyle::SE_ItemViewItemText, &opt, m_view);
+    // 部分样式（尤其 QStyleSheetStyle 接管 QListView 时）对
+    // SE_ItemViewItemText 返回空矩形；这时退回行矩形并手工扣掉 QSS 的
+    // 左右 padding，避免跑马灯因为“文本区为空”而永远走基类的省略号绘制。
+    if (!textRect.isValid())
+        textRect = opt.rect.adjusted(10, 0, -10, 0);
+    // QStyleSheetStyle 在部分 QListView 上会按控件宽度返回文本区，而不是按
+    // 当前 item 的 visualRect；必须再和 viewport 求交，否则列表被侧栏裁窄后
+    // 仍会误判“文字放得下”，跑马灯永远不推进。
+    return textRect.intersected(m_view->viewport()->rect());
+}
 
 /// @brief 构造委托并启动 40ms 推进定时器。
 /// @param view 目标列表视图，必须非空；委托不拥有它。
@@ -66,11 +99,13 @@ void MarqueeDelegate::paint(QPainter *painter, const QStyleOptionViewItem &optio
     QStyle *style = widget != nullptr ? widget->style() : QApplication::style();
 
     const QFontMetrics metrics(opt.font);
-    const QRect textRect = style->subElementRect(QStyle::SE_ItemViewItemText, &opt, widget);
+    const QRect textRect = textRectFor(index);
     const int textWidth = metrics.horizontalAdvance(text);
+    // 当前播放行无论鼠标是否停在别的行都要滚动；悬停行也独立滚动。
+    // 之前只在“没有悬停行”时滚当前行，鼠标一移到列表其它位置当前行就停住，
+    // 音乐列表条目很长时看起来就是完全不滚。
     const bool scrollRow =
-        index == m_hoveredIndex
-        || (!m_hoveredIndex.isValid() && index == m_view->currentIndex());
+        index == m_view->currentIndex() || index == m_hoveredIndex;
 
     if (textRect.isEmpty() || text.isEmpty() || !scrollRow || textWidth <= textRect.width()) {
         // 放得下就整行走主题默认绘制，选中态颜色完全跟 QSS 一致
@@ -107,20 +142,45 @@ void MarqueeDelegate::paint(QPainter *painter, const QStyleOptionViewItem &optio
 /// @note 文本放得下时不推进、不重绘；相位超过 100000 归零，避免整数无限增长。
 void MarqueeDelegate::advance()
 {
-    QModelIndex index = m_hoveredIndex.isValid() ? QModelIndex(m_hoveredIndex)
-                                                 : m_view->currentIndex();
-    if (!index.isValid())
+    if (m_view == nullptr)
         return;
-    const QRect rect = m_view->visualRect(index);
-    if (!rect.isValid())
+
+    // 当前行和悬停行可能不是同一行；两行都要推进，否则悬停别的行时
+    // 当前播放的长标题会停住，反之亦然。
+    QVector<QModelIndex> rows;
+    const QModelIndex current = m_view->currentIndex();
+    if (current.isValid())
+        rows.append(current);
+    if (m_hoveredIndex.isValid()) {
+        const QModelIndex hovered(m_hoveredIndex);
+        if (hovered.isValid() && hovered != current)
+            rows.append(hovered);
+    }
+    if (rows.isEmpty())
         return;
-    // 放得下就不用动，省掉无意义的重绘
+
     const QFontMetrics metrics(m_view->font());
-    if (metrics.horizontalAdvance(index.data(Qt::DisplayRole).toString()) <= rect.width() - 24)
+    bool needsScroll = false;
+    for (const QModelIndex &index : std::as_const(rows)) {
+        const QRect textRect = textRectFor(index);
+        if (textRect.isEmpty())
+            continue;
+        if (metrics.horizontalAdvance(index.data(Qt::DisplayRole).toString())
+            > textRect.width()) {
+            needsScroll = true;
+            break;
+        }
+    }
+    // 放得下就不用动，省掉无意义的重绘
+    if (!needsScroll)
         return;
 
     m_phase += 2;
     if (m_phase > 100000)
         m_phase = 0;
-    m_view->viewport()->update(rect);
+    for (const QModelIndex &index : std::as_const(rows)) {
+        const QRect rect = m_view->visualRect(index);
+        if (rect.isValid())
+            m_view->viewport()->update(rect);
+    }
 }

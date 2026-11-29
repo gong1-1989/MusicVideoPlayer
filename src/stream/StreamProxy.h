@@ -199,7 +199,8 @@ private:
                          const QUrl &upstream, const QHash<QString, QString> &headers);
     void mergeRangeParts(const QString &key, const QSharedPointer<CacheEntry> &entry);
     void failRangeEntry(const QString &key, const QSharedPointer<CacheEntry> &entry,
-                        const QString &reason);
+                        const QString &reason, const QHash<QString, QString> &headers,
+                        qint64 failedStart = -1, qint64 failedEnd = -1);
     void attachUpstream(QTcpSocket *client, QNetworkReply *reply, const QUrl &upstream);
     void attachPlaylist(QTcpSocket *client, QNetworkReply *reply,
                         const QHash<QString, QString> &headers,

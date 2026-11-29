@@ -117,17 +117,22 @@ void FullscreenController::enterFullScreen()
         mainVideoWidget->hide();
     m_player->setVideoSink(m_fsVideo->videoSink());
 
-    // 控制条本来可能挂在主窗口布局里，也可能已经是贴边浮层；先记住原状态再搬。
+    // 控制条本来可能挂在主窗口布局里，也可能已经是顶层贴边浮层；先记住原状态再搬。
     m_transportHost = m_transport->parentWidget();
+    m_transportWasFloating = m_transport->isWindow();
     m_transportWasInLayout = m_centerLayout->indexOf(m_transport) >= 0;
     if (m_transportWasInLayout)
         m_centerLayout->removeWidget(m_transport);
 
     m_panels->setEdgeDetectionEnabled(false);
+    // 顶层浮层必须保留 Qt::Tool 标志；setParent 的默认 flags 会把它变成
+    // 全屏窗的普通子控件，退出后就会留在 centerLayout 外面。
+    const Qt::WindowFlags transportFlags =
+        m_transportWasFloating ? (Qt::Tool | Qt::FramelessWindowHint) : Qt::Widget;
     // QVideoWidget 是原生子窗口，普通 QWidget 兄弟即使 raise() 也压不住它；
     // 控制条必须自己也成为原生窗口，才能在全屏视频画面上正确悬浮。
     m_transport->setAttribute(Qt::WA_NativeWindow, true);
-    m_transport->setParent(window);
+    m_transport->setParent(window, transportFlags);
     m_transport->setProperty("fullscreen", true);
     if (QStyle *style = m_transport->style()) {
         style->unpolish(m_transport);
@@ -207,7 +212,9 @@ void FullscreenController::exitFullScreen()
     m_surface->update();
 
     m_transport->hide();
-    m_transport->setParent(m_transportHost);
+    const Qt::WindowFlags restoreFlags =
+        m_transportWasFloating ? (Qt::Tool | Qt::FramelessWindowHint) : Qt::Widget;
+    m_transport->setParent(m_transportHost, restoreFlags);
     m_transport->setProperty("fullscreen", false);
     if (QStyle *style = m_transport->style()) {
         style->unpolish(m_transport);
@@ -284,8 +291,20 @@ void FullscreenController::updateControlGeometry()
     const int height = qBound(112, m_transport->sizeHint().height(), maxHeight);
     const int x = (m_window->width() - width) / 2;
     const int y = m_window->height() - height - 18;
-    m_transport->setGeometry(x, y, width, height);
+    const QRect windowGlobal(m_window->mapToGlobal(QPoint(0, 0)), m_window->size());
+    if (m_transport->isWindow())
+        m_transport->setGeometry(windowGlobal.left() + x, windowGlobal.top() + y, width,
+                                 height);
+    else
+        m_transport->setGeometry(x, y, width, height);
     m_transport->raise();
+}
+
+int FullscreenController::transportTopInWindow() const
+{
+    if (m_window == nullptr || m_transport == nullptr)
+        return 0;
+    return m_window->mapFromGlobal(m_transport->mapToGlobal(QPoint(0, 0))).y();
 }
 
 /// @brief 显示控制条与光标，并重新开始 2.6 秒隐藏计时。
@@ -475,7 +494,7 @@ bool FullscreenController::eventFilter(QObject *watched, QEvent *event){
             if (pos.y() >= m_window->height() - 90)
                 showControls();
             else if (m_transport->isVisible()
-                     && pos.y() < m_transport->geometry().top() - 24)
+                     && pos.y() < transportTopInWindow() - 24)
                 scheduleHideControls();
         } else if (event->type() == QEvent::Leave) {
             const QPoint global = QCursor::pos();
@@ -494,7 +513,7 @@ bool FullscreenController::eventFilter(QObject *watched, QEvent *event){
             if (windowPos.y() >= m_window->height() - 90)
                 showControls();
             else if (m_transport->isVisible()
-                     && windowPos.y() < m_transport->geometry().top() - 24)
+                     && windowPos.y() < transportTopInWindow() - 24)
                 scheduleHideControls();
         } else if (event->type() == QEvent::Leave) {
             scheduleHideControls();

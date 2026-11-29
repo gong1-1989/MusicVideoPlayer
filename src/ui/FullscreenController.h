@@ -52,6 +52,9 @@ protected:
 
 private:
     void updateControlGeometry();
+    /// 控制条可能是普通子控件，也可能是独立的顶层工具窗；
+    /// 统一换算成全屏窗坐标，供鼠标位置判断使用。
+    int transportTopInWindow() const;
     void showControls();
     void scheduleHideControls();
     void hideControls();
@@ -73,6 +76,9 @@ private:
     QPointer<QWidget> m_transportHost;
     QTimer *m_hideTimer = nullptr;
     bool m_transportWasInLayout = false;
+    /// 进入全屏前控制条是否已经是顶层浮层；退出时必须恢复同一形态，
+    /// 不能再把它塞回 centerLayout。
+    bool m_transportWasFloating = false;
     /// 应用级覆盖光标是否生效；用于保证只 restore 一次，避免污染其他窗口。
     bool m_cursorOverrideActive = false;
     /// Win32 显示计数器需要步进的次数；恢复时必须同样步进回去，不能重复或漏还。

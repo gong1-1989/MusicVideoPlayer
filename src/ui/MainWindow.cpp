@@ -34,6 +34,7 @@
 #include <QCloseEvent>
 #include <QDateTime>
 #include <QEvent>
+#include <QMoveEvent>
 #include <QCoreApplication>
 #include <QFileInfo>
 #include <QFontMetrics>
@@ -842,6 +843,15 @@ void MainWindow::clampNativeFrameToWorkArea()
                      SWP_NOZORDER | SWP_NOACTIVATE);
     }
 #endif
+}
+
+void MainWindow::moveEvent(QMoveEvent *event)
+{
+    QMainWindow::moveEvent(event);
+    // 侧栏/控制条浮层现在是独立顶层工具窗，不会随主窗自动移动；
+    // 主窗一移动就按新的 centralWidget 全局位置重新贴边。
+    if (m_panels != nullptr)
+        m_panels->reposition();
 }
 
 void MainWindow::resizeEvent(QResizeEvent *event)

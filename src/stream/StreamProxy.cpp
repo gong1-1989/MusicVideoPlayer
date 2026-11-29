@@ -1201,15 +1201,8 @@ void StreamProxy::onRangePartReply(const QSharedPointer<CacheEntry> &entry,
             fallbackToSingle();
             return;
         }
-        if (!entry->rangeRetried.contains(requestedStart)) {
-            entry->rangeRetried.insert(requestedStart);
-            entry->rangeParts.remove(requestedStart);
-            entry->rangePartEnds.remove(requestedStart);
-            startRangePart(entry, cacheKey, upstream, headers, requestedStart, requestedEnd,
-                           false, nullptr, Request());
-            return;
-        }
-        failRangeEntry(cacheKey, entry, QStringLiteral("分片请求失败"));
+        failRangeEntry(cacheKey, entry, QStringLiteral("分片请求失败"), headers,
+                       requestedStart, requestedEnd);
         return;
     }
 
@@ -1225,7 +1218,8 @@ void StreamProxy::onRangePartReply(const QSharedPointer<CacheEntry> &entry,
             fallbackToSingle();
             return;
         }
-        failRangeEntry(cacheKey, entry, QStringLiteral("分片未返回 206"));
+        failRangeEntry(cacheKey, entry, QStringLiteral("分片未返回 206"), headers,
+                       requestedStart, requestedEnd);
         reply->deleteLater();
         return;
     }
@@ -1244,7 +1238,8 @@ void StreamProxy::onRangePartReply(const QSharedPointer<CacheEntry> &entry,
             fallbackToSingle();
             return;
         }
-        failRangeEntry(cacheKey, entry, QStringLiteral("分片 Content-Range 无效"));
+        failRangeEntry(cacheKey, entry, QStringLiteral("分片 Content-Range 无效"), headers,
+                       requestedStart, requestedEnd);
         reply->deleteLater();
         return;
     }
@@ -1277,7 +1272,8 @@ void StreamProxy::onRangePartReply(const QSharedPointer<CacheEntry> &entry,
         }
         pruneCache(cacheKey);
     } else if (partEnd > requestedEnd || total != entry->total) {
-        failRangeEntry(cacheKey, entry, QStringLiteral("分片范围与总长不一致"));
+        failRangeEntry(cacheKey, entry, QStringLiteral("分片范围与总长不一致"), headers,
+                       requestedStart, requestedEnd);
         reply->deleteLater();
         return;
     }
@@ -1333,6 +1329,7 @@ void StreamProxy::finishRangePart(const QString &key,
 {
     if (entry.isNull() || reply == nullptr)
         return;
+    Q_UNUSED(upstream)
     entry->rangeReplies.removeAll(QPointer<QNetworkReply>(reply));
     entry->rangePending.remove(start);
     readRangePartIntoCache(entry, reply, start, end);
@@ -1344,31 +1341,84 @@ void StreamProxy::finishRangePart(const QString &key,
     // 只要连续前缀已经覆盖该段就不要再重试。
     const bool alreadyMerged = entry->data.size() >= start + expected;
     if (buffer.size() < expected && !alreadyMerged) {
-        if (!entry->rangeRetried.contains(start)) {
-            entry->rangeRetried.insert(start);
-            entry->rangeParts.remove(start);
-            entry->rangePartEnds.remove(start);
-            qCWarning(lcProxy) << "HLS 分片段不完整，重试一次" << start << buffer.size()
-                               << "/" << expected;
-            startRangePart(entry, key, upstream, headers, start, end, false, nullptr,
-                           Request());
-        } else {
-            failRangeEntry(key, entry, QStringLiteral("分片段重试后仍不完整"));
-        }
+        // 保留其它已完成子区间，只把这个不完整区间（含半截数据）重新取；
+        // failRangeEntry 内部按次数重试/二分，不会再把整段缓存丢掉。
+        failRangeEntry(key, entry, QStringLiteral("分片段不完整"), headers, start, end);
         reply->deleteLater();
         return;
     }
+
+    // 这一段已完整，清掉它的失败计数，避免后续同起点（重试后成功）残留。
+    entry->rangeAttempts.remove(start);
 
     mergeRangeParts(key, entry);
     reply->deleteLater();
 }
 
+/// @brief 处理一个多连接 Range 子区间失败。
+/// @param failedStart 失败子区间的起始偏移；-1 表示调用方没有提供可重试区间。
+/// @param failedEnd 失败子区间的末字节（含）。
+/// @note 以前这里直接 failed=true 并中止全部子连接，已经缓存的连续前缀会被
+///       整段丢弃，播放器只能从头回源。现在保留其它已完成子区间，只按失败
+///       区间重试；连续 3 次仍失败时把大区间二分继续取，最后才整片失败。
 void StreamProxy::failRangeEntry(const QString &key,
                                  const QSharedPointer<CacheEntry> &entry,
-                                 const QString &reason)
+                                 const QString &reason,
+                                 const QHash<QString, QString> &headers,
+                                 qint64 failedStart, qint64 failedEnd)
 {
     if (entry.isNull() || entry->failed)
         return;
+
+    if (failedStart >= 0 && failedEnd >= failedStart && entry->total > 0) {
+        const int attempts = entry->rangeAttempts.value(failedStart, 0) + 1;
+        entry->rangeAttempts.insert(failedStart, attempts);
+        // 只丢这一小段的半截数据；其它 rangeParts 和 data 前缀全部保留。
+        entry->rangeParts.remove(failedStart);
+        entry->rangePartEnds.remove(failedStart);
+        entry->rangePending.remove(failedStart);
+
+        qCWarning(lcProxy) << "HLS 分片子区间失败，保留已缓存" << reason
+                           << "失败区间" << failedStart << failedEnd
+                           << "第" << attempts << "次" << "连续已缓存"
+                           << entry->data.size() << "/" << entry->total;
+
+        if (attempts < 3) {
+            const int delayMs = 150 * attempts;
+            const qint64 start = failedStart;
+            const qint64 end = failedEnd;
+            QPointer<StreamProxy> self(this);
+            entry->rangePending.insert(start);
+            QTimer::singleShot(delayMs, this,
+                               [self, entry, key, headers, start, end] {
+                if (self.isNull() || entry.isNull() || entry->failed
+                    || entry->total < 0 || self->m_cache.value(key) != entry)
+                    return;
+                entry->rangePending.remove(start);
+                self->startRangePart(entry, key, entry->upstream, headers, start, end,
+                                     false, nullptr, Request());
+            });
+            return;
+        }
+
+        const qint64 length = failedEnd - failedStart + 1;
+        if (length > kRangeMinPartBytes * 2) {
+            // 同一区间连续失败，缩小单次 Range 往往能绕开边缘节点的坏连接；
+            // 二分后两半各自重新计数，但都只覆盖失败区间，不动已缓存数据。
+            const qint64 mid = failedStart + length / 2;
+            entry->rangeAttempts.remove(failedStart);
+            qCWarning(lcProxy) << "HLS 分片失败区间二分重取" << failedStart
+                               << mid - 1 << mid << failedEnd;
+            startRangePart(entry, key, entry->upstream, headers, failedStart, mid - 1,
+                           false, nullptr, Request());
+            startRangePart(entry, key, entry->upstream, headers, mid, failedEnd, false,
+                           nullptr, Request());
+            return;
+        }
+        qCWarning(lcProxy) << "HLS 分片失败区间重试与二分后仍失败"
+                           << failedStart << failedEnd;
+    }
+
     qCWarning(lcProxy) << "HLS 分片多连接失败" << reason
                        << "已缓存" << entry->data.size() << "/" << entry->total;
     entry->failed = true;

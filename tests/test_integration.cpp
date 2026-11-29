@@ -292,6 +292,7 @@ private slots:
     void streamProxyServesFirstSegmentOfLongPlaylist();
     void streamProxyDeduplicatesConcurrentHlsSegments();
     void streamProxyRetriesAfterFailedSegmentCache();
+    void streamProxyRetriesOnlyFailedRange();
     void streamProxyReleaseCacheFileClosesEntry();
     void searchTimeoutAbortsProvider();
     void maccmsAbortClosesInflightRequest();
@@ -4113,6 +4114,82 @@ void IntegrationTest::streamProxyRetriesAfterFailedSegmentCache()
     QCOMPARE(countFullRequests(server), 1);
 
     retry->deleteLater();
+    proxy.shutdown();
+}
+
+void IntegrationTest::streamProxyRetriesOnlyFailedRange()
+{
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    const QByteArray payload(131072, 'r');
+    const qint64 probeBytes = 16384;
+    // 总长 131072、探测 16384 后按 4 路拆分，第二段固定是 49152-81919。
+    // 只让这一段第一次返回 500，其它段正常；修复后应只重取这 32768 字节，
+    // 不能把第一段已缓存的 32768 字节丢掉再整片重下。
+    const QByteArray failedRange = "bytes=49152-81919";
+    QHash<QByteArray, int> rangeCounts;
+    server.handler = [payload, probeBytes, failedRange, &rangeCounts](
+                         const LocalHttpServer::Request &request, QTcpSocket *socket) {
+        if (request.path != QByteArray("/hls/partial-fail-seg.ts")) {
+            LocalHttpServer::respond(socket, 404, {}, "text/plain");
+            return;
+        }
+        const QByteArray range = request.headers.value("range");
+        if (range.isEmpty()) {
+            LocalHttpServer::respond(socket, 200, payload, "video/mp2t");
+            return;
+        }
+        if (range == "bytes=0-" + QByteArray::number(probeBytes - 1)) {
+            LocalHttpServer::respond(
+                socket, 206, payload.left(int(probeBytes)), "video/mp2t", probeBytes,
+                "Content-Range: bytes 0-" + QByteArray::number(probeBytes - 1) + "/"
+                    + QByteArray::number(payload.size()) + "\r\n");
+            return;
+        }
+
+        const int dash = range.indexOf('-');
+        if (dash <= 6) {
+            LocalHttpServer::respond(socket, 500, {}, "text/plain");
+            return;
+        }
+        const qint64 start = range.mid(6, dash - 6).toLongLong();
+        const qint64 end = range.mid(dash + 1).toLongLong();
+        if (range == failedRange && rangeCounts.value(range) == 0) {
+            ++rangeCounts[range];
+            LocalHttpServer::respond(socket, 500, {}, "text/plain");
+            return;
+        }
+        ++rangeCounts[range];
+        const QByteArray chunk = payload.mid(int(start), int(end - start + 1));
+        LocalHttpServer::respond(
+            socket, 206, chunk, "video/mp2t", chunk.size(),
+            "Content-Range: bytes " + QByteArray::number(start) + '-'
+                + QByteArray::number(end) + "/" + QByteArray::number(payload.size())
+                + "\r\n");
+    };
+
+    StreamProxy proxy;
+    QVERIFY(proxy.start());
+    const QUrl proxied =
+        proxy.proxyUrlFor(server.url(QStringLiteral("/hls/partial-fail-seg.ts")));
+    QVERIFY(proxied.isValid());
+
+    HttpClient client;
+    QNetworkReply *reply = client.get(proxied, "bytes=0-");
+    QVERIFY(reply != nullptr);
+    QSignalSpy finished(reply, &QNetworkReply::finished);
+    QTRY_VERIFY_WITH_TIMEOUT(finished.count() > 0, 10000);
+    QVERIFY(HttpClient::isHttpSuccess(reply));
+    QCOMPARE(reply->readAll(), payload);
+
+    // 失败段至少被重取一次；另外三段必须仍只有第一次请求，没有被整片重下。
+    QVERIFY(rangeCounts.value(failedRange) >= 2);
+    QCOMPARE(rangeCounts.value(QByteArray("bytes=16384-49151")), 1);
+    QCOMPARE(rangeCounts.value(QByteArray("bytes=81920-114687")), 1);
+    QCOMPARE(rangeCounts.value(QByteArray("bytes=114688-131071")), 1);
+    QCOMPARE(countFullRequests(server), 0);
+
+    reply->deleteLater();
     proxy.shutdown();
 }
 

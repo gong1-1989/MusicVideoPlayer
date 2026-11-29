@@ -63,7 +63,9 @@ struct StreamCacheEntry
     QHash<qint64, QByteArray> rangeParts;
     QHash<qint64, qint64> rangePartEnds;
     QSet<qint64> rangePending;
-    QSet<qint64> rangeRetried;
+    /// 每个分片子区间的失败重试次数。只重取失败区间时用它限次，
+    /// 不能因为一个子连接抖动就把整段已缓存的连续字节丢弃重下。
+    QHash<qint64, int> rangeAttempts;
     QList<QPointer<QNetworkReply>> rangeReplies;
 
     /// 已拿到上游总长且没有失败，可以作为缓存命中候选继续服务/等待。

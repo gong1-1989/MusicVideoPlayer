@@ -27,6 +27,7 @@ class SourceRegistry;
 class HttpClient;
 class MediaPageResolver;
 class QCloseEvent;
+class QMoveEvent;
 class QResizeEvent;
 class QShowEvent;
 class QFrame;
@@ -62,6 +63,8 @@ protected:
     void closeEvent(QCloseEvent *event) override;
     /// @brief 窗口尺寸变化时重算自适应度量与面板定位。
     void resizeEvent(QResizeEvent *event) override;
+    /// @brief 窗口移动时让顶层浮层跟随；子控件会随父窗移动，顶层窗不会。
+    void moveEvent(QMoveEvent *event) override;
     /// @brief 拦截控制条/音量弹层等控件的事件，用于浮动与隐藏逻辑。
     bool eventFilter(QObject *watched, QEvent *event) override;
     /// @brief 首次显示后夹回屏幕可用区，并按需恢复上次几何。

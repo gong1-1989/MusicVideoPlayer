@@ -2,10 +2,12 @@
 #define MARQUEEWDELEGATE_H
 
 #include <QPersistentModelIndex>
+#include <QRect>
 #include <QStyledItemDelegate>
 #include <QTimer>
 
 class QAbstractItemView;
+class QModelIndex;
 
 /// 列表行文字横向滚动：放不下时让“悬停/当前”那一行滚动，其余行保持省略号。
 /// 独立成组件，避免这类纯绘制逻辑继续堆在主窗里。
@@ -21,6 +23,10 @@ protected:
 
 private:
     void advance();
+    /// 用和 paint 完全相同的样式选项计算文本矩形，避免 QSS padding 下
+    /// advance 认为放得下、paint 却已经裁切，导致某些列表（音乐 QListView）
+    /// 永远不推进相位。
+    QRect textRectFor(const QModelIndex &index) const;
 
     QAbstractItemView *m_view = nullptr;
     QTimer m_timer;
