@@ -167,13 +167,14 @@ PlaylistController::PlaylistController(PlaybackController *player, const Playlis
     // 显式隐藏可避免深色主题下顶部留出一条白色表头带。
     m_ui.videoView->setHeaderHidden(true);
     m_ui.videoView->header()->setVisible(false);
-    m_ui.videoView->setRootIsDecorated(true);
+    m_ui.videoView->setRootIsDecorated(false);
     m_ui.videoView->setItemsExpandable(true);
     m_ui.videoView->setExpandsOnDoubleClick(false);
     m_ui.videoView->setUniformRowHeights(true);
-    // 折叠指示器由 VideoTreeView 自绘（见 VideoTreeView::drawBranches），
-    // 这里只调整缩进宽度给 chevron 留位置。
-    m_ui.videoView->setIndentation(18);
+    // 完全关闭左侧分支区：QTreeView 会先用 QPalette::Base/Highlight 填充那 18px，
+    // 在浅色主题下表现为白色占位块。缩进设为 0 后不再有分支区，
+    // 折叠箭头由 VideoTreeView 改画在行内 padding-left 预留的空白里。
+    m_ui.videoView->setIndentation(0);
     m_ui.videoView->setSelectionMode(QAbstractItemView::SingleSelection);
     m_ui.videoView->setSelectionBehavior(QAbstractItemView::SelectRows);
     // 剧头单击展开/收起需要看到整行点击位置；箭头点击仍由 QTreeView 原生处理。
@@ -877,20 +878,8 @@ bool PlaylistController::isGroupIndex(MediaType type, const QModelIndex &index) 
            && m_videoTreeModel->isGroup(index);
 }
 
-bool PlaylistController::pointOnDisclosure(const QPoint &pos, const QModelIndex &index) const
-{
-    const QRect itemRect = m_ui.videoView->visualRect(index);
-    if (!itemRect.isValid())
-        return false;
-
-    // 原生展开箭头画在条目矩形左侧的缩进区；条目矩形本身从文字列开始。
-    // 不能用 QStyle::SE_TreeViewDisclosureItem：部分样式会把整个条目矩形当作命中区，
-    // 导致点击剧头正文也被当成点击箭头而不再切换。
-    return pos.x() < itemRect.left() && pos.x() >= itemRect.left() - m_ui.videoView->indentation();
-}
-
-/// @brief 单击剧头正文展开/收起；双击只切换一次且不再播放第 1 集。
-/// @note 点击左侧原生箭头时不在这里重复切换，否则会和 QTreeView 默认行为抵消。
+/// @brief 单击剧头展开/收起；双击只切换一次且不再播放第 1 集。
+/// @note 分支区已关闭，没有了原生箭头，剧头行的任意位置都由这里统一切换。
 bool PlaylistController::eventFilter(QObject *watched, QEvent *event)
 {
     if (watched != m_ui.videoView->viewport())
@@ -902,14 +891,12 @@ bool PlaylistController::eventFilter(QObject *watched, QEvent *event)
         const QMouseEvent *mouse = static_cast<QMouseEvent *>(event);
         m_skipGroupRelease = false;
         m_pressedGroupKey.clear();
-        m_pressedOnDisclosure = false;
         if (mouse->button() == Qt::LeftButton) {
             const QPoint pos = mouse->position().toPoint();
             const QModelIndex index = view->indexAt(pos);
             if (isGroupIndex(MediaType::Video, index)) {
                 m_pressedGroupKey = index.data(PlaylistTreeModel::GroupKeyRole).toString();
                 m_pressedGroupPos = pos;
-                m_pressedOnDisclosure = pointOnDisclosure(pos, index);
             }
         }
         break;
@@ -935,11 +922,9 @@ bool PlaylistController::eventFilter(QObject *watched, QEvent *event)
 
         const QString key = m_pressedGroupKey;
         const QPoint pos = mouse->position().toPoint();
-        const bool onDisclosure = m_pressedOnDisclosure;
         const QPoint pressPos = m_pressedGroupPos;
         m_pressedGroupKey.clear();
-        m_pressedOnDisclosure = false;
-        if (key.isEmpty() || onDisclosure)
+        if (key.isEmpty())
             break;
         // 按住拖动（滚动/选择）不算点击，避免滚动列表时误折叠。
         if ((pos - pressPos).manhattanLength() > 4)

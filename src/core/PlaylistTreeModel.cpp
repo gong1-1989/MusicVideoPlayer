@@ -5,6 +5,8 @@
 #include "core/PlaylistModel.h"
 
 #include <QFont>
+#include <QIcon>
+#include <QPixmap>
 #include <QRegularExpression>
 #include <QStandardItem>
 
@@ -29,6 +31,19 @@ QString stripCollectionCount(const QString &title)
     QString base = title;
     base.remove(count);
     return base.trimmed();
+}
+
+/// 剧集行用一个全透明图标占位：分支区关闭后靠它保留一级缩进，
+/// 又不会在左侧画出任何可见色块。
+QIcon episodeIndentIcon()
+{
+    static QIcon icon;
+    if (icon.isNull()) {
+        QPixmap pixmap(14, 14);
+        pixmap.fill(Qt::transparent);
+        icon = QIcon(pixmap);
+    }
+    return icon;
 }
 
 } // namespace
@@ -214,7 +229,7 @@ void PlaylistTreeModel::rebuild()
         QFont groupFont = groupItem->font();
         groupFont.setBold(true);
         groupItem->setFont(groupFont);
-        groupItem->setToolTip(tr("%1\n来源：%2；单击剧头或左侧箭头展开/收起。")
+        groupItem->setToolTip(tr("%1\n来源：%2；单击剧头展开/收起。")
                                   .arg(groupTitle(rows),
                                        rows.first() >= 0 && m_source->itemAt(rows.first()).online
                                            ? tr("网络")
@@ -223,7 +238,10 @@ void PlaylistTreeModel::rebuild()
 
         for (int sourceRow : std::as_const(rows)) {
             const MediaItem item = m_source->itemAt(sourceRow);
+            // 分支区关闭后剧集行不再有 QTreeView 的缩进；用透明图标保留一级
+            // 缩进，同时不会画出任何占位色块。
             QStandardItem *child = new QStandardItem(episodeTitle(sourceRow));
+            child->setIcon(episodeIndentIcon());
             child->setEditable(false);
             child->setData(sourceRow, SourceRowRole);
             child->setData(false, IsGroupRole);

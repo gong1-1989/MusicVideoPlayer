@@ -398,6 +398,12 @@ QTreeView::item {
     margin: 2px 4px;
 }
 
+/* 树视图的剧头箭头画在行内左侧，给 padding-left 留出 24px；
+   分支区已由 PlaylistController 关闭，不再有独立的白色占位列。 */
+QTreeView::item {
+    padding: 7px 10px 7px 24px;
+}
+
 QListView::item:hover,
 QListWidget::item:hover,
 QTreeView::item:hover {
