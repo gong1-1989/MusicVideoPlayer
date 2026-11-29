@@ -1337,7 +1337,7 @@ QVector<MediaItem> SearchPanelController::itemsForSearchEntry(const MediaItem &e
     return items;
 }
 
-/// @brief 结果列表右键菜单：播放、加入对应类型列表、下载。
+/// @brief 结果列表右键菜单：播放、按类型添加到播放列表、下载单条或整组。
 /// @param pos 视口内点击位置。
 void SearchPanelController::handleContextMenu(const QPoint &pos)
 {
@@ -1352,21 +1352,12 @@ void SearchPanelController::handleContextMenu(const QPoint &pos)
     const QVector<MediaItem> entries = itemsForSearchEntry(item);
     const bool collection = item.collectionSize > 1;
     QMenu menu(m_ui.list);
-    QAction *playAction =
-        menu.addAction(collection ? tr("播放第 1 集") : tr("播放"));
-    QAction *addMusicAction =
-        menu.addAction(collection && item.type == MediaType::Music
-                           ? tr("加入音乐列表（共 %1 首）").arg(entries.size())
-                           : tr("加入音乐列表"));
-    QAction *addVideoAction =
-        menu.addAction(collection && item.type == MediaType::Video
-                           ? tr("加入视频列表（共 %1 集）").arg(entries.size())
-                           : tr("加入视频列表"));
-    // 类型与目标列表必须匹配：视频条目不能加进音乐列表，反之亦然。
-    addMusicAction->setEnabled(item.type == MediaType::Music);
-    addVideoAction->setEnabled(item.type == MediaType::Video);
+    // 集合行不再提供“播放第 1 集”：整部剧/整张专辑的右键入口只保留
+    // 添加到播放列表和整组下载，避免用户误以为只处理第一集。
+    QAction *playAction = collection ? nullptr : menu.addAction(tr("播放"));
+    QAction *addAction = menu.addAction(tr("添加到播放列表"));
     QAction *downloadAction =
-        menu.addAction(collection ? tr("下载第 1 集") : tr("下载"));
+        menu.addAction(collection ? tr("下载全集到本地") : tr("下载"));
 
     QAction *chosen = menu.exec(m_ui.list->viewport()->mapToGlobal(pos));
     if (chosen == nullptr)
@@ -1386,17 +1377,19 @@ void SearchPanelController::handleContextMenu(const QPoint &pos)
         return;
     }
 
-    if (chosen == playAction) {
+    if (playAction != nullptr && chosen == playAction) {
         // 折叠行只是展示用的“整部剧”条目，真正能播的是背后的第 1 集；
         // 直接把展示条目送进播放列表会把它当成一部单片，标题和地址都不对。
         const MediaItem playable = entries.isEmpty() ? item : entries.first();
         emit mediaActivated(playable);
-    } else if (chosen == addMusicAction) {
-        emit addToPlaylistRequested(entries, MediaType::Music);
-    } else if (chosen == addVideoAction) {
-        emit addToPlaylistRequested(entries, MediaType::Video);
+    } else if (chosen == addAction) {
+        // 目标列表由条目类型决定，不再让用户手动区分音乐/视频。
+        emit addToPlaylistRequested(entries, item.type);
     } else if (chosen == downloadAction) {
-        emit downloadRequested(entries.isEmpty() ? item : entries.first());
+        if (collection)
+            emit downloadCollectionRequested(entries);
+        else
+            emit downloadRequested(entries.isEmpty() ? item : entries.first());
     }
 }
 
@@ -1410,7 +1403,7 @@ void SearchPanelController::handleActivated(const QModelIndex &index)
     if (!item.isValid())
         return;
 
-    // 与右键“播放第 1 集”保持同一语义：多集折叠行先展开再取第一条真实剧集。
+    // 折叠行双击仍按“从第一集开始”处理：取条目背后的第一条真实剧集。
     const QVector<MediaItem> entries = itemsForSearchEntry(item);
     emit mediaActivated(entries.isEmpty() ? item : entries.first());
 }

@@ -1117,6 +1117,7 @@ void PlaylistController::showContextMenu(MediaType type, QAbstractItemView *view
     }
     QAction *playAction = nullptr;
     QAction *downloadAction = nullptr;
+    QAction *downloadCollectionAction = nullptr;
     QAction *savePreviewAction = nullptr;
     QAction *removeAction = nullptr;
     MediaItem selectedItem;
@@ -1127,13 +1128,18 @@ void PlaylistController::showContextMenu(MediaType type, QAbstractItemView *view
             savePreviewAction = menu.addAction(tr("保存到播放列表（临时条目）"));
             menu.addSeparator();
         }
-        // 下载入口只对“还没有本地副本”的条目出现：网络直链和试听条目。
-        // 分组节点代表整部剧，不在这里替用户批量下载 25 集。
-        if (!isVideoGroup && selectedItem.online) {
+        // 分组节点右键下载整部剧；单条下载只对“还没有本地副本”的
+        // 网络直链和试听条目出现。
+        if (isVideoGroup) {
+            downloadCollectionAction = menu.addAction(tr("下载全集到本地"));
+        } else if (selectedItem.online) {
             downloadAction = menu.addAction(tr("下载到本地…"));
             menu.addSeparator();
         }
-        playAction = menu.addAction(isVideoGroup ? tr("播放第 1 集") : tr("播放"));
+        // 集合行不再提供“播放第 1 集”，避免用户误以为只处理第一集；
+        // 单击剧头仍是展开/收起，双击剧头也不再触发播放。
+        if (!isVideoGroup)
+            playAction = menu.addAction(tr("播放"));
         removeAction = menu.addAction(
             isVideoGroup ? tr("移除整部剧（共 %1 集）").arg(selectedGroupSize)
                          : tr("从列表移除"));
@@ -1184,7 +1190,21 @@ void PlaylistController::showContextMenu(MediaType type, QAbstractItemView *view
         return candidate;
     };
 
-    if (chosen == downloadAction) {
+    if (chosen == downloadCollectionAction) {
+        // 树在菜单打开期间可能因下载完成而重建，按分组 key 重新取一次当前剧集，
+        // 不能沿用点击时的行号快照。
+        const QVector<int> rows = m_videoTreeModel->sourceRowsForGroup(selectedGroupKey);
+        QVector<MediaItem> items;
+        items.reserve(rows.size());
+        for (int row : rows) {
+            if (row >= 0 && row < model->rowCount())
+                items.append(model->itemAt(row));
+        }
+        if (items.isEmpty())
+            emit statusMessage(tr("该剧集已从列表移除"));
+        else
+            emit downloadCollectionRequested(items);
+    } else if (chosen == downloadAction) {
         // 菜单打开期间下载可能已完成，把该条目改成在线→本地；不能再用
         // 菜单打开前缓存的 selectedItem 按旧网络地址重复下载。
         const int row = rowForSelection();

@@ -90,6 +90,10 @@ private:
     void addSearchItemsToPlaylist(const QVector<MediaItem> &items, MediaType type);
     /// @brief 下载前先解析网页播放页，避免把 HTML 播放页当媒体文件下载。
     void startDownload(const MediaItem &item);
+    /// @brief 整组下载：按顺序解析每一集的播放页后加入下载队列。
+    void startDownloadCollection(const QVector<MediaItem> &items);
+    /// @brief 处理整组下载队列中的下一条；全部完成后汇总状态。
+    void continueDownloadCollection();
     /// @brief 清空播放相关界面（标题、进度、视觉区）。
     void clearPlaybackUi();
     /// 把左侧播放列表和右侧播放区装进可拖动的 QSplitter。
@@ -146,6 +150,13 @@ private:
     /// 刚刚从搜索窗口点播的条目身份；启动失败时用它弹一次明确的错误，
     /// 而不是搜索窗关掉后用户只看到“点了没反应”。
     QString m_pendingSearchPlayIdentity;
+    /// 整组下载按顺序解析，避免一次向源站并发请求十几集播放页。
+    QVector<MediaItem> m_downloadBatchQueue;
+    bool m_downloadBatchActive = false;
+    int m_downloadBatchTotal = 0;
+    int m_downloadBatchQueued = 0;
+    int m_downloadBatchLocal = 0;
+    int m_downloadBatchFailed = 0;
 };
 
 #endif // MAINWINDOW_H

@@ -186,6 +186,8 @@ MainWindow::MainWindow(QWidget *parent)
             this, &MainWindow::addSearchItemsToPlaylist);
     connect(m_searchPanel, &SearchPanelController::downloadRequested, this,
             &MainWindow::startDownload);
+    connect(m_searchPanel, &SearchPanelController::downloadCollectionRequested, this,
+            &MainWindow::startDownloadCollection);
     connect(m_downloads, &DownloadController::itemDownloaded, this,
             [this](const MediaItem &item, const QString &localPath) {
                 m_playlists->updateDownloadedItem(item, localPath);
@@ -211,6 +213,8 @@ MainWindow::MainWindow(QWidget *parent)
             });
     connect(m_playlists, &PlaylistController::downloadRequested, this,
             &MainWindow::startDownload);
+    connect(m_playlists, &PlaylistController::downloadCollectionRequested, this,
+            &MainWindow::startDownloadCollection);
     // 视频进度落盘由 PlaylistController 统一防抖处理，这里不再重复连接，
     // 否则一次停止会整份保存两次。
     connect(m_player, &PlaybackController::currentItemChanged, this,
@@ -1070,6 +1074,67 @@ void MainWindow::startDownload(const MediaItem &item)
         }
         m_downloads->download(resolved);
     });
+}
+
+void MainWindow::startDownloadCollection(const QVector<MediaItem> &items)
+{
+    if (items.isEmpty())
+        return;
+
+    m_downloadBatchQueue += items;
+    m_downloadBatchTotal += items.size();
+    if (m_downloadBatchActive)
+        return;
+
+    m_downloadBatchActive = true;
+    continueDownloadCollection();
+}
+
+/// @brief 整组下载逐条解析并加入队列；一次只发一个播放页请求，避免源站限流。
+void MainWindow::continueDownloadCollection()
+{
+    while (!m_downloadBatchQueue.isEmpty()) {
+        const MediaItem item = m_downloadBatchQueue.takeFirst();
+        if (!item.online) {
+            ++m_downloadBatchLocal;
+            continue;
+        }
+        if (m_pageResolver == nullptr || m_downloads == nullptr) {
+            ++m_downloadBatchFailed;
+            continue;
+        }
+
+        m_pageResolver->resolve(
+            item, [this](const MediaItem &resolved, const QString &error) {
+                if (!error.isEmpty()) {
+                    ++m_downloadBatchFailed;
+                    qCWarning(lcWindow) << "整组下载解析失败" << resolved.displayName()
+                                        << error;
+                } else if (!resolved.online) {
+                    ++m_downloadBatchLocal;
+                } else {
+                    m_downloads->download(resolved);
+                    ++m_downloadBatchQueued;
+                }
+                continueDownloadCollection();
+            });
+        return;
+    }
+
+    m_downloadBatchActive = false;
+    QString text = tr("整组下载：共 %1 项，已提交 %2 项")
+                       .arg(m_downloadBatchTotal)
+                       .arg(m_downloadBatchQueued);
+    if (m_downloadBatchLocal > 0)
+        text += tr("，%1 项已在本地").arg(m_downloadBatchLocal);
+    if (m_downloadBatchFailed > 0)
+        text += tr("，%1 项无法解析").arg(m_downloadBatchFailed);
+    ui->label_status->setText(text);
+
+    m_downloadBatchTotal = 0;
+    m_downloadBatchQueued = 0;
+    m_downloadBatchLocal = 0;
+    m_downloadBatchFailed = 0;
 }
 
 void MainWindow::clearPlaybackUi()

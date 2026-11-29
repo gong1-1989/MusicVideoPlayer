@@ -90,6 +90,8 @@ signals:
     void playbackInvalidated();
     /// 用户在右键菜单要求把网络/试听条目下载到本地；由窗口转交 DownloadController
     void downloadRequested(const MediaItem &item);
+    /// 剧集分组右键“下载全集到本地”：整组条目交给窗口顺序加入下载队列
+    void downloadCollectionRequested(const QVector<MediaItem> &items);
 
 protected:
     /// 视频树：单击剧头正文切换展开/收起；左侧箭头仍交给 QTreeView 原生处理。

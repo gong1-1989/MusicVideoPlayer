@@ -72,6 +72,8 @@ signals:
     /// 多集结果折叠后一次传入整组条目，播放列表只写盘一次并给出汇总提示。
     void addToPlaylistRequested(const QVector<MediaItem> &items, MediaType type);
     void downloadRequested(const MediaItem &item);
+    /// 整部剧/整张专辑一次传入，由窗口按顺序解析播放页并加入下载队列。
+    void downloadCollectionRequested(const QVector<MediaItem> &items);
 
 private:
     void setupUi();
