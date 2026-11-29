@@ -340,6 +340,7 @@ add_executable(mvp_ui_tests
     src/ui/SourceProbeDialog.cpp
     src/ui/SourceProbeDialog.ui
     src/ui/ThemeManager.cpp
+    src/ui/UiIcons.cpp
     src/ui/WindowChrome.cpp
 )
 target_link_libraries(mvp_ui_tests PRIVATE
@@ -365,6 +366,27 @@ qt_add_resources(MusicVideoPlayer "app_icons"
     BASE "resources/icons"
     FILES resources/icons/app-icon.png
 )
+
+# 用户外观目录：主题 JSON/QSS、自定义图标、说明文档。
+# 构建后复制到程序目录，开发机上改 QSS 立即生效；安装时随发布包一起落地。
+add_custom_command(TARGET MusicVideoPlayer POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+            "$<TARGET_FILE_DIR:MusicVideoPlayer>/resources/themes"
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+            "$<TARGET_FILE_DIR:MusicVideoPlayer>/resources/icons"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/resources/themes"
+            "$<TARGET_FILE_DIR:MusicVideoPlayer>/resources/themes"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui-icons.json"
+            "$<TARGET_FILE_DIR:MusicVideoPlayer>/resources/ui-icons.json"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/resources/README.md"
+            "$<TARGET_FILE_DIR:MusicVideoPlayer>/resources/README.md"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/app-icon.png"
+            "$<TARGET_FILE_DIR:MusicVideoPlayer>/resources/icons/app-icon.png"
+    COMMENT "复制用户外观目录 resources/ 到程序目录")
 
 set_target_properties(MusicVideoPlayer PROPERTIES
     MACOSX_BUNDLE TRUE
@@ -454,6 +476,18 @@ install(TARGETS MusicVideoPlayer source-probe-cli mvp_updater
 install(DIRECTORY licenses DESTINATION .)
 # 应用本体以 MIT 发布，许可证正文随包放在发布目录根下，与关于页文案对应。
 install(FILES LICENSE DESTINATION .)
+
+# 外观资源必须进包：用户拿到就能改主题和图标，而不是只有 exe 里的一份副本。
+# 仅复制说明、JSON、QSS 与应用图标，避免把构建用的大尺寸素材塞进发布包。
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/resources/themes"
+    DESTINATION "${CMAKE_INSTALL_BINDIR}/resources")
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons"
+    DESTINATION "${CMAKE_INSTALL_BINDIR}/resources"
+    FILES_MATCHING PATTERN "app-icon.png")
+install(FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui-icons.json"
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/README.md"
+    DESTINATION "${CMAKE_INSTALL_BINDIR}/resources")
 
 if(MVP_INSTALL_TESTS AND BUILD_TESTING)
     install(TARGETS mvp_tests mvp_integration mvp_storage_tests mvp_ui_tests mvp_update_tests

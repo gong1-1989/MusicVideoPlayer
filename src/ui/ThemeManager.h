@@ -8,12 +8,13 @@
 #include <QString>
 #include <QVector>
 
-/// 外观主题元数据：样式表在资源里，C++ 只保留自绘控件需要的那几个颜色。
+/// 外观主题元数据：样式表优先取程序目录 resources/themes 下的用户文件，
+/// 缺失时回落到内置 qrc；C++ 只保留自绘控件需要的那几个颜色。
 /// QSS 负责能静态描述的一切，自绘（视频圆角、歌词渐隐）从这里取色。
 struct ThemeInfo {
     QString id;
     QString name;
-    QString qssPath;      ///< 形如 ":/themes/dark.qss"
+    QString qssPath;      ///< ":/themes/dark.qss" 或 exe 目录下的 .qss 绝对路径
     QColor fadeColor;     ///< 歌词面板渐隐用的底色
     QColor accentColor;   ///< 当前歌词行等强调色
     QColor stageBorder;   ///< 视频舞台描边
@@ -32,6 +33,10 @@ public:
 
     const QVector<ThemeInfo> &themes() const { return m_themes; }
     ThemeInfo current() const;
+
+    /// 重新扫描 exe 目录 resources/themes 下的 *.json，刷新可选主题列表。
+    /// 打开设置页前调用，用户新放进去的主题无需重启即可出现在下拉框。
+    void refreshUserThemes();
 
     /// 加载并应用主题；失败时返回 false（保留当前样式）
     bool apply(const QString &id);
@@ -59,6 +64,12 @@ protected:
 private:
     ThemeManager();
     ThemeInfo find(const QString &id) const;
+
+    /// 内置主题表（QSS 走 qrc，用户目录缺文件时仍能启动）。
+    static QVector<ThemeInfo> builtinThemes();
+    /// 把 resources/themes 下 *.json 的主题并入 m_themes；
+    /// 同 id 的内置主题允许被用户文件覆盖样式与元数据。
+    void loadUserThemes();
 
     QVector<ThemeInfo> m_themes;
     QString m_currentId;

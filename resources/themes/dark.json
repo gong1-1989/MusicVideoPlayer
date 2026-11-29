@@ -1,0 +1,8 @@
+{
+  "id": "dark",
+  "name": "深色梦幻",
+  "qss": "dark.qss",
+  "fadeColor": "#101226",
+  "accentColor": "#6FE6FF",
+  "stageBorder": "#3C78AAEB"
+}

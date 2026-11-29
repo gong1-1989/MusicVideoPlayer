@@ -2,7 +2,6 @@
 /// @brief 播放控制图标的内置绘制与外部图标覆盖实现。
 #include "ui/UiIcons.h"
 
-#include "storage/StoragePaths.h"
 #include "ui/ThemeManager.h"
 
 #include <QAbstractButton>
@@ -87,7 +86,7 @@ QString configuredPath(const QString &name)
     return QFileInfo::exists(resolved) ? resolved : QString();
 }
 
-/// @brief 按“显式配置 > 程序目录 icons/ > Data/icons/”的顺序查找外部图标。
+/// @brief 按“显式配置 > resources/icons/ 同名文件”的顺序查找外部图标。
 QString externalIconPath(const QString &name)
 {
     // 明确配置优先；随后允许按文件名直接覆盖，方便用户不改 JSON 也能换图标。
@@ -95,14 +94,7 @@ QString externalIconPath(const QString &name)
     if (!configured.isEmpty())
         return configured;
 
-    const QStringList dirs = {UiIcons::externalIconDir(),
-                              StoragePaths::dataFile(QStringLiteral("icons"))};
-    for (const QString &dir : dirs) {
-        const QString path = findFileInDir(dir, name);
-        if (!path.isEmpty())
-            return path;
-    }
-    return {};
+    return findFileInDir(UiIcons::externalIconDir(), name);
 }
 
 /// @brief 创建透明画布并配置统一画笔。
@@ -287,17 +279,19 @@ QPixmap builtinPixmap(const QString &name, const QColor &color, int pixelSize)
 
 namespace UiIcons {
 
-/// @brief 返回程序目录下的外部图标目录。
-/// @note 仅用于查找与文档说明，不保证目录存在，也不会自动创建。
+/// @brief 返回程序目录下的外部图标目录 resources/icons。
+/// @note 发布包会把这个目录一起打进去，用户直接往里放同名图片即可覆盖内置图标。
 QString externalIconDir()
 {
-    return QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("icons"));
+    return QDir(QCoreApplication::applicationDirPath())
+        .filePath(QStringLiteral("resources/icons"));
 }
 
-/// @brief 返回图标映射配置文件路径（Data/ui-icons.json）。
+/// @brief 返回图标映射配置文件路径（resources/ui-icons.json）。
 QString configPath()
 {
-    return StoragePaths::dataFile(QStringLiteral("ui-icons.json"));
+    return QDir(QCoreApplication::applicationDirPath())
+        .filePath(QStringLiteral("resources/ui-icons.json"));
 }
 
 /// @brief 取得指定名称的图标。

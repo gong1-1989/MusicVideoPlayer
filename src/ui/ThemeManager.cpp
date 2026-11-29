@@ -7,14 +7,49 @@
 #include <QAbstractItemView>
 #include <QApplication>
 #include <QComboBox>
+#include <QDir>
 #include <QEvent>
 #include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonValue>
 #include <QLoggingCategory>
 #include <QPalette>
 #include <QRegularExpression>
 #include <QWidget>
 
 Q_LOGGING_CATEGORY(lcTheme, "mvp.ui.theme")
+
+namespace {
+
+/// @brief 用户主题目录：exe 目录/resources/themes。
+/// @note 发布包会随附 dark.json/light.json 与对应 QSS；用户可直接改这两个 QSS，
+///       或复制一份改 id 后放进同目录，重启/重开设置页即出现新主题。
+QDir userThemeDir()
+{
+    return QDir(QDir(QCoreApplication::applicationDirPath())
+                    .filePath(QStringLiteral("resources/themes")));
+}
+
+/// @brief 主题 id 只允许字母数字与下划线/连字符，避免被拼成异常路径。
+bool isValidThemeId(const QString &id)
+{
+    static const QRegularExpression pattern(QStringLiteral("^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$"));
+    return pattern.match(id).hasMatch();
+}
+
+/// @brief 读取 JSON 颜色字段；非法或缺省时回退到给定颜色。
+QColor jsonColor(const QJsonObject &object, const QString &key, const QColor &fallback)
+{
+    const QString text = object.value(key).toString().trimmed();
+    if (text.isEmpty())
+        return fallback;
+    const QColor color(text);
+    return color.isValid() ? color : fallback;
+}
+
+} // namespace
 
 /// @brief 返回进程级单例。
 /// @note 主题是全局状态，所有窗口共用同一份当前主题。
@@ -28,21 +63,126 @@ ThemeManager &ThemeManager::instance()
 /// @note QSS 只负责静态样式；fadeColor/accentColor/stageBorder 供自绘控件取色。
 ThemeManager::ThemeManager()
 {
-    m_themes = {
-        {QStringLiteral("dark"), QStringLiteral("深色梦幻"),
-         QStringLiteral(":/themes/dark.qss"), QColor(0x10, 0x12, 0x26), QColor(0x6f, 0xe6, 0xff),
-         QColor(120, 170, 235, 60)},
-        {QStringLiteral("light"), QStringLiteral("轻快明亮梦幻"),
-         QStringLiteral(":/themes/light.qss"), QColor(0xfd, 0xfc, 0xff), QColor(0x6a, 0x4b, 0xff),
-         QColor(120, 130, 220, 70)},
-    };
+    m_themes = builtinThemes();
     m_currentId = m_themes.isEmpty() ? QString() : m_themes.first().id;
+
+    // 启动时先并入用户主题：resources/themes 下的 JSON 既是说明文件，
+    // 也是用户覆盖内置样式的入口。
+    loadUserThemes();
 
     // 弹层的 QComboBoxPrivateContainer 是运行时才创建的独立顶层窗口；
     // 在 Polish/Show 时补一次调色板，能覆盖启动后才创建的下拉框。
     if (qApp != nullptr)
         qApp->installEventFilter(this);
 }
+
+/// @brief 内置主题基线：QSS 全在 qrc 里，保证用户目录被删空也能正常启动。
+QVector<ThemeInfo> ThemeManager::builtinThemes()
+{
+    return {
+        {QStringLiteral("dark"), QStringLiteral("深色梦幻"),
+         QStringLiteral(":/themes/dark.qss"), QColor(0x10, 0x12, 0x26),
+         QColor(0x6f, 0xe6, 0xff), QColor(120, 170, 235, 60)},
+        {QStringLiteral("light"), QStringLiteral("轻快明亮梦幻"),
+         QStringLiteral(":/themes/light.qss"), QColor(0xfd, 0xfc, 0xff),
+         QColor(0x6a, 0x4b, 0xff), QColor(120, 130, 220, 70)},
+    };
+}
+
+/// @brief 扫描 resources/themes/*.json，把用户主题并入主题表。
+/// @note 规则：
+///       1) id 必须是字母数字/下划线/连字符，文件名不限；
+///       2) qss 缺省为 "<id>.qss"，相对 JSON 所在目录解析，禁止绝对路径与 ..
+///       3) 同 id 覆盖内置主题的显示名与颜色；QSS 文件存在时连样式一起覆盖，
+///          不存在则保留内置 qrc，避免删掉一个文件就打不开界面；
+///       4) 新增 id 必须有真实 QSS 文件才收录，坏配置只写日志不阻断启动。
+void ThemeManager::loadUserThemes()
+{
+    const QDir dir = userThemeDir();
+    if (!dir.exists())
+        return;
+
+    const QFileInfoList files = dir.entryInfoList({QStringLiteral("*.json")},
+                                                 QDir::Files, QDir::Name);
+    for (const QFileInfo &info : files) {
+        QFile file(info.absoluteFilePath());
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            qCWarning(lcTheme) << "无法读取主题配置：" << info.absoluteFilePath();
+            continue;
+        }
+
+        QJsonParseError error{};
+        const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &error);
+        if (error.error != QJsonParseError::NoError || !doc.isObject()) {
+            qCWarning(lcTheme) << "主题配置不是合法 JSON：" << info.fileName();
+            continue;
+        }
+
+        const QJsonObject object = doc.object();
+        const QString id = object.value(QStringLiteral("id")).toString().trimmed();
+        if (!isValidThemeId(id)) {
+            qCWarning(lcTheme) << "主题 id 非法（仅允许字母数字/下划线/连字符）："
+                               << info.fileName() << id;
+            continue;
+        }
+
+        QString qssName = object.value(QStringLiteral("qss")).toString().trimmed();
+        if (qssName.isEmpty())
+            qssName = id + QStringLiteral(".qss");
+        // 只接受 JSON 同目录下的相对文件名，避免配置把样式指到任意系统路径。
+        if (QFileInfo(qssName).isAbsolute() || qssName.contains(QStringLiteral(".."))) {
+            qCWarning(lcTheme) << "主题 QSS 必须是同目录相对路径：" << info.fileName();
+            continue;
+        }
+        const QString qssPath = dir.filePath(qssName);
+        const bool qssExists = QFileInfo::exists(qssPath);
+
+        QString name = object.value(QStringLiteral("name")).toString().trimmed();
+        if (name.isEmpty())
+            name = id;
+
+        // 缺色时沿用内置 dark 的配色，保证自绘控件不会拿到无效颜色。
+        const QColor fade = jsonColor(object, QStringLiteral("fadeColor"),
+                                      QColor(0x10, 0x12, 0x26));
+        const QColor accent = jsonColor(object, QStringLiteral("accentColor"),
+                                        QColor(0x6f, 0xe6, 0xff));
+        const QColor border = jsonColor(object, QStringLiteral("stageBorder"),
+                                        QColor(120, 170, 235, 60));
+
+        bool replaced = false;
+        for (ThemeInfo &theme : m_themes) {
+            if (theme.id != id)
+                continue;
+            theme.name = name;
+            theme.fadeColor = fade;
+            theme.accentColor = accent;
+            theme.stageBorder = border;
+            if (qssExists)
+                theme.qssPath = qssPath;
+            replaced = true;
+            break;
+        }
+        if (replaced)
+            continue;
+
+        if (!qssExists) {
+            qCWarning(lcTheme) << "主题缺少 QSS 文件，已跳过：" << info.fileName() << qssName;
+            continue;
+        }
+        m_themes.append({id, name, qssPath, fade, accent, border});
+        qCInfo(lcTheme) << "已加载用户主题：" << id << name << qssPath;
+    }
+}
+
+/// @brief 重新扫描用户主题目录，保留当前主题 id。
+/// @note 打开设置页时调用；删除主题文件后当前 id 失效，由 find() 回落到首个内置主题。
+void ThemeManager::refreshUserThemes()
+{
+    m_themes = builtinThemes();
+    loadUserThemes();
+    // 当前 id 不做强制存在性校验：apply() 找不到样式文件时会保留旧样式。
+}
+
 
 /// @brief 退出时解除全局事件过滤，避免 QApplication 先销毁后留下悬空过滤器。
 ThemeManager::~ThemeManager()

@@ -18,6 +18,7 @@
 #include "ui/SourceParserSettingsDialog.h"
 #include "ui/SourceProbeDialog.h"
 #include "ui/ThemeManager.h"
+#include "ui/UiIcons.h"
 #include "update/UpdateSession.h"
 
 #include <QApplication>
@@ -35,6 +36,7 @@
 #include <QMainWindow>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPixmap>
 #include <QPushButton>
 #include <QSlider>
 #include <QSpinBox>
@@ -108,6 +110,8 @@ private slots:
     void progressSliderClickJumpsToAbsolutePosition();
     void listPageSizeFollowsViewport();
     void themeFontScaleChangesFixedPixelSizes();
+    void userThemeJsonIsDiscoveredAndRemoved();
+    void customIconFileOverridesBuiltin();
     void comboPopupUsesDarkPaletteInsteadOfSystemWhite();
     void playlistSaveFailureKeepsDirtyAndRetries();
     void previewItemNeverPersistsUnlessPromoted();
@@ -219,6 +223,111 @@ void UiLogicTest::themeFontScaleChangesFixedPixelSizes()
              QStringLiteral("QWidget { font-size: 16px; } QLabel { font-size: 18px; }"));
     QCOMPARE(ThemeManager::scaledStyleSheet(qss, 10),
              QStringLiteral("QWidget { font-size: 10px; } QLabel { font-size: 12px; }"));
+}
+
+void UiLogicTest::userThemeJsonIsDiscoveredAndRemoved()
+{
+    // 主题发现走 exe 目录 resources/themes；测试直接在测试程序目录建临时主题，
+    // 用完删除，避免污染真实安装目录。
+    const QString themeDir = QDir(QCoreApplication::applicationDirPath())
+                                 .filePath(QStringLiteral("resources/themes"));
+    QVERIFY(QDir().mkpath(themeDir));
+
+    const QString id = QStringLiteral("test-user-theme");
+    const QString qssPath = QDir(themeDir).filePath(id + QStringLiteral(".qss"));
+    const QString jsonPath = QDir(themeDir).filePath(id + QStringLiteral(".json"));
+
+    QFile qss(qssPath);
+    QVERIFY(qss.open(QIODevice::WriteOnly | QIODevice::Text));
+    qss.write("QWidget { font-size: 13px; }\n");
+    qss.close();
+
+    QFile json(jsonPath);
+    QVERIFY(json.open(QIODevice::WriteOnly | QIODevice::Text));
+    json.write("{\n"
+               "  \"id\": \"test-user-theme\",\n"
+               "  \"name\": \"测试主题\",\n"
+               "  \"qss\": \"test-user-theme.qss\",\n"
+               "  \"fadeColor\": \"#0B1B2B\",\n"
+               "  \"accentColor\": \"#38D6FF\",\n"
+               "  \"stageBorder\": \"#3C38D6FF\"\n"
+               "}\n");
+    json.close();
+
+    ThemeManager &manager = ThemeManager::instance();
+    manager.refreshUserThemes();
+
+    QString accent;
+    QString name;
+    int borderAlpha = -1;
+    for (const ThemeInfo &theme : manager.themes()) {
+        if (theme.id != id)
+            continue;
+        accent = theme.accentColor.name();
+        name = theme.name;
+        borderAlpha = theme.stageBorder.alpha();
+    }
+    QCOMPARE(name, QStringLiteral("测试主题"));
+    QCOMPARE(accent, QStringLiteral("#38d6ff"));
+    // #AARRGGBB：alpha 必须在前，否则会变成 RGB 值或被判为非法颜色。
+    QCOMPARE(borderAlpha, 0x3C);
+    // 自定义主题的 QSS 在磁盘上，apply 必须能直接读到。
+    QVERIFY(manager.apply(id));
+    QCOMPARE(manager.current().id, id);
+
+    // 设置页打开时会重扫目录，下拉框必须出现新主题，否则用户根本选不到。
+    {
+        SettingsDialog dialog;
+        QComboBox *combo = dialog.findChild<QComboBox *>(QStringLiteral("combo_theme"));
+        QVERIFY(combo != nullptr);
+        QVERIFY(combo->findText(QStringLiteral("测试主题")) >= 0);
+    }
+
+    QFile::remove(qssPath);
+    QFile::remove(jsonPath);
+    manager.refreshUserThemes();
+
+    bool stillThere = false;
+    for (const ThemeInfo &theme : manager.themes()) {
+        if (theme.id == id)
+            stillThere = true;
+    }
+    QVERIFY(!stillThere);
+    // 清掉测试写入的全局样式，避免影响后续用例的调色板断言。
+    if (qApp != nullptr)
+        qApp->setStyleSheet(QString());
+}
+
+void UiLogicTest::customIconFileOverridesBuiltin()
+{
+    // 自定义图标目录必须是 exe 同级 resources/icons，且同名 PNG 能覆盖内置绘制。
+    QCOMPARE(UiIcons::externalIconDir(),
+             QDir(QCoreApplication::applicationDirPath())
+                 .filePath(QStringLiteral("resources/icons")));
+    QCOMPARE(UiIcons::configPath(),
+             QDir(QCoreApplication::applicationDirPath())
+                 .filePath(QStringLiteral("resources/ui-icons.json")));
+
+    QVERIFY(QDir().mkpath(UiIcons::externalIconDir()));
+    const QString iconPath =
+        QDir(UiIcons::externalIconDir()).filePath(QStringLiteral("play.png"));
+
+    QPixmap red(64, 64);
+    red.fill(QColor(255, 0, 0));
+    QVERIFY(red.save(iconPath, "PNG"));
+
+    const QImage replaced = UiIcons::iconFor(QStringLiteral("play"), Qt::white, 64)
+                               .pixmap(64, 64)
+                               .toImage();
+    QVERIFY(!replaced.isNull());
+    // 内置 play 三角形四周是透明的；整块红色说明确实用了外部文件。
+    QCOMPARE(replaced.pixelColor(0, 0), QColor(255, 0, 0));
+
+    QVERIFY(QFile::remove(iconPath));
+    const QImage fallback = UiIcons::iconFor(QStringLiteral("play"), Qt::white, 64)
+                                .pixmap(64, 64)
+                                .toImage();
+    QCOMPARE(fallback.pixelColor(0, 0).alpha(), 0);
 }
 
 void UiLogicTest::comboPopupUsesDarkPaletteInsteadOfSystemWhite()

@@ -8,10 +8,10 @@
 class QAbstractButton;
 
 /// 播放控制图标：内置图标由 QPainter 按当前主题色绘制，用户可在程序目录
-/// icons/ 或 Data/icons/ 放同名文件覆盖，也可用 Data/ui-icons.json 指定路径。
+/// resources/icons/ 放同名文件覆盖，也可用 resources/ui-icons.json 指定路径。
 namespace UiIcons {
 
-/// 外部自定义图标目录（仅用于文档/诊断，不强制创建）。
+/// 外部自定义图标目录（发布包随附，仅用于文档/诊断，不强制创建）。
 QString externalIconDir();
 QString configPath();
 
