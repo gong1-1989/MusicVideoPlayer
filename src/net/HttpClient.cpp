@@ -251,9 +251,9 @@ void HttpClient::fetch(const QUrl &url, const QByteArray &range,
 /// @brief 流式获取：响应头到达即回调，供音视频边下边播，不设置响应体上限。
 void HttpClient::stream(const QUrl &url, const QByteArray &range,
                         const QHash<QString, QString> &headers, const ReplyHandler &onReady,
-                        const QUrl &sourceOrigin)
+                        const QUrl &sourceOrigin, const CreatedHandler &onCreated)
 {
-    fetchInternal(url, range, headers, onReady, 0, true, 0, sourceOrigin);
+    fetchInternal(url, range, headers, onReady, 0, true, 0, sourceOrigin, onCreated);
 }
 
 /// @brief 把响应登记进活动集合，挂接字节统计与上限检查。
@@ -320,7 +320,8 @@ void HttpClient::abortAll()
 void HttpClient::fetchInternal(const QUrl &url, const QByteArray &range,
                                const QHash<QString, QString> &headers,
                                const ReplyHandler &onReady, int hop, bool deliverOnHeaders,
-                               qint64 maxBytes, const QUrl &sourceOrigin)
+                               qint64 maxBytes, const QUrl &sourceOrigin,
+                               const CreatedHandler &onCreated)
 {
     if (hop > kMaxRedirects || !NetworkAddressPolicy::isHttpMediaUrl(url)) {
         MVP_LOG_WARNING(lcHttp) << "重定向链被拒绝：" << redactUrl(url) << "第" << hop << "跳";
@@ -349,11 +350,13 @@ void HttpClient::fetchInternal(const QUrl &url, const QByteArray &range,
     MVP_LOG_DEBUG(lcHttp) << "拉取" << redactUrl(url) << "分段" << range << "第" << hop << "跳";
 
     QNetworkReply *reply = trackReply(m_nam->get(request), maxBytes);
+    if (reply != nullptr && onCreated)
+        onCreated(reply);
     auto delivered = std::make_shared<bool>(false);
 
     connect(reply, &QNetworkReply::metaDataChanged, this,
-            [this, reply, url, range, headers, onReady, hop, delivered, deliverOnHeaders,
-             maxBytes, sourceOrigin] {
+            [this, reply, url, range, headers, onReady, onCreated, hop, delivered,
+             deliverOnHeaders, maxBytes, sourceOrigin] {
         if (*delivered)
             return;
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -381,7 +384,7 @@ void HttpClient::fetchInternal(const QUrl &url, const QByteArray &range,
         MVP_LOG_INFO(lcHttp) << "重定向" << status << redactUrl(url) << "->" << redactUrl(next);
         const QHash<QString, QString> nextHeaders = headersForRedirect(headers, url, next);
         fetchInternal(next, range, nextHeaders, onReady, hop + 1, deliverOnHeaders,
-                      maxBytes, sourceOrigin);
+                      maxBytes, sourceOrigin, onCreated);
     });
 
     connect(reply, &QNetworkReply::finished, this,

@@ -58,18 +58,29 @@ void HlsPreloadMigrator::start()
 
 void HlsPreloadMigrator::abort()
 {
-    if (m_done && m_replies.isEmpty())
+    if (m_done && m_replies.isEmpty() && m_inFlight.isEmpty())
         return;
     MVP_LOG_DEBUG(lcHlsPreloadMigrator) << "中止旧 HLS 预加载缓存迁移" << m_trackPath;
     m_aborted = true;
     m_done = true;
-    for (const QPointer<QNetworkReply> &reply : std::as_const(m_replies)) {
+    // 先摘表再 abort：abort() 会同步发 finished，回调里可能再次修改
+    // m_inFlight；直接遍历原容器会导致迭代器失效。
+    const QList<QPointer<QNetworkReply>> replies = m_replies;
+    const QList<QPointer<QNetworkReply>> inFlight = m_inFlight;
+    m_replies.clear();
+    m_inFlight.clear();
+    for (const QPointer<QNetworkReply> &reply : replies) {
         if (!reply.isNull()) {
             reply->abort();
             reply->deleteLater();
         }
     }
-    m_replies.clear();
+    for (const QPointer<QNetworkReply> &reply : inFlight) {
+        if (!reply.isNull()) {
+            reply->abort();
+            reply->deleteLater();
+        }
+    }
     m_active = 0;
 }
 
@@ -86,7 +97,8 @@ void HlsPreloadMigrator::fetchNext()
         QPointer<HlsPreloadMigrator> self(this);
         const QHash<QString, QString> headers =
             HeaderPolicy::sanitizedForTarget(url, m_headers, m_origin);
-        // HttpClient::stream 是异步接口，返回 void；reply 只能在回调里拿到。
+        // HttpClient::stream 是异步接口；onCreated 在每一跳请求创建后回调，
+        // 用它登记在途 reply，取消时才能主动 abort，而不是等迟到响应。
         // 先占用并发槽位，回调 onReply 再递减，避免同步/异步实现差异漏记。
         ++m_active;
         m_http->stream(
@@ -103,9 +115,17 @@ void HlsPreloadMigrator::fetchNext()
                     }
                     return;
                 }
+                for (int i = self->m_inFlight.size() - 1; i >= 0; --i) {
+                    if (self->m_inFlight.at(i).data() == ready)
+                        self->m_inFlight.removeAt(i);
+                }
                 self->onReply(ready, index);
             },
-            m_origin);
+            m_origin,
+            [self](QNetworkReply *created) {
+                if (!self.isNull() && created != nullptr)
+                    self->m_inFlight.append(created);
+            });
     }
 }
 
@@ -192,13 +212,22 @@ void HlsPreloadMigrator::fail(const QString &error)
     m_done = true;
     MVP_LOG_WARNING(lcHlsPreloadMigrator) << "旧 HLS 预加载缓存迁移失败" << error
                                           << m_trackPath;
-    for (const QPointer<QNetworkReply> &reply : std::as_const(m_replies)) {
+    const QList<QPointer<QNetworkReply>> replies = m_replies;
+    const QList<QPointer<QNetworkReply>> inFlight = m_inFlight;
+    m_replies.clear();
+    m_inFlight.clear();
+    for (const QPointer<QNetworkReply> &reply : replies) {
         if (!reply.isNull()) {
             reply->abort();
             reply->deleteLater();
         }
     }
-    m_replies.clear();
+    for (const QPointer<QNetworkReply> &reply : inFlight) {
+        if (!reply.isNull()) {
+            reply->abort();
+            reply->deleteLater();
+        }
+    }
     m_active = 0;
     if (!m_aborted && m_callback)
         m_callback(false, {}, error);
@@ -212,6 +241,7 @@ void HlsPreloadMigrator::finish()
     // 探测成功时 reply 已 deleteLater，但 QPointer 条目仍占着列表；
     // 迁移结束后立即释放，避免长列表跟随对象一起留在内存里。
     m_replies.clear();
+    m_inFlight.clear();
     m_active = 0;
 
     qint64 offset = 0;

@@ -23,6 +23,8 @@ class HttpClient : public QObject
 
 public:
     using ReplyHandler = std::function<void(QNetworkReply *)>;
+    /// 每一跳请求创建后的通知，用于需要主动中止在途请求的调用方。
+    using CreatedHandler = std::function<void(QNetworkReply *)>;
 
     explicit HttpClient(QObject *parent = nullptr);
 
@@ -52,9 +54,11 @@ public:
 
     /// 与 fetch 相同，但在最终响应头到达时立即回调，正文仍可继续 readyRead。
     /// 用于流式代理/下载；调用方负责连接 readyRead、finished 并 deleteLater。
+    /// onCreated 在每一跳请求创建后立即回调，便于调用方在取消时主动 abort。
     void stream(const QUrl &url, const QByteArray &range,
                 const QHash<QString, QString> &headers, const ReplyHandler &onReady,
-                const QUrl &sourceOrigin = QUrl());
+                const QUrl &sourceOrigin = QUrl(),
+                const CreatedHandler &onCreated = {});
 
     /// 给一个已经在跑的 reply 追加接收上限。流式接口在识别出“这是播放列表”
     /// 之后用它，避免把 m3u8 当音视频无限缓冲。
@@ -77,7 +81,8 @@ private:
     void fetchInternal(const QUrl &url, const QByteArray &range,
                        const QHash<QString, QString> &headers,
                        const ReplyHandler &onReady, int hop, bool deliverOnHeaders,
-                       qint64 maxBytes, const QUrl &sourceOrigin);
+                       qint64 maxBytes, const QUrl &sourceOrigin,
+                       const CreatedHandler &onCreated = {});
     QNetworkReply *trackReply(QNetworkReply *reply, qint64 maxBytes = 0);
 
     QNetworkAccessManager *m_nam;

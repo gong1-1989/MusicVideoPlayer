@@ -56,6 +56,9 @@ private:
 
     QList<qint64> m_sizes;
     QList<QPointer<QNetworkReply>> m_replies;
+    // 已发出、尚未回到 onReply 的每一跳 reply。abort()/fail() 必须主动
+    // 掐断它们，否则取消瞬间的请求会一直占着共享 HttpClient。
+    QList<QPointer<QNetworkReply>> m_inFlight;
     int m_nextIndex = 0;
     int m_active = 0;
     bool m_aborted = false;
