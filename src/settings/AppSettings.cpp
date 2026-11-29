@@ -36,7 +36,6 @@ const char kSidebarWidth[] = "ui/sidebarWidth";
 const char kControlsAutoHide[] = "ui/controlsAutoHide";
 const char kShortcutPrefix[] = "shortcuts/";
 const char kUpdateAutoCheck[] = "update/autoCheck";
-const char kUpdateMirrorManifestUrls[] = "update/mirrorManifestUrls";
 const char kUpdateSkippedVersion[] = "update/skippedVersion";
 const char kUpdateChannel[] = "update/channel";
 const char kDefaultUpdateManifestUrl[] =
@@ -415,9 +414,8 @@ void setShortcut(const QString &actionId, const QString &sequence)
     settings().setValue(QLatin1String(kShortcutPrefix) + actionId, sequence);
 }
 
-/// @brief 官方更新清单地址列表。
-/// @return 默认 GitHub Releases；构建时配置了 MVP_UPDATE_OFFICIAL_MIRROR_URL
-///         则追加一个自有对象存储的官方备份。该列表不接受用户界面修改。
+/// @brief 官方更新清单地址列表；不接受界面写入。
+/// @return 默认 GitHub 清单；若构建时配置了官方备份，再追加该地址。
 QStringList updateOfficialManifestUrls()
 {
     QStringList urls;
@@ -426,32 +424,6 @@ QStringList updateOfficialManifestUrls()
     if (!mirror.isEmpty() && !urls.contains(mirror))
         urls.append(mirror);
     return urls;
-}
-
-/// @brief 用户新增的下载镜像清单地址。
-/// @return 去重、去空后的 HTTPS 列表；镜像不参与版本决策。
-QStringList updateMirrorManifestUrls()
-{
-    QStringList result;
-    const QStringList stored =
-        settings().value(QLatin1String(kUpdateMirrorManifestUrls)).toStringList();
-    for (const QString &text : stored) {
-        const QString trimmed = text.trimmed();
-        if (!trimmed.isEmpty() && !result.contains(trimmed))
-            result.append(trimmed);
-    }
-    return result;
-}
-
-void setUpdateMirrorManifestUrls(const QStringList &urls)
-{
-    QStringList cleaned;
-    for (const QString &text : urls) {
-        const QString trimmed = text.trimmed();
-        if (!trimmed.isEmpty() && !cleaned.contains(trimmed))
-            cleaned.append(trimmed);
-    }
-    settings().setValue(QLatin1String(kUpdateMirrorManifestUrls), cleaned);
 }
 
 bool updateAutoCheck()

@@ -2,6 +2,7 @@
 #define DOWNLOADMANAGER_H
 
 #include "download/DownloadJob.h"
+#include "util/TransferRate.h"
 
 #include <QHash>
 #include <QObject>
@@ -168,13 +169,8 @@ private:
     QTimer *m_saveTimer = nullptr;
     QTimer *m_notifyTimer = nullptr;
     QTimer *m_speedTimer = nullptr;
-    /// 单任务速度采样状态：上次采样时间/累计字节，用于计算相邻采样的增量。
-    struct SpeedState
-    {
-        qint64 lastMs = 0;
-        qint64 lastBytes = 0;
-    };
-    QHash<QString, SpeedState> m_speedStates;
+    /// 单任务速度采样状态；复用统一的速度平滑算法，更新下载也使用同一实现。
+    QHash<QString, TransferRate> m_speedStates;
     QTimer *m_chunkCopyTimer = nullptr;
     QTimer *m_cacheCleanupTimer = nullptr;
     QString m_statePath;

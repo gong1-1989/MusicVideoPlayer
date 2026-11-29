@@ -93,10 +93,6 @@ void setRemovePlaybackCacheAfterDownload(bool enabled);
 /// 更新包信任根交给用户输入。默认 GitHub Releases；可用 CMake 变量
 /// MVP_UPDATE_OFFICIAL_MIRROR_URL 追加一个自有对象存储的官方备份地址。
 QStringList updateOfficialManifestUrls();
-/// 用户新增的下载镜像清单地址。它们只在下载阶段提供同一份安装包，
-/// 不能替代官方清单决定版本号或 SHA-256。
-QStringList updateMirrorManifestUrls();
-void setUpdateMirrorManifestUrls(const QStringList &urls);
 /// 启动后是否自动检查更新，默认开启。
 bool updateAutoCheck();
 void setUpdateAutoCheck(bool enabled);

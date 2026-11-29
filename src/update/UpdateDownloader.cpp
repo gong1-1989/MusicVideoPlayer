@@ -1,10 +1,10 @@
 #include "update/UpdateDownloader.h"
 
 #include "net/HttpClient.h"
-#include "net/NetLimits.h"
 #include "storage/StoragePaths.h"
 #include "update/UpdateManifest.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QLoggingCategory>
@@ -77,8 +77,7 @@ UpdateDownloader::~UpdateDownloader()
         m_file.close();
 }
 
-void UpdateDownloader::start(const UpdateManifest &official,
-                             const QStringList &mirrorManifestUrls)
+void UpdateDownloader::start(const UpdateManifest &official)
 {
     cancel();
 
@@ -86,25 +85,16 @@ void UpdateDownloader::start(const UpdateManifest &official,
     m_error.clear();
     m_failures.clear();
     m_candidates.clear();
-    m_mirrorManifestUrls.clear();
     m_sourceIndex = 0;
-    m_mirrorIndex = 0;
     m_finishing = false;
     m_localPath.clear();
     m_expectedSize = official.package.size;
+    m_rate.reset();
 
     for (const QUrl &url : official.downloadUrls()) {
         const QString text = url.toString(QUrl::FullyEncoded);
         if (UpdateManifest::isSecureUrl(url) && !m_candidates.contains(text))
             m_candidates.append(text);
-    }
-    for (const QString &text : mirrorManifestUrls) {
-        const QUrl url(text.trimmed());
-        if (!UpdateManifest::isSecureUrl(url))
-            continue;
-        const QString normalized = url.toString(QUrl::FullyEncoded);
-        if (!m_mirrorManifestUrls.contains(normalized))
-            m_mirrorManifestUrls.append(normalized);
     }
 
     if (m_expectedSize <= 0 || official.package.sha256.isEmpty()) {
@@ -128,7 +118,7 @@ void UpdateDownloader::start(const UpdateManifest &official,
     // 上次启动更新助手失败后重试时，已经校验完成的 package.zip 直接复用，
     // 不再重新下载；哈希不一致才删除重下。
     if (QFileInfo(m_localPath).size() == m_expectedSize && verifyLocalPackage()) {
-        emit progress(m_expectedSize, m_expectedSize);
+        emit progress(m_expectedSize, m_expectedSize, 0);
         setState(State::Ready);
         emit finished(true, m_localPath, QString());
         return;
@@ -141,6 +131,7 @@ void UpdateDownloader::start(const UpdateManifest &official,
     } else if (existing == m_expectedSize) {
         // 上一次已经下完但没来得及安装，先验证现有文件，不再重复下载。
         if (preparePartFile(existing, &m_error)) {
+            emit progress(m_expectedSize, m_expectedSize, 0);
             setState(State::Verifying);
             completeVerification();
             return;
@@ -148,7 +139,7 @@ void UpdateDownloader::start(const UpdateManifest &official,
         resetPartFile();
     }
 
-    emit progress(0, m_expectedSize);
+    emit progress(0, m_expectedSize, 0);
     tryNextSource();
 }
 
@@ -158,8 +149,7 @@ void UpdateDownloader::cancel()
         || m_state == State::Cancelled) {
         return;
     }
-    const bool active = m_state == State::Resolving
-        || m_state == State::Downloading
+    const bool active = m_state == State::Downloading
         || m_state == State::Verifying;
     closeReply();
     if (m_file.isOpen())
@@ -187,11 +177,7 @@ void UpdateDownloader::tryNextSource()
     }
 
     if (m_sourceIndex >= m_candidates.size()) {
-        if (m_mirrorIndex < m_mirrorManifestUrls.size()) {
-            resolveNextMirror();
-            return;
-        }
-        m_error = QStringLiteral("所有更新下载源均不可用：%1")
+        m_error = QStringLiteral("所有官方下载源均不可用：%1")
                       .arg(m_failures.isEmpty() ? QStringLiteral("没有可用地址")
                                                 : m_failures.join(QStringLiteral("；")));
         setState(State::Failed);
@@ -209,101 +195,6 @@ void UpdateDownloader::tryNextSource()
     }
 
     startCandidate(url);
-}
-
-void UpdateDownloader::resolveNextMirror()
-{
-    if (m_mirrorIndex >= m_mirrorManifestUrls.size()) {
-        tryNextSource();
-        return;
-    }
-
-    if (m_http == nullptr) {
-        m_failures.append(QStringLiteral("HTTP 客户端未初始化"));
-        ++m_mirrorIndex;
-        resolveNextMirror();
-        return;
-    }
-
-    const QUrl url(m_mirrorManifestUrls.at(m_mirrorIndex));
-    ++m_mirrorIndex;
-    setState(State::Resolving);
-    qCInfo(lcUpdateDownload) << "解析用户镜像清单：" << HttpClient::redactUrl(url);
-
-    QPointer<UpdateDownloader> guard(this);
-    m_http->fetch(
-        url, QByteArray(), QHash<QString, QString>(),
-        [guard, url](QNetworkReply *reply) {
-            if (guard.isNull()) {
-                if (reply != nullptr)
-                    reply->deleteLater();
-                return;
-            }
-            if (guard->m_state != State::Resolving) {
-                if (reply != nullptr)
-                    reply->deleteLater();
-                return;
-            }
-
-            auto reject = [guard, url](const QString &reason) {
-                if (guard.isNull())
-                    return;
-                guard->m_failures.append(QStringLiteral("%1：%2")
-                                             .arg(url.host().isEmpty() ? url.toString()
-                                                                       : url.host(),
-                                                  reason));
-                guard->resolveNextMirror();
-            };
-
-            if (reply == nullptr) {
-                reject(QStringLiteral("请求失败"));
-                return;
-            }
-            if (!HttpClient::isHttpSuccess(reply)) {
-                reject(HttpClient::describeError(reply));
-                reply->deleteLater();
-                return;
-            }
-            // HttpClient 为兼容部分媒体站会手动跟随 https→http 重定向；
-            // 更新清单不能降级到明文，否则镜像校验和版本判断都可被中间人篡改。
-            if (!UpdateManifest::isSecureUrl(reply->url())) {
-                reject(QStringLiteral("镜像清单被重定向到非 HTTPS 地址"));
-                reply->deleteLater();
-                return;
-            }
-
-            bool exceeded = false;
-            const QByteArray body =
-                HttpClient::readAllLimited(reply, NetLimits::kJsonBytes, &exceeded);
-            reply->deleteLater();
-            if (exceeded) {
-                reject(QStringLiteral("镜像清单超过大小上限"));
-                return;
-            }
-
-            UpdateManifest parsed;
-            QString parseError;
-            if (!parsed.parse(body, &parseError)) {
-                reject(parseError);
-                return;
-            }
-            if (!parsed.sameReleaseAs(guard->m_official)) {
-                reject(QStringLiteral("镜像清单的版本/大小/SHA-256 与官方清单不一致"));
-                return;
-            }
-
-            for (const QUrl &candidate : parsed.downloadUrls()) {
-                const QString text = candidate.toString(QUrl::FullyEncoded);
-                if (UpdateManifest::isSecureUrl(candidate)
-                    && !guard->m_candidates.contains(text)) {
-                    guard->m_candidates.append(text);
-                }
-            }
-            qCInfo(lcUpdateDownload) << "镜像清单校验通过，新增"
-                                     << parsed.downloadUrls().size() << "个候选地址";
-            guard->tryNextSource();
-        },
-        NetLimits::kJsonBytes);
 }
 
 void UpdateDownloader::startCandidate(const QUrl &url)
@@ -334,7 +225,8 @@ void UpdateDownloader::startCandidate(const QUrl &url)
     }
 
     m_received = offset;
-    emit progress(m_received, m_expectedSize);
+    m_rate.reset();
+    emit progress(m_received, m_expectedSize, 0);
     qCInfo(lcUpdateDownload) << "开始下载更新包：" << HttpClient::redactUrl(url)
                              << "已有" << offset << "字节，共" << m_expectedSize << "字节";
 
@@ -423,6 +315,7 @@ void UpdateDownloader::handleReply(QNetworkReply *reply, qint64 offset)
             }
             m_hash = QCryptographicHash(QCryptographicHash::Sha256);
             offset = 0;
+            m_rate.reset();
             qCInfo(lcUpdateDownload) << "下载源忽略 Range，改为整包重下";
         }
         m_received = 0;
@@ -467,7 +360,8 @@ void UpdateDownloader::writeAvailable()
         }
         m_hash.addData(chunk);
         m_received += chunk.size();
-        emit progress(m_received, m_expectedSize);
+        m_rate.sample(m_received, QDateTime::currentMSecsSinceEpoch());
+        emit progress(m_received, m_expectedSize, m_rate.bytesPerSecond());
     }
 }
 
@@ -553,6 +447,7 @@ void UpdateDownloader::completeVerification()
         QFile::remove(m_partPath);
         m_hash = QCryptographicHash(QCryptographicHash::Sha256);
         m_received = 0;
+        m_rate.reset();
         m_failures.append(QStringLiteral("SHA-256 校验失败"));
         ++m_sourceIndex;
         tryNextSource();
@@ -606,6 +501,7 @@ void UpdateDownloader::resetPartFile()
     QFile::remove(m_partPath);
     m_hash = QCryptographicHash(QCryptographicHash::Sha256);
     m_received = 0;
+    m_rate.reset();
 }
 
 bool UpdateDownloader::preparePartFile(qint64 offset, QString *error)

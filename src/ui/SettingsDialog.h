@@ -44,6 +44,7 @@ private:
     void refreshSourcesLabel();
     void openSourceManager();
     void openShortcutSettings();
+    void openLicensesFolder();
 
     Ui::SettingsDialog *ui;
     SourceRegistry *m_registry = nullptr;

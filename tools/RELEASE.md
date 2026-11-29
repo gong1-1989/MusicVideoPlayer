@@ -72,6 +72,7 @@ $env:MVP_NINJA = 'C:\Qt\Tools\Ninja\ninja.exe'
 
 `MirrorBaseUrl` 只写入 `package.mirrors`，作为安装包下载镜像；`OfficialMirrorUrl`
 会编译进程序，GitHub 清单不可达时用它判断版本。两者都必须是 HTTPS。
+程序运行期不再提供界面输入自定义镜像，发布时固定下来的地址就是唯一入口。
 
 ## 上传 GitHub Release
 
@@ -85,7 +86,8 @@ $env:MVP_NINJA = 'C:\Qt\Tools\Ninja\ninja.exe'
    可访问，且 `package.url` 指向本次 ZIP。
 
 对象存储镜像需要同样上传 ZIP 和 `latest.json`；`latest.json` 的版本、包大小和
-SHA-256 必须与 GitHub 清单完全一致，否则程序只把它当下载镜像，不会采信它的版本判断。
+SHA-256 必须与 GitHub 清单完全一致，否则程序不会采信它的版本判断。镜像地址只
+在构建或发布清单中固定，不通过程序界面添加。
 
 ## 本地验证
 

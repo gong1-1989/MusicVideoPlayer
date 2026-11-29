@@ -1288,44 +1288,11 @@ void DownloadManager::sampleTransferSpeeds()
 /// @return 任务速度字段是否发生变化。
 bool DownloadManager::noteTransferSample(DownloadJob &job, qint64 bytes, qint64 nowMs)
 {
-    SpeedState &state = m_speedStates[job.id];
-    if (state.lastMs == 0 || bytes < state.lastBytes) {
-        // 首次采样，或任务重置/续传点回退；只记录基线，不产生速度。
-        state.lastMs = nowMs;
-        state.lastBytes = bytes;
-        if (job.bytesPerSecond != 0) {
-            job.bytesPerSecond = 0;
-            return true;
-        }
+    TransferRate &state = m_speedStates[job.id];
+    state.sample(bytes, nowMs);
+    if (job.bytesPerSecond == state.bytesPerSecond())
         return false;
-    }
-
-    const qint64 elapsedMs = nowMs - state.lastMs;
-    if (bytes == state.lastBytes) {
-        // 连续 5 秒没有任何新写入，认为传输已停住；保留太久会把旧速度
-        // 当成实时速度展示。
-        if (elapsedMs >= 5000 && job.bytesPerSecond != 0) {
-            job.bytesPerSecond = 0;
-            state.lastMs = nowMs;
-            return true;
-        }
-        return false;
-    }
-
-    // 网络 readyRead 可能在几毫秒内连续触发；不足 250ms 的采样先累积，
-    // 否则速度会在小分块之间剧烈跳动。
-    if (elapsedMs < 250)
-        return false;
-
-    const double instant = double(bytes - state.lastBytes) * 1000.0 / double(elapsedMs);
-    const qint64 next = job.bytesPerSecond > 0
-        ? qint64(double(job.bytesPerSecond) * 0.6 + instant * 0.4)
-        : qint64(instant);
-    state.lastMs = nowMs;
-    state.lastBytes = bytes;
-    if (next == job.bytesPerSecond)
-        return false;
-    job.bytesPerSecond = next;
+    job.bytesPerSecond = state.bytesPerSecond();
     return true;
 }
 

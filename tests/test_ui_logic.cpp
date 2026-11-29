@@ -25,6 +25,7 @@
 #include <QComboBox>
 #include <QDir>
 #include <QFile>
+#include <QFrame>
 #include <QImage>
 #include <QLineEdit>
 #include <QListView>
@@ -631,9 +632,20 @@ void UiLogicTest::settingsDialogUsesPagedTabs()
     QCOMPARE(tabs->tabText(4), QStringLiteral("系统信息"));
     QVERIFY(dialog.findChild<QWidget *>(QStringLiteral("page_update")) != nullptr);
     QVERIFY(dialog.findChild<QWidget *>(QStringLiteral("page_system_info")) != nullptr);
+    // 系统信息页必须随包提供资源与版权入口。
+    QVERIFY(dialog.findChild<QLabel *>(QStringLiteral("label_licensesBody")) != nullptr);
+    QPushButton *openLicenses = dialog.findChild<QPushButton *>(
+        QStringLiteral("btn_openLicenses"));
+    QVERIFY(openLicenses != nullptr);
+    QCOMPARE(openLicenses->text(), QStringLiteral("打开许可证目录"));
     // 更新页必须已经装配成可用控件，而不是原来那个禁用占位按钮。
     UpdateSettingsWidget *updatePage = dialog.findChild<UpdateSettingsWidget *>();
     QVERIFY(updatePage != nullptr);
+    // 运行期自定义镜像入口已整体移除，只保留构建期固定的官方清单源。
+    QVERIFY(updatePage->findChild<QWidget *>(QStringLiteral("list_updateMirrors"))
+            == nullptr);
+    QVERIFY(updatePage->findChild<QWidget *>(QStringLiteral("edit_updateMirror"))
+            == nullptr);
     QPushButton *checkUpdate = updatePage->findChild<QPushButton *>(
         QStringLiteral("btn_checkUpdate"));
     QVERIFY(checkUpdate != nullptr);

@@ -12,8 +12,11 @@
 #include "ui/UpdateSettingsWidget.h"
 #include "ui_SettingsDialog.h"
 
+#include <QCoreApplication>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QFrame>
 #include <QLabel>
@@ -25,6 +28,7 @@
 #include <QScreen>
 #include <QScrollArea>
 #include <QStyle>
+#include <QUrl>
 #include <QVBoxLayout>
 
 Q_LOGGING_CATEGORY(lcSettings, "mvp.settings")
@@ -42,7 +46,8 @@ SettingsDialog::SettingsDialog(SourceRegistry *registry, HttpClient *http, QWidg
     ui->setupUi(this);
     // 卡片放在选项卡的滚动容器里时，半透明背景需要显式开启 styled background 才会绘制
     QFrame *cards[] = {ui->card_appearance, ui->card_layout, ui->card_window,
-                       ui->card_behavior, ui->card_sources, ui->card_about};
+                       ui->card_behavior, ui->card_sources, ui->card_about,
+                       ui->card_licenses};
     for (QFrame *card : cards) {
         card->setAttribute(Qt::WA_StyledBackground, true);
         // setWidget 会在 retranslateUi 之前先 polish 子控件，此时对象名还是旧值。
@@ -203,6 +208,8 @@ void SettingsDialog::bindUi()
             &SettingsDialog::openSourceManager);
     connect(ui->btn_shortcuts, &QPushButton::clicked, this,
             &SettingsDialog::openShortcutSettings);
+    connect(ui->btn_openLicenses, &QPushButton::clicked, this,
+            &SettingsDialog::openLicensesFolder);
     connect(m_browseDownloadDir, &QPushButton::clicked, this, [this] {
         const QString dir = QFileDialog::getExistingDirectory(
             this, tr("选择默认下载目录"), m_downloadDir->text());
@@ -333,6 +340,27 @@ void SettingsDialog::openShortcutSettings()
     if (dialog.exec() == QDialog::Accepted) {
         m_stagedShortcuts = dialog.bindings();
         m_shortcutsDirty = true;
+    }
+}
+
+/// @brief 打开随发布包提供的许可证目录。
+/// @note 源码构建目录通常没有 licenses/；此时给出明确路径提示，不伪造文件。
+void SettingsDialog::openLicensesFolder()
+{
+    const QString directory =
+        QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("licenses"));
+    if (!QFileInfo(directory).isDir()) {
+        QMessageBox::information(
+            this, tr("许可证目录不存在"),
+            tr("当前程序目录没有 licenses/ 目录。\n\n发布包会在该位置随附第三方许可证文本；"
+               "源码构建请从仓库 licenses/ 目录查看。\n\n预期路径：%1")
+                .arg(QDir::toNativeSeparators(directory)));
+        return;
+    }
+    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(directory))) {
+        QMessageBox::warning(this, tr("无法打开许可证目录"),
+                             tr("系统没有可用的文件管理器，请手动访问：\n%1")
+                                 .arg(QDir::toNativeSeparators(directory)));
     }
 }
 

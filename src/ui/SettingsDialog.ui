@@ -636,7 +636,7 @@
           <string>label_hint</string>
          </property>
          <property name="text">
-          <string>更新页由 UpdateSettingsWidget 在运行时装配，包含检查状态、更新说明和下载镜像管理。</string>
+          <string>更新页由 UpdateSettingsWidget 在运行时装配，包含检查状态、更新说明和官方下载源。</string>
          </property>
          <property name="wordWrap">
           <bool>true</bool>
@@ -803,6 +803,73 @@
              </property>
              <property name="wordWrap">
               <bool>true</bool>
+             </property>
+            </widget>
+           </item>
+          </layout>
+         </widget>
+        </item>
+        <item>
+         <widget class="QFrame" name="card_licenses">
+          <property name="objectName">
+           <string>settingsCard</string>
+          </property>
+          <property name="frameShape">
+           <enum>QFrame::NoFrame</enum>
+          </property>
+          <layout class="QVBoxLayout" name="layout_licensesCard">
+           <property name="spacing">
+            <number>10</number>
+           </property>
+           <property name="leftMargin">
+            <number>18</number>
+           </property>
+           <property name="topMargin">
+            <number>14</number>
+           </property>
+           <property name="rightMargin">
+            <number>18</number>
+           </property>
+           <property name="bottomMargin">
+            <number>16</number>
+           </property>
+           <item>
+            <widget class="QLabel" name="label_licensesTitle">
+             <property name="objectName">
+              <string>label_sectionTitle</string>
+             </property>
+             <property name="text">
+              <string>资源与版权</string>
+             </property>
+            </widget>
+           </item>
+           <item>
+            <widget class="QLabel" name="label_licensesBody">
+             <property name="text">
+              <string>应用本体：Copyright © 2026 gong1-1989。未另行声明部分保留所有权利。&#10;第三方组件：Qt 6（LGPL-3.0）、FFmpeg（LGPL-3.0）、miniz（MIT）。</string>
+             </property>
+             <property name="wordWrap">
+              <bool>true</bool>
+             </property>
+            </widget>
+           </item>
+           <item>
+            <widget class="QLabel" name="label_licensesHint">
+             <property name="objectName">
+              <string>label_hint</string>
+             </property>
+             <property name="text">
+              <string>完整许可证文本随发布包放在 licenses/ 目录；源码构建环境可能没有该目录。</string>
+             </property>
+             <property name="wordWrap">
+              <bool>true</bool>
+             </property>
+            </widget>
+           </item>
+           <item>
+            <widget class="QPushButton" name="btn_openLicenses">
+             <property name="text">
+              <string>打开许可证目录</string>
              </property>
             </widget>
            </item>

@@ -70,6 +70,8 @@ qt_add_library(mvp_core STATIC
     src/util/SecretStore.cpp
     src/util/TimeFormat.h
     src/util/TimeFormat.cpp
+    src/util/TransferRate.h
+    src/util/TransferRate.cpp
     src/net/HttpClient.h
     src/net/HttpClient.cpp
     src/net/MediaPageResolver.h
@@ -428,7 +430,7 @@ add_executable(mvp_updater WIN32
     third_party/miniz/miniz_zip.c
 )
 target_include_directories(mvp_updater PRIVATE third_party/miniz)
-target_link_libraries(mvp_updater PRIVATE bcrypt shell32)
+target_link_libraries(mvp_updater PRIVATE bcrypt shell32 comctl32)
 # 更新助手从 Data/update 的临时副本运行；用 -static 把 C/C++ 运行库和
 # winpthread 全部静态链接，发布包里无需再为它额外准备 MinGW DLL。
 if(MINGW)
@@ -446,6 +448,8 @@ install(TARGETS MusicVideoPlayer source-probe-cli mvp_updater
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
+# 发布包随附 Qt/FFmpeg/miniz 的许可证文本；源码构建不会自动复制到构建目录。
+install(DIRECTORY licenses DESTINATION .)
 
 if(MVP_INSTALL_TESTS AND BUILD_TESTING)
     install(TARGETS mvp_tests mvp_integration mvp_storage_tests mvp_ui_tests mvp_update_tests

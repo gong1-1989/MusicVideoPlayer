@@ -5,15 +5,12 @@
 #include "update/UpdateDownloader.h"
 #include "update/UpdateInstallLauncher.h"
 
-#include <QAbstractItemView>
 #include <QCheckBox>
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QLineEdit>
-#include <QListWidget>
 #include <QMessageBox>
 #include <QProgressBar>
 #include <QPushButton>
@@ -34,6 +31,17 @@ QString formatBytes(qint64 bytes)
     if (mb >= 1024.0)
         return QStringLiteral("%1 GB").arg(QString::number(mb / 1024.0, 'f', 2));
     return QStringLiteral("%1 MB").arg(QString::number(mb, 'f', mb >= 100.0 ? 0 : 1));
+}
+
+QString formatRate(qint64 bytesPerSecond)
+{
+    if (bytesPerSecond <= 0)
+        return QStringLiteral("--");
+    if (bytesPerSecond < 1024)
+        return QStringLiteral("%1 B/s").arg(bytesPerSecond);
+    if (bytesPerSecond < 1024LL * 1024)
+        return QStringLiteral("%1 KB/s").arg(bytesPerSecond / 1024.0, 0, 'f', 1);
+    return QStringLiteral("%1 MB/s").arg(bytesPerSecond / (1024.0 * 1024.0), 0, 'f', 2);
 }
 
 QFrame *createCard()
@@ -146,12 +154,12 @@ void UpdateSettingsWidget::buildUi()
 
     root->addWidget(statusCard);
 
-    // ------------------------------------------------------------ 镜像卡
+    // ------------------------------------------------------------ 官方镜像卡
     QFrame *mirrorCard = createCard();
     auto *mirrorLayout = new QVBoxLayout(mirrorCard);
     applyCardLayout(mirrorLayout);
 
-    auto *mirrorTitle = new QLabel(tr("下载镜像"));
+    auto *mirrorTitle = new QLabel(tr("官方下载源"));
     mirrorTitle->setObjectName(QStringLiteral("label_sectionTitle"));
     mirrorLayout->addWidget(mirrorTitle);
 
@@ -162,40 +170,11 @@ void UpdateSettingsWidget::buildUi()
     mirrorLayout->addWidget(m_officialSources);
 
     auto *mirrorHint = new QLabel(
-        tr("自定义镜像只用于加速安装包下载，必须复用官方清单中的版本号和 SHA-256，"
-           "不能替代官方清单决定是否有新版本。若要让自有对象存储在 GitHub 不可达时"
-           "也能提供清单，需要把地址固化到构建配置 MVP_UPDATE_OFFICIAL_MIRROR_URL。"));
+        tr("下载地址来自已校验的官方更新清单；备用镜像在构建时固化，"
+           "界面上不提供自定义镜像输入，避免更新链路被第三方地址改写。"));
     mirrorHint->setObjectName(QStringLiteral("label_hint"));
     mirrorHint->setWordWrap(true);
     mirrorLayout->addWidget(mirrorHint);
-
-    m_mirrorList = new QListWidget;
-    m_mirrorList->setObjectName(QStringLiteral("list_updateMirrors"));
-    m_mirrorList->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_mirrorList->setMinimumHeight(84);
-    m_mirrorList->setToolTip(tr("这些地址只作为安装包下载镜像，不参与版本判断。"));
-    mirrorLayout->addWidget(m_mirrorList);
-
-    auto *editRow = new QHBoxLayout;
-    editRow->setSpacing(8);
-    m_mirrorEdit = new QLineEdit;
-    m_mirrorEdit->setObjectName(QStringLiteral("edit_updateMirror"));
-    m_mirrorEdit->setPlaceholderText(
-        tr("https://对象存储域名/路径/latest.json 或目录地址"));
-    m_mirrorEdit->setClearButtonEnabled(true);
-    m_addMirrorButton = new QPushButton(tr("添加"));
-    editRow->addWidget(m_mirrorEdit, 1);
-    editRow->addWidget(m_addMirrorButton);
-    mirrorLayout->addLayout(editRow);
-
-    auto *buttonRow = new QHBoxLayout;
-    buttonRow->setSpacing(8);
-    m_removeMirrorButton = new QPushButton(tr("删除选中"));
-    m_clearMirrorsButton = new QPushButton(tr("清空自定义"));
-    buttonRow->addWidget(m_removeMirrorButton);
-    buttonRow->addWidget(m_clearMirrorsButton);
-    buttonRow->addStretch(1);
-    mirrorLayout->addLayout(buttonRow);
 
     root->addWidget(mirrorCard);
     root->addStretch(1);
@@ -207,14 +186,6 @@ void UpdateSettingsWidget::buildUi()
     connect(m_cancelButton, &QPushButton::clicked, this, &UpdateSettingsWidget::cancelInstall);
     connect(m_openButton, &QPushButton::clicked, this, &UpdateSettingsWidget::openReleasePage);
     connect(m_skipButton, &QPushButton::clicked, this, &UpdateSettingsWidget::skipCurrentVersion);
-    connect(m_addMirrorButton, &QPushButton::clicked,
-            this, &UpdateSettingsWidget::addMirrorFromEditor);
-    connect(m_mirrorEdit, &QLineEdit::returnPressed,
-            this, &UpdateSettingsWidget::addMirrorFromEditor);
-    connect(m_removeMirrorButton, &QPushButton::clicked,
-            this, &UpdateSettingsWidget::removeSelectedMirror);
-    connect(m_clearMirrorsButton, &QPushButton::clicked,
-            this, &UpdateSettingsWidget::clearMirrors);
 }
 
 void UpdateSettingsWidget::loadValues()
@@ -228,10 +199,6 @@ void UpdateSettingsWidget::loadValues()
     m_officialSources->setText(
         tr("官方清单源（只读）：\n%1").arg(official.join(QStringLiteral("\n"))));
 
-    m_mirrorList->clear();
-    for (const QString &url : AppSettings::updateMirrorManifestUrls())
-        m_mirrorList->addItem(url);
-
     m_status->setText(tr("尚未检查更新。"));
     m_progress->setRange(0, 0);
     m_progress->setVisible(false);
@@ -243,106 +210,13 @@ void UpdateSettingsWidget::loadValues()
     m_notes->setVisible(false);
 }
 
-QString UpdateSettingsWidget::normalizeManifestUrl(const QString &text, QString *error) const
-{
-    if (error != nullptr)
-        error->clear();
-
-    const QString trimmed = text.trimmed();
-    if (trimmed.isEmpty()) {
-        if (error != nullptr)
-            *error = tr("请输入镜像地址。");
-        return QString();
-    }
-
-    QUrl url(trimmed);
-    if (!url.isValid() || url.scheme().compare(QStringLiteral("https"),
-                                              Qt::CaseInsensitive) != 0
-        || url.host().isEmpty()) {
-        if (error != nullptr)
-            *error = tr("镜像地址必须是合法的 HTTPS 绝对地址。");
-        return QString();
-    }
-    url.setFragment(QString());
-
-    QString path = url.path();
-    if (path.isEmpty())
-        path = QStringLiteral("/latest.json");
-    else if (path.endsWith(QLatin1Char('/')))
-        path += QStringLiteral("latest.json");
-    else if (!path.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive))
-        path += QStringLiteral("/latest.json");
-    url.setPath(path);
-    return url.toString(QUrl::FullyEncoded);
-}
-
-bool UpdateSettingsWidget::addMirrorFromEditor()
-{
-    QString error;
-    const QString url = normalizeManifestUrl(m_mirrorEdit->text(), &error);
-    if (url.isEmpty()) {
-        QMessageBox::warning(this, tr("镜像地址无效"), error);
-        return false;
-    }
-
-    for (int i = 0; i < m_mirrorList->count(); ++i) {
-        if (m_mirrorList->item(i)->text() == url) {
-            m_mirrorEdit->clear();
-            m_mirrorList->setCurrentRow(i);
-            return true;
-        }
-    }
-
-    m_mirrorList->addItem(url);
-    m_mirrorEdit->clear();
-    return true;
-}
-
-void UpdateSettingsWidget::removeSelectedMirror()
-{
-    QListWidgetItem *item = m_mirrorList->currentItem();
-    if (item == nullptr) {
-        QMessageBox::information(this, tr("未选择镜像"),
-                                 tr("请先在列表中选择要删除的镜像。"));
-        return;
-    }
-    delete m_mirrorList->takeItem(m_mirrorList->row(item));
-}
-
-void UpdateSettingsWidget::clearMirrors()
-{
-    if (m_mirrorList->count() == 0)
-        return;
-    const QMessageBox::StandardButton answer = QMessageBox::question(
-        this, tr("清空自定义镜像"),
-        tr("将删除全部自定义镜像地址，官方清单源不受影响。是否继续？"),
-        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-    if (answer == QMessageBox::Yes)
-        m_mirrorList->clear();
-}
-
-QStringList UpdateSettingsWidget::mirrorUrls() const
-{
-    QStringList urls;
-    for (int i = 0; i < m_mirrorList->count(); ++i) {
-        const QString text = m_mirrorList->item(i)->text().trimmed();
-        if (!text.isEmpty() && !urls.contains(text))
-            urls.append(text);
-    }
-    return urls;
-}
-
 void UpdateSettingsWidget::save()
 {
     AppSettings::setUpdateAutoCheck(m_autoCheck->isChecked());
-    AppSettings::setUpdateMirrorManifestUrls(mirrorUrls());
 }
 
 void UpdateSettingsWidget::startCheck()
 {
-    if (!m_mirrorEdit->text().trimmed().isEmpty() && !addMirrorFromEditor())
-        return;
-
     m_installButton->setVisible(false);
     m_cancelButton->setVisible(false);
     m_openButton->setVisible(false);
@@ -456,7 +330,7 @@ void UpdateSettingsWidget::beginInstall()
     m_progress->setVisible(true);
     m_status->setText(tr("正在准备下载更新包……"));
 
-    m_downloader->start(manifest, AppSettings::updateMirrorManifestUrls());
+    m_downloader->start(manifest);
 }
 
 void UpdateSettingsWidget::cancelInstall()
@@ -468,19 +342,22 @@ void UpdateSettingsWidget::cancelInstall()
     m_downloader->cancel();
 }
 
-void UpdateSettingsWidget::updateDownloadProgress(qint64 received, qint64 total)
+void UpdateSettingsWidget::updateDownloadProgress(qint64 received, qint64 total,
+                                                 qint64 bytesPerSecond)
 {
     if (total <= 0) {
         m_progress->setRange(0, 0);
-        m_status->setText(tr("正在下载更新包：%1").arg(formatBytes(received)));
+        m_status->setText(tr("正在下载更新包：%1 · %2")
+                              .arg(formatBytes(received), formatRate(bytesPerSecond)));
         return;
     }
     const int value = static_cast<int>((received * 1000) / total);
     m_progress->setRange(0, 1000);
     m_progress->setValue(qBound(0, value, 1000));
-    m_status->setText(tr("正在下载更新包：%1%（%2 / %3）")
+    m_status->setText(tr("正在下载更新包：%1%（%2 / %3） · %4")
                           .arg(value / 10)
-                          .arg(formatBytes(received), formatBytes(total)));
+                          .arg(formatBytes(received), formatBytes(total),
+                               formatRate(bytesPerSecond)));
 }
 
 void UpdateSettingsWidget::downloadFinished(bool success, const QString &path,

@@ -7,6 +7,7 @@
 /// 的临时副本启动）。
 #include <windows.h>
 #include <bcrypt.h>
+#include <commctrl.h>
 #include <shellapi.h>
 
 #include <algorithm>
@@ -29,6 +30,133 @@ namespace {
 constexpr DWORD kWaitProcessMillis = 60000;
 constexpr long long kMaxJobBytes = 64 * 1024;
 constexpr long long kMaxFilesJsonBytes = 16 * 1024 * 1024;
+constexpr int kProgressWindowWidth = 380;
+constexpr int kProgressWindowHeight = 150;
+
+/// 主程序退出后，由更新助手显示的安装阶段小窗。
+///
+/// 更新助手是原生 Win32 程序，不链接 Qt；这里只使用静态文本和进度条，
+/// 避免为了一个安装进度窗再引入 Qt 依赖。窗口不接受关闭，更新期间由
+/// 助手自己控制生命周期。
+class ProgressWindow
+{
+public:
+    ~ProgressWindow() { close(); }
+
+    void show()
+    {
+        INITCOMMONCONTROLSEX controls{};
+        controls.dwSize = sizeof(controls);
+        controls.dwICC = ICC_PROGRESS_CLASS;
+        InitCommonControlsEx(&controls);
+
+        WNDCLASSEXW windowClass{};
+        windowClass.cbSize = sizeof(windowClass);
+        windowClass.lpfnWndProc = &ProgressWindow::windowProc;
+        windowClass.hInstance = GetModuleHandleW(nullptr);
+        windowClass.lpszClassName = L"MVPUpdaterProgressWindow";
+        windowClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
+        windowClass.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+        RegisterClassExW(&windowClass);
+
+        RECT workArea{};
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
+        const int width = kProgressWindowWidth;
+        const int height = kProgressWindowHeight;
+        const int x = workArea.left + (workArea.right - workArea.left - width) / 2;
+        const int y = workArea.top + (workArea.bottom - workArea.top - height) / 2;
+        m_hwnd = CreateWindowExW(
+            WS_EX_APPWINDOW | WS_EX_TOPMOST, L"MVPUpdaterProgressWindow",
+            L"正在更新 MusicVideoPlayer", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+            x, y, width, height, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (m_hwnd == nullptr)
+            return;
+
+        const HFONT font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+        m_stage = CreateWindowExW(0, L"STATIC", L"正在准备更新……",
+                                  WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP, 18, 16,
+                                  width - 36, 22, m_hwnd, nullptr,
+                                  GetModuleHandleW(nullptr), nullptr);
+        m_progress = CreateWindowExW(0, PROGRESS_CLASSW, nullptr,
+                                     WS_CHILD | WS_VISIBLE | PBS_SMOOTH, 18, 48,
+                                     width - 36, 20, m_hwnd, nullptr,
+                                     GetModuleHandleW(nullptr), nullptr);
+        HWND hint = CreateWindowExW(
+            0, L"STATIC", L"更新期间请勿关闭此窗口；完成后会自动重启主程序。",
+            WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP, 18, 82, width - 36, 20, m_hwnd,
+            nullptr, GetModuleHandleW(nullptr), nullptr);
+        for (HWND control : {m_stage, m_progress, hint}) {
+            if (control != nullptr)
+                SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        }
+        SendMessageW(m_progress, PBM_SETRANGE32, 0, 100);
+        SendMessageW(m_progress, PBM_SETPOS, 0, 0);
+
+        ShowWindow(m_hwnd, SW_SHOWNORMAL);
+        UpdateWindow(m_hwnd);
+        SetForegroundWindow(m_hwnd);
+        pumpMessages();
+    }
+
+    void setStage(const std::wstring &stage, int percent)
+    {
+        if (m_hwnd == nullptr || m_stage == nullptr)
+            return;
+        int safePercent = percent;
+        if (safePercent < 0)
+            safePercent = 0;
+        if (safePercent > 100)
+            safePercent = 100;
+        wchar_t text[320];
+        std::swprintf(text, 320, L"%ls  %d%%", stage.c_str(), safePercent);
+        SetWindowTextW(m_stage, text);
+        SendMessageW(m_progress, PBM_SETPOS, safePercent, 0);
+        UpdateWindow(m_hwnd);
+        pumpMessages();
+    }
+
+    void close()
+    {
+        if (m_hwnd == nullptr)
+            return;
+        HWND window = m_hwnd;
+        m_hwnd = nullptr;
+        m_stage = nullptr;
+        m_progress = nullptr;
+        DestroyWindow(window);
+        pumpMessages();
+    }
+
+private:
+    static LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wParam,
+                                       LPARAM lParam)
+    {
+        if (message == WM_CLOSE)
+            return 0; // 更新期间不允许用户关闭进度窗。
+        return DefWindowProcW(hwnd, message, wParam, lParam);
+    }
+
+    void pumpMessages()
+    {
+        MSG message{};
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+
+    HWND m_hwnd = nullptr;
+    HWND m_stage = nullptr;
+    HWND m_progress = nullptr;
+};
+
+ProgressWindow *g_progressWindow = nullptr;
+
+void reportProgress(const std::wstring &stage, int percent)
+{
+    if (g_progressWindow != nullptr)
+        g_progressWindow->setStage(stage, percent);
+}
 
 struct Job
 {
@@ -241,7 +369,14 @@ bool waitForProcess(DWORD pid, std::wstring *error)
             *error = L"无法打开主程序进程";
         return false;
     }
-    const DWORD result = WaitForSingleObject(process, kWaitProcessMillis);
+    const DWORD start = GetTickCount();
+    DWORD result = WAIT_TIMEOUT;
+    while (GetTickCount() - start < kWaitProcessMillis) {
+        result = WaitForSingleObject(process, 250);
+        if (result == WAIT_OBJECT_0)
+            break;
+        reportProgress(L"等待主程序退出", 0);
+    }
     CloseHandle(process);
     if (result != WAIT_OBJECT_0) {
         if (error != nullptr)
@@ -496,7 +631,10 @@ bool extractZip(const std::wstring &zipPath, const std::wstring &staging,
 
     bool ok = true;
     const mz_uint count = mz_zip_reader_get_num_files(&archive);
+    reportProgress(L"解压安装包", 15);
     for (mz_uint index = 0; index < count && ok; ++index) {
+        reportProgress(L"解压安装包",
+                       15 + static_cast<int>(40 * (index + 1) / count));
         mz_zip_archive_file_stat stat{};
         if (!mz_zip_reader_file_stat(&archive, index, &stat)) {
             *error = L"读取 ZIP 条目失败";
@@ -795,8 +933,11 @@ bool allNewFilesExist(const std::wstring &staging,
 bool applyNewFiles(const std::wstring &staging, const std::wstring &target,
                    const std::vector<std::wstring> &files, std::wstring *error)
 {
-    for (const std::wstring &relative : files) {
-        if (!replaceFile(pathJoin(staging, relative), pathJoin(target, relative),
+    const size_t total = files.size();
+    for (size_t index = 0; index < total; ++index) {
+        reportProgress(L"替换程序文件",
+                       70 + static_cast<int>(20 * (index + 1) / total));
+        if (!replaceFile(pathJoin(staging, files[index]), pathJoin(target, files[index]),
                          error)) {
             return false;
         }
@@ -841,12 +982,14 @@ std::wstring timestamp()
 
 bool runUpdate(const Job &job, std::wstring *error)
 {
+    reportProgress(L"准备安装", 0);
     std::wstring waitError;
     if (!waitForProcess(job.pid, &waitError)) {
         *error = waitError;
         return false;
     }
 
+    reportProgress(L"校验安装包", 5);
     std::string actual;
     std::wstring hashError;
     if (!sha256File(job.package, actual, &hashError)) {
@@ -857,6 +1000,7 @@ bool runUpdate(const Job &job, std::wstring *error)
         *error = L"安装包 SHA-256 与更新任务不一致";
         return false;
     }
+    reportProgress(L"校验安装包", 15);
 
     const std::wstring updateDir = pathJoin(job.target, L"Data\\update");
     const std::wstring staging = pathJoin(updateDir, L"staging-" + job.version);
@@ -866,6 +1010,7 @@ bool runUpdate(const Job &job, std::wstring *error)
         return false;
     if (!extractZip(job.package, staging, error))
         return false;
+    reportProgress(L"读取文件清单", 55);
 
     std::vector<std::wstring> newFiles;
     if (!parseFilesJson(pathJoin(staging, L"files.json"), newFiles, error))
@@ -900,7 +1045,11 @@ bool runUpdate(const Job &job, std::wstring *error)
         return true;
     };
 
+    reportProgress(L"备份旧文件", 55);
     for (const std::wstring &relative : newFiles) {
+        reportProgress(L"备份旧文件",
+                       55 + static_cast<int>(10 * (backupEntries.size() + 1)
+                                             / (newFiles.size() + oldFiles.size() + 1)));
         if (!backupOne(relative))
             return false;
     }
@@ -924,13 +1073,17 @@ bool runUpdate(const Job &job, std::wstring *error)
     if (!writeFileBytes(marker, wideToUtf8(backupDir), error))
         return false;
 
+    reportProgress(L"替换程序文件", 70);
     bool ok = applyNewFiles(staging, job.target, newFiles, error);
     if (ok) {
         ok = replaceFile(pathJoin(staging, L"files.json"), installedManifest, error);
     }
-    if (ok)
+    if (ok) {
+        reportProgress(L"删除旧文件", 90);
         ok = deleteOldFiles(job.target, oldFiles, newFiles, error);
+    }
     if (!ok) {
+        reportProgress(L"正在回滚", 0);
         std::wstring rollbackError;
         if (rollback(job.target, backupDir, &rollbackError))
             *error += L"；已回滚";
@@ -939,9 +1092,11 @@ bool runUpdate(const Job &job, std::wstring *error)
         return false;
     }
 
+    reportProgress(L"清理临时文件", 96);
     DeleteFileW(marker.c_str());
     fs::remove_all(fs::path(staging), ec);
     logLine(L"更新安装完成：" + job.version);
+    reportProgress(L"更新完成", 100);
     return true;
 }
 
@@ -985,7 +1140,22 @@ int runJob(const std::wstring &jobPath, bool silent)
     }
     initLog(job.target);
     logLine(L"更新助手启动，版本 " + job.version);
-    if (!runUpdate(job, &error)) {
+
+    ProgressWindow progressWindow;
+    if (!silent) {
+        g_progressWindow = &progressWindow;
+        progressWindow.show();
+        reportProgress(L"准备安装", 0);
+    }
+
+    const bool updated = runUpdate(job, &error);
+    if (!silent) {
+        if (updated)
+            Sleep(300); // 让用户看到 100% 和“更新完成”，再关闭进度窗。
+        g_progressWindow = nullptr;
+        progressWindow.close();
+    }
+    if (!updated) {
         logLine(L"更新失败：" + error);
         if (!silent)
             MessageBoxW(nullptr, error.c_str(), L"更新失败", MB_ICONERROR);

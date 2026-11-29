@@ -38,6 +38,7 @@
 #include "util/PlaylistSniffer.h"
 #include "util/SecretStore.h"
 #include "util/TimeFormat.h"
+#include "util/TransferRate.h"
 
 #include <QDateTime>
 #include <QCryptographicHash>
@@ -986,6 +987,7 @@ class CoreLogicTest : public QObject
 
 private slots:
     void timeFormat();
+    void transferRateSmoothsAndIdles();
     void spectrumMathMapsToneToBand();
     void lrcParseWithOffsetAndMultipleTimestamps();
     void lrcIndexAt();
@@ -1093,6 +1095,30 @@ void CoreLogicTest::timeFormat()
     QCOMPARE(TimeFormat::formatMs(0), QStringLiteral("00:00"));
     QCOMPARE(TimeFormat::formatMs(61'000), QStringLiteral("01:01"));
     QCOMPARE(TimeFormat::formatMs(3'600'000), QStringLiteral("1:00:00"));
+}
+
+void CoreLogicTest::transferRateSmoothsAndIdles()
+{
+    TransferRate rate;
+    QVERIFY(!rate.sample(0, 100));
+    QCOMPARE(rate.bytesPerSecond(), qint64(0));
+
+    // 首段 1MB / 260ms 形成初始速度；随后用 0.6 旧值 + 0.4 瞬时值平滑。
+    QVERIFY(rate.sample(1024 * 1024, 360));
+    const qint64 first = rate.bytesPerSecond();
+    QVERIFY(first > 0);
+    QVERIFY(rate.sample(3 * 1024 * 1024, 620));
+    const qint64 second = rate.bytesPerSecond();
+    QVERIFY(second > 0);
+    QVERIFY(second != first);
+
+    // 连续 5 秒没有新字节，速度必须归零，避免显示停住的旧值。
+    QVERIFY(rate.sample(3 * 1024 * 1024, 5700));
+    QCOMPARE(rate.bytesPerSecond(), qint64(0));
+
+    // 字节回退（切换下载源/重置文件）重建基线，旧速度清零。
+    QVERIFY(!rate.sample(0, 6000));
+    QCOMPARE(rate.bytesPerSecond(), qint64(0));
 }
 
 void CoreLogicTest::spectrumMathMapsToneToBand()
