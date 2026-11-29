@@ -4,6 +4,7 @@
 #include "ui/ThemeManager.h"
 
 #include "storage/StoragePaths.h"
+#include "update/UpdateCache.h"
 #include "Version.h"
 
 #include <QApplication>
@@ -260,6 +261,22 @@ bool recoverInterruptedUpdate()
     return true;
 }
 
+/// 启动兜底清理：更新助手成功后会删本次包和旧备份，这里再扫一遍历史残留。
+/// 只删比当前版本旧的版本目录，保留当前/更高版本，避免误删已下载待安装的包。
+/// 失败只写警告，不阻塞启动。
+void cleanupUpdateCacheOnStartup()
+{
+    const QString currentVersion = QCoreApplication::applicationVersion();
+    const int versions = UpdateCache::removeObsoleteVersions(currentVersion);
+    const int backups = UpdateCache::pruneBackups(0);
+    const int stale = UpdateCache::removeStaleFiles();
+    if (versions > 0 || backups > 0 || stale > 0) {
+        qInfo() << "启动清理更新缓存：旧版本目录" << versions
+                << "个，旧备份" << backups << "份，残留文件" << stale
+                << "个，当前占用" << UpdateCache::bytes() << "字节";
+    }
+}
+
 /// 同一 Data 目录只允许一个写者；不同便携目录/测试目录互不干扰。
 /// @brief 生成本地激活服务名：同一 Data 目录对应同一服务名。
 /// @return 形如 MusicVideoPlayer-activate-<16 位十六进制摘要> 的服务名。
@@ -466,6 +483,8 @@ int main(int argc, char *argv[])
         flushLogFile();
         return 0;
     }
+
+    cleanupUpdateCacheOnStartup();
 
     // 播放缓存由用户直接管理，不再启动时按容量/条数自动淘汰。
 

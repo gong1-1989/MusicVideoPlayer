@@ -17,6 +17,7 @@
 #include <cwctype>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <set>
 #include <string>
 #include <vector>
@@ -275,12 +276,30 @@ void logLine(const std::wstring &text)
     CloseHandle(file);
 }
 
+/// 更新日志按 2 MB 轮转一次，只保留上一份 .1，避免每次更新无限追加。
+void rotateLogIfNeeded(const std::wstring &path)
+{
+    WIN32_FILE_ATTRIBUTE_DATA attributes{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attributes))
+        return;
+    const long long size =
+        (static_cast<long long>(attributes.nFileSizeHigh) << 32)
+        | static_cast<long long>(attributes.nFileSizeLow);
+    if (size < 2LL * 1024 * 1024)
+        return;
+    const std::wstring previous = path + L".1";
+    DeleteFileW(previous.c_str());
+    MoveFileExW(path.c_str(), previous.c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+
 void initLog(const std::wstring &target)
 {
     const std::wstring dir = pathJoin(target, L"Data\\update");
     std::wstring error;
-    if (ensureDirectory(dir, &error))
+    if (ensureDirectory(dir, &error)) {
         g_logPath = pathJoin(dir, L"updater.log");
+        rotateLogIfNeeded(g_logPath);
+    }
 }
 
 bool readFileBytes(const std::wstring &path, std::string &bytes, long long maxBytes,
@@ -980,6 +999,61 @@ std::wstring timestamp()
     return buffer;
 }
 
+bool isPathInside(const std::wstring &child, const std::wstring &parent)
+{
+    const std::wstring normalizedChild =
+        toLower(fs::path(child).lexically_normal().wstring());
+    std::wstring normalizedParent =
+        toLower(fs::path(parent).lexically_normal().wstring());
+    if (!normalizedParent.empty() && normalizedParent.back() != L'\\')
+        normalizedParent.push_back(L'\\');
+    return normalizedChild.rfind(normalizedParent, 0) == 0;
+}
+
+/// 成功安装后删除本次下载包所在的版本目录（含残留 .part），
+/// 但只允许删除 Data\update 下的路径，避免被篡改的 job.txt 指向别处。
+void removeInstalledPackage(const std::wstring &package, const std::wstring &updateDir)
+{
+    if (!isPathInside(package, updateDir))
+        return;
+    std::error_code ec;
+    const std::wstring versionDir = parentPath(package);
+    if (isPathInside(versionDir, updateDir) && toLower(versionDir) != toLower(updateDir)) {
+        fs::remove_all(fs::path(versionDir), ec);
+        if (ec)
+            logLine(L"删除更新包目录失败：" + versionDir);
+        return;
+    }
+    DeleteFileW(package.c_str());
+}
+
+/// 备份目录按名称（版本-时间戳）排序，只保留最新 keep 份；
+/// 安装成功时 keep=0，直接清掉全部回退备份，避免旧版本副本长期堆积。
+/// 更新失败时 rollback 先使用本次备份，再返回，因此清理不影响失败回滚。
+void pruneBackups(const std::wstring &updateDir, size_t keep)
+{
+    const std::wstring backupRoot = pathJoin(updateDir, L"backup");
+    std::error_code ec;
+    if (!fs::is_directory(fs::path(backupRoot), ec))
+        return;
+
+    std::vector<std::wstring> names;
+    for (fs::directory_iterator it(fs::path(backupRoot), ec), end; !ec && it != end;
+         it.increment(ec)) {
+        if (it->is_directory(ec))
+            names.push_back(it->path().filename().wstring());
+    }
+    if (names.size() <= keep)
+        return;
+    std::sort(names.begin(), names.end(), std::greater<std::wstring>());
+    for (size_t i = keep; i < names.size(); ++i) {
+        std::error_code removeError;
+        fs::remove_all(fs::path(pathJoin(backupRoot, names[i])), removeError);
+        if (removeError)
+            logLine(L"删除旧备份失败：" + names[i]);
+    }
+}
+
 bool runUpdate(const Job &job, std::wstring *error)
 {
     reportProgress(L"准备安装", 0);
@@ -1095,6 +1169,11 @@ bool runUpdate(const Job &job, std::wstring *error)
     reportProgress(L"清理临时文件", 96);
     DeleteFileW(marker.c_str());
     fs::remove_all(fs::path(staging), ec);
+    // 安装成功后不再需要下载包，也不再保留回退备份；失败回滚已在前面处理。
+    // 这里失败不影响更新结果，只写日志，避免 100 MB 级包和备份越积越多。
+    removeInstalledPackage(job.package, updateDir);
+    pruneBackups(updateDir, 0);
+    DeleteFileW(pathJoin(updateDir, L"job.txt").c_str());
     logLine(L"更新安装完成：" + job.version);
     reportProgress(L"更新完成", 100);
     return true;

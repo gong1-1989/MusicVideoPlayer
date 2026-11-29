@@ -152,6 +152,8 @@ qt_add_library(mvp_core STATIC
     src/storage/StoragePaths.cpp
     src/update/UpdateManifest.h
     src/update/UpdateManifest.cpp
+    src/update/UpdateCache.h
+    src/update/UpdateCache.cpp
     src/update/UpdateDownloader.h
     src/update/UpdateDownloader.cpp
     src/update/UpdateInstallLauncher.h

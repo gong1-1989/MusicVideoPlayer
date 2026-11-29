@@ -1,6 +1,7 @@
 #include "ui/UpdateSettingsWidget.h"
 
 #include "settings/AppSettings.h"
+#include "update/UpdateCache.h"
 #include "update/UpdateSession.h"
 
 #include <QCheckBox>
@@ -74,6 +75,7 @@ UpdateSettingsWidget::UpdateSettingsWidget(UpdateSession *session, QWidget *pare
             this, &UpdateSettingsWidget::applyResult);
     connect(m_session, &UpdateSession::downloadStarted, this, [this] {
         m_checkButton->setEnabled(false);
+        m_clearCacheButton->setEnabled(false);
         m_installButton->setVisible(false);
         m_openButton->setVisible(false);
         m_skipButton->setVisible(false);
@@ -192,6 +194,38 @@ void UpdateSettingsWidget::buildUi()
     mirrorLayout->addWidget(mirrorHint);
 
     root->addWidget(mirrorCard);
+
+    // ------------------------------------------------------------ 更新缓存卡
+    QFrame *cacheCard = createCard();
+    auto *cacheLayout = new QVBoxLayout(cacheCard);
+    applyCardLayout(cacheLayout);
+
+    auto *cacheTitle = new QLabel(tr("更新缓存"));
+    cacheTitle->setObjectName(QStringLiteral("label_sectionTitle"));
+    cacheLayout->addWidget(cacheTitle);
+
+    m_cacheInfo = new QLabel;
+    m_cacheInfo->setObjectName(QStringLiteral("label_hint"));
+    m_cacheInfo->setWordWrap(true);
+    m_cacheInfo->setTextFormat(Qt::PlainText);
+    cacheLayout->addWidget(m_cacheInfo);
+
+    auto *cacheHint = new QLabel(
+        tr("安装成功后会删除本次下载包和全部回退备份；"
+           "旧版本包和残留 .part 会在启动时自动清理。"));
+    cacheHint->setObjectName(QStringLiteral("label_hint"));
+    cacheHint->setWordWrap(true);
+    cacheLayout->addWidget(cacheHint);
+
+    auto *cacheRow = new QHBoxLayout;
+    cacheRow->setSpacing(8);
+    m_clearCacheButton = new QPushButton(tr("清理更新缓存"));
+    m_clearCacheButton->setObjectName(QStringLiteral("btn_clearUpdateCache"));
+    cacheRow->addWidget(m_clearCacheButton);
+    cacheRow->addStretch(1);
+    cacheLayout->addLayout(cacheRow);
+
+    root->addWidget(cacheCard);
     root->addStretch(1);
 
     connect(m_checkButton, &QPushButton::clicked, this, &UpdateSettingsWidget::startCheck);
@@ -201,6 +235,8 @@ void UpdateSettingsWidget::buildUi()
     connect(m_cancelButton, &QPushButton::clicked, this, &UpdateSettingsWidget::cancelInstall);
     connect(m_openButton, &QPushButton::clicked, this, &UpdateSettingsWidget::openReleasePage);
     connect(m_skipButton, &QPushButton::clicked, this, &UpdateSettingsWidget::skipCurrentVersion);
+    connect(m_clearCacheButton, &QPushButton::clicked, this,
+            &UpdateSettingsWidget::clearUpdateCache);
 }
 
 void UpdateSettingsWidget::loadValues()
@@ -223,6 +259,7 @@ void UpdateSettingsWidget::loadValues()
     m_skipButton->setVisible(false);
     m_packageInfo->setVisible(false);
     m_notes->setVisible(false);
+    refreshCacheInfo();
 }
 
 void UpdateSettingsWidget::save()
@@ -258,6 +295,7 @@ void UpdateSettingsWidget::applyState(UpdateController::State state)
     case UpdateController::State::UpdateAvailable:
     case UpdateController::State::Failed:
         m_checkButton->setEnabled(true);
+        m_clearCacheButton->setEnabled(true);
         m_progress->setRange(0, 0);
         m_progress->setVisible(false);
         break;
@@ -361,9 +399,12 @@ void UpdateSettingsWidget::downloadFinished(bool success, const QString &path,
     m_progress->setRange(0, 0);
     m_progress->setVisible(false);
     m_checkButton->setEnabled(true);
+    // 下载成功即将启动更新助手，此时不能清包；失败才允许手动清理。
+    m_clearCacheButton->setEnabled(false);
 
     if (!success) {
         m_status->setText(tr("下载失败：%1").arg(error));
+        m_clearCacheButton->setEnabled(true);
         m_installButton->setVisible(true);
         m_openButton->setVisible(true);
         return;
@@ -389,6 +430,7 @@ void UpdateSettingsWidget::syncFromSession()
         m_openButton->setVisible(false);
         m_skipButton->setVisible(false);
         m_cancelButton->setVisible(true);
+        m_clearCacheButton->setEnabled(false);
         m_cancelButton->setEnabled(true);
         m_progress->setRange(0, 1000);
         m_progress->setVisible(true);
@@ -438,3 +480,41 @@ void UpdateSettingsWidget::skipCurrentVersion()
                           .arg(manifest.version));
     m_skipButton->setVisible(false);
 }
+
+void UpdateSettingsWidget::refreshCacheInfo()
+{
+    if (!m_cacheInfo)
+        return;
+    m_cacheInfo->setText(tr("当前更新缓存占用：%1").arg(formatBytes(UpdateCache::bytes())));
+}
+
+void UpdateSettingsWidget::clearUpdateCache()
+{
+    if (m_session->isDownloading()) {
+        QMessageBox::warning(this, tr("正在下载"),
+                             tr("更新包正在下载，完成或取消后再清理缓存。"));
+        return;
+    }
+
+    const qint64 occupied = UpdateCache::bytes();
+    if (occupied <= 0) {
+        refreshCacheInfo();
+        return;
+    }
+
+    const auto answer = QMessageBox::question(
+        this, tr("清理更新缓存"),
+        tr("将删除已下载的更新包、旧版本目录和回退备份，释放约 %1。\n"
+           "不会影响正在进行的更新任务和当前程序。是否继续？")
+            .arg(formatBytes(occupied)));
+    if (answer != QMessageBox::Yes)
+        return;
+
+    const qint64 released = UpdateCache::clearAll();
+    refreshCacheInfo();
+    QMessageBox::information(
+        this, tr("清理完成"),
+        tr("已释放 %1，当前更新缓存占用：%2")
+            .arg(formatBytes(released), formatBytes(UpdateCache::bytes())));
+}
+

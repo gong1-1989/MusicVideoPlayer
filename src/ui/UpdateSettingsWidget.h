@@ -40,6 +40,8 @@ private:
     void updateDownloadProgress(qint64 received, qint64 total, qint64 bytesPerSecond);
     void downloadFinished(bool success, const QString &path, const QString &error);
     void showDownloadProgress(qint64 received, qint64 total, qint64 bytesPerSecond);
+    void refreshCacheInfo();
+    void clearUpdateCache();
 
     UpdateSession *m_session = nullptr;
     QCheckBox *m_autoCheck = nullptr;
@@ -48,9 +50,11 @@ private:
     QLabel *m_status = nullptr;
     QLabel *m_packageInfo = nullptr;
     QLabel *m_notes = nullptr;
+    QLabel *m_cacheInfo = nullptr;
     QProgressBar *m_progress = nullptr;
     QPushButton *m_checkButton = nullptr;
     QPushButton *m_versionNotesButton = nullptr;
+    QPushButton *m_clearCacheButton = nullptr;
     QPushButton *m_installButton = nullptr;
     QPushButton *m_cancelButton = nullptr;
     QPushButton *m_openButton = nullptr;
