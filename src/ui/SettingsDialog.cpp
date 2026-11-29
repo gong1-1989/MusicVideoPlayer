@@ -10,6 +10,7 @@
 #include "ui/SourceManagerDialog.h"
 #include "ui/ThemeManager.h"
 #include "ui/UpdateSettingsWidget.h"
+#include "update/UpdateSession.h"
 #include "ui_SettingsDialog.h"
 
 #include <QCoreApplication>
@@ -37,11 +38,13 @@ Q_LOGGING_CATEGORY(lcSettings, "mvp.settings")
 /// @param registry 源注册表，可为空；为空时源管理入口禁用。
 /// @param http 共享 HTTP 客户端，源管理窗口试搜用。
 /// @param parent 父窗口。
-SettingsDialog::SettingsDialog(SourceRegistry *registry, HttpClient *http, QWidget *parent)
+SettingsDialog::SettingsDialog(SourceRegistry *registry, HttpClient *http, QWidget *parent,
+                               UpdateSession *updateSession)
     : QDialog(parent)
     , ui(new Ui::SettingsDialog)
     , m_registry(registry)
     , m_http(http)
+    , m_updateSession(updateSession)
 {
     ui->setupUi(this);
     // 卡片放在选项卡的滚动容器里时，半透明背景需要显式开启 styled background 才会绘制
@@ -75,7 +78,12 @@ SettingsDialog::SettingsDialog(SourceRegistry *registry, HttpClient *http, QWidg
 
     // 更新页原先是 .ui 里的占位标签和禁用按钮；这里替换成独立的更新控件，
     // 避免把检查状态、镜像列表和后续下载进度塞进 SettingsDialog 的槽函数里。
-    m_updateWidget = new UpdateSettingsWidget(m_http);
+    // 正常运行时会话由主窗口持有，关掉设置页下载继续进行。
+    if (m_updateSession == nullptr) {
+        m_ownedUpdateSession = new UpdateSession(m_http, this);
+        m_updateSession = m_ownedUpdateSession;
+    }
+    m_updateWidget = new UpdateSettingsWidget(m_updateSession);
     if (QVBoxLayout *updateLayout = qobject_cast<QVBoxLayout *>(ui->page_update->layout())) {
         while (QLayoutItem *item = updateLayout->takeAt(0)) {
             if (QWidget *widget = item->widget()) {

@@ -160,6 +160,8 @@ qt_add_library(mvp_core STATIC
     src/update/UpdateService.cpp
     src/update/UpdateController.h
     src/update/UpdateController.cpp
+    src/update/UpdateSession.h
+    src/update/UpdateSession.cpp
 )
 
 target_include_directories(mvp_core PUBLIC

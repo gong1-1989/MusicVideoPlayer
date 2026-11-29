@@ -1,9 +1,7 @@
 #include "ui/UpdateSettingsWidget.h"
 
-#include "net/HttpClient.h"
 #include "settings/AppSettings.h"
-#include "update/UpdateDownloader.h"
-#include "update/UpdateInstallLauncher.h"
+#include "update/UpdateSession.h"
 
 #include <QCheckBox>
 #include <QCoreApplication>
@@ -61,18 +59,35 @@ void applyCardLayout(QVBoxLayout *layout)
 
 } // namespace
 
-UpdateSettingsWidget::UpdateSettingsWidget(HttpClient *http, QWidget *parent)
+UpdateSettingsWidget::UpdateSettingsWidget(UpdateSession *session, QWidget *parent)
     : QWidget(parent)
-    , m_http(http)
-    , m_controller(new UpdateController(http, this))
+    , m_session(session)
 {
+    Q_ASSERT(m_session != nullptr);
     buildUi();
     loadValues();
+    syncFromSession();
 
-    connect(m_controller, &UpdateController::stateChanged,
+    connect(m_session->controller(), &UpdateController::stateChanged,
             this, &UpdateSettingsWidget::applyState);
-    connect(m_controller, &UpdateController::checkCompleted,
+    connect(m_session->controller(), &UpdateController::checkCompleted,
             this, &UpdateSettingsWidget::applyResult);
+    connect(m_session, &UpdateSession::downloadStarted, this, [this] {
+        m_checkButton->setEnabled(false);
+        m_installButton->setVisible(false);
+        m_openButton->setVisible(false);
+        m_skipButton->setVisible(false);
+        m_cancelButton->setVisible(true);
+        m_cancelButton->setEnabled(true);
+        m_progress->setRange(0, 1000);
+        m_progress->setValue(0);
+        m_progress->setVisible(true);
+        m_status->setText(tr("正在准备下载更新包……"));
+    });
+    connect(m_session, &UpdateSession::downloadProgress, this,
+            &UpdateSettingsWidget::updateDownloadProgress);
+    connect(m_session, &UpdateSession::downloadFinished, this,
+            &UpdateSettingsWidget::downloadFinished);
 }
 
 void UpdateSettingsWidget::buildUi()
@@ -224,7 +239,7 @@ void UpdateSettingsWidget::startCheck()
     m_packageInfo->setVisible(false);
     m_notes->setVisible(false);
     m_progress->setRange(0, 0);
-    m_controller->checkNow(false);
+    m_session->checkNow(false);
 }
 
 void UpdateSettingsWidget::applyState(UpdateController::State state)
@@ -276,7 +291,7 @@ void UpdateSettingsWidget::applyResult(bool updateAvailable, const QString &erro
         return;
     }
 
-    const UpdateManifest manifest = m_controller->lastManifest();
+    const UpdateManifest manifest = m_session->controller()->lastManifest();
     m_status->setText(tr("发现新版本：%1").arg(manifest.version));
     m_packageInfo->setText(
         tr("安装包：%1（解压后约 %2）")
@@ -298,52 +313,30 @@ void UpdateSettingsWidget::applyResult(bool updateAvailable, const QString &erro
 
 void UpdateSettingsWidget::beginInstall()
 {
-    if (m_downloader != nullptr)
+    QString error;
+    if (m_session->startDownload(&error))
         return;
 
-    const UpdateManifest manifest = m_controller->lastManifest();
-    if (manifest.version.isEmpty() || manifest.package.sha256.isEmpty()) {
-        QMessageBox::warning(this, tr("无法安装"), tr("没有可用的更新清单。"));
-        return;
-    }
-    if (!UpdateInstallLauncher::updaterAvailable()) {
-        QMessageBox::warning(
-            this, tr("无法自动安装"),
-            tr("程序目录缺少 mvp_updater.exe。请下载完整发布包后覆盖安装。"));
-        return;
-    }
-
-    m_downloader = new UpdateDownloader(m_http, this);
-    connect(m_downloader, &UpdateDownloader::progress, this,
-            &UpdateSettingsWidget::updateDownloadProgress);
-    connect(m_downloader, &UpdateDownloader::finished, this,
-            &UpdateSettingsWidget::downloadFinished);
-
-    m_checkButton->setEnabled(false);
-    m_installButton->setVisible(false);
-    m_cancelButton->setVisible(true);
-    m_cancelButton->setEnabled(true);
-    m_openButton->setVisible(false);
-    m_skipButton->setVisible(false);
-    m_progress->setRange(0, 1000);
-    m_progress->setValue(0);
-    m_progress->setVisible(true);
-    m_status->setText(tr("正在准备下载更新包……"));
-
-    m_downloader->start(manifest);
+    QMessageBox::warning(this, tr("无法安装"), error);
 }
 
 void UpdateSettingsWidget::cancelInstall()
 {
-    if (m_downloader == nullptr)
+    if (!m_session->isDownloading())
         return;
     m_cancelButton->setEnabled(false);
     m_status->setText(tr("正在取消下载……"));
-    m_downloader->cancel();
+    m_session->cancelDownload();
 }
 
 void UpdateSettingsWidget::updateDownloadProgress(qint64 received, qint64 total,
                                                  qint64 bytesPerSecond)
+{
+    showDownloadProgress(received, total, bytesPerSecond);
+}
+
+void UpdateSettingsWidget::showDownloadProgress(qint64 received, qint64 total,
+                                               qint64 bytesPerSecond)
 {
     if (total <= 0) {
         m_progress->setRange(0, 0);
@@ -363,11 +356,7 @@ void UpdateSettingsWidget::updateDownloadProgress(qint64 received, qint64 total,
 void UpdateSettingsWidget::downloadFinished(bool success, const QString &path,
                                             const QString &error)
 {
-    if (m_downloader != nullptr) {
-        m_downloader->deleteLater();
-        m_downloader = nullptr;
-    }
-
+    Q_UNUSED(path)
     m_cancelButton->setVisible(false);
     m_progress->setRange(0, 0);
     m_progress->setVisible(false);
@@ -380,21 +369,46 @@ void UpdateSettingsWidget::downloadFinished(bool success, const QString &path,
         return;
     }
 
+    // 启动更新助手和退出主程序都在 UpdateSession 里完成；这里只更新可见状态。
     m_status->setText(tr("下载完成，正在启动更新助手……"));
-    QString launchError;
-    if (!UpdateInstallLauncher::launch(m_controller->lastManifest(), path,
-                                       &launchError)) {
-        m_status->setText(tr("无法启动更新助手：%1").arg(launchError));
-        m_installButton->setVisible(true);
-        m_openButton->setVisible(true);
+    m_installButton->setVisible(false);
+    m_openButton->setVisible(false);
+}
+
+/// @brief 会话里可能已有正在进行的下载或已有的检查结果，打开设置页时先同步过来。
+void UpdateSettingsWidget::syncFromSession()
+{
+    if (m_session->isDownloading()) {
+        qint64 received = 0;
+        qint64 total = 0;
+        qint64 rate = 0;
+        m_session->lastDownloadProgress(&received, &total, &rate);
+
+        m_checkButton->setEnabled(false);
+        m_installButton->setVisible(false);
+        m_openButton->setVisible(false);
+        m_skipButton->setVisible(false);
+        m_cancelButton->setVisible(true);
+        m_cancelButton->setEnabled(true);
+        m_progress->setRange(0, 1000);
+        m_progress->setVisible(true);
+        showDownloadProgress(received, total, rate);
         return;
     }
-    QCoreApplication::quit();
+
+    // 会话里的检查结果还在：恢复结果区，避免重开设置页看起来像没检查过。
+    const UpdateController::State state = m_session->controller()->state();
+    applyState(state);
+    if (state == UpdateController::State::UpdateAvailable) {
+        const UpdateManifest manifest = m_session->controller()->lastManifest();
+        if (!manifest.version.isEmpty())
+            applyResult(true, QString());
+    }
 }
 
 void UpdateSettingsWidget::openReleasePage()
 {
-    const UpdateManifest manifest = m_controller->lastManifest();
+    const UpdateManifest manifest = m_session->controller()->lastManifest();
     if (!manifest.package.url.isValid()) {
         QMessageBox::warning(this, tr("无法打开"),
                              tr("更新清单里没有可用的安装包地址。"));
@@ -416,7 +430,7 @@ void UpdateSettingsWidget::openVersionNotes()
 
 void UpdateSettingsWidget::skipCurrentVersion()
 {
-    const UpdateManifest manifest = m_controller->lastManifest();
+    const UpdateManifest manifest = m_session->controller()->lastManifest();
     if (manifest.version.isEmpty())
         return;
     AppSettings::setUpdateSkippedVersion(manifest.version);

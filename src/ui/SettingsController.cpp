@@ -44,16 +44,19 @@ QSize availableWindowSize()
 /// @param http 搜索源管理复用的 HTTP 客户端，必须非空。
 /// @param ui 主窗口相关控件集合。
 SettingsController::SettingsController(PlaybackController *player, SourceRegistry *registry,
-                                       HttpClient *http, const SettingsUi &ui, QObject *parent)
+                                       HttpClient *http, UpdateSession *updateSession,
+                                       const SettingsUi &ui, QObject *parent)
     : QObject(parent)
     , m_player(player)
     , m_registry(registry)
     , m_http(http)
+    , m_updateSession(updateSession)
     , m_ui(ui)
 {
     Q_ASSERT(m_player != nullptr);
     Q_ASSERT(m_registry != nullptr);
     Q_ASSERT(m_http != nullptr);
+    Q_ASSERT(m_updateSession != nullptr);
     Q_ASSERT(m_ui.window != nullptr);
 }
 
@@ -146,7 +149,7 @@ void SettingsController::apply()
 /// @brief 打开模态设置窗口，用户确认后立即应用。
 void SettingsController::openDialog()
 {
-    SettingsDialog dialog(m_registry, m_http, m_ui.window);
+    SettingsDialog dialog(m_registry, m_http, m_ui.window, m_updateSession);
     if (dialog.exec() == QDialog::Accepted)
         apply();
 }

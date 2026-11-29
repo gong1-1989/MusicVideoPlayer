@@ -5,21 +5,21 @@
 
 #include <QWidget>
 
-class HttpClient;
 class QCheckBox;
 class QLabel;
 class QProgressBar;
 class QPushButton;
-class UpdateDownloader;
+class UpdateSession;
 
-/// 设置页“更新”选项卡：当前版本、自动检查、检查结果、更新说明和官方镜像源，
-/// 以及下载完成后交给独立更新助手安装。替换文件、备份和回滚不在主程序内做。
+/// 设置页“更新”选项卡：当前版本、自动检查、检查结果、更新说明和官方镜像源。
+/// 检查和下载都由共享的 UpdateSession 执行，本控件只负责显示和转发按钮，
+/// 因此关闭系统设置不会中断下载，重新打开会接着显示进度。
 class UpdateSettingsWidget : public QWidget
 {
     Q_OBJECT
 
 public:
-    explicit UpdateSettingsWidget(HttpClient *http, QWidget *parent = nullptr);
+    explicit UpdateSettingsWidget(UpdateSession *session, QWidget *parent = nullptr);
 
     /// 设置对话框点“确定”时调用；把自动检查写回 AppSettings。
     void save();
@@ -27,6 +27,8 @@ public:
 private:
     void buildUi();
     void loadValues();
+    /// 根据共享会话的当前状态刷新界面（重新打开设置页时用）。
+    void syncFromSession();
     void startCheck();
     void applyState(UpdateController::State state);
     void applyResult(bool updateAvailable, const QString &error);
@@ -37,10 +39,9 @@ private:
     void cancelInstall();
     void updateDownloadProgress(qint64 received, qint64 total, qint64 bytesPerSecond);
     void downloadFinished(bool success, const QString &path, const QString &error);
+    void showDownloadProgress(qint64 received, qint64 total, qint64 bytesPerSecond);
 
-    HttpClient *m_http = nullptr;
-    UpdateController *m_controller = nullptr;
-    UpdateDownloader *m_downloader = nullptr;
+    UpdateSession *m_session = nullptr;
     QCheckBox *m_autoCheck = nullptr;
     QLabel *m_currentVersion = nullptr;
     QLabel *m_officialSources = nullptr;

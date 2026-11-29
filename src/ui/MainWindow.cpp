@@ -28,6 +28,7 @@
 #include "ui/UiIcons.h"
 #include "ui/VideoStage.h"
 #include "update/UpdateController.h"
+#include "update/UpdateSession.h"
 
 #include <QAbstractItemView>
 #include <QCloseEvent>
@@ -380,8 +381,11 @@ MainWindow::MainWindow(QWidget *parent)
                 updateShortcutTooltips();
             });
 
-    // 设置读写、主题/窗口预设与设置对话框入口交给控制器
-    m_settings = new SettingsController(m_player, m_registry, m_http,
+    // 设置读写、主题/窗口预设与设置对话框入口交给控制器。
+    // 更新会话（检查 + 下载）也由主窗口持有：设置页只是观察者，关窗不会中断下载。
+    m_updateSession = new UpdateSession(m_http, this);
+    m_update = m_updateSession->controller();
+    m_settings = new SettingsController(m_player, m_registry, m_http, m_updateSession,
                                         SettingsUi{this}, this);
     connect(m_settings, &SettingsController::applied, this, [this] {
         // 侧栏 / 控制条的折叠策略改了要立刻生效；歌词高亮跟随主题刷新
@@ -392,7 +396,6 @@ MainWindow::MainWindow(QWidget *parent)
 
     // 启动自动检查只读官方清单，不下载、不弹窗；发现新版本只在状态栏提示。
     // 手动检查在设置页完成，二者共用同一个 UpdateController 状态机。
-    m_update = new UpdateController(m_http, this);
     connect(m_update, &UpdateController::checkCompleted, this,
             [this](bool updateAvailable, const QString &error) {
                 if (!error.isEmpty()) {

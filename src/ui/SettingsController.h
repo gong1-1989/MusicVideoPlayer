@@ -6,6 +6,7 @@
 class PlaybackController;
 class SourceRegistry;
 class HttpClient;
+class UpdateSession;
 class QMainWindow;
 
 /// 设置面板依赖的控件：设置只负责窗口预设，音量已收敛到播放控制条。
@@ -23,7 +24,8 @@ class SettingsController : public QObject
 
 public:
     SettingsController(PlaybackController *player, SourceRegistry *registry, HttpClient *http,
-                       const SettingsUi &ui, QObject *parent = nullptr);
+                       UpdateSession *updateSession, const SettingsUi &ui,
+                       QObject *parent = nullptr);
 
     /// 启动时恢复音量、播放模式和窗口尺寸
     void restore();
@@ -45,6 +47,7 @@ private:
     PlaybackController *m_player = nullptr;
     SourceRegistry *m_registry = nullptr;
     HttpClient *m_http = nullptr;
+    UpdateSession *m_updateSession = nullptr;
     SettingsUi m_ui;
 };
 

@@ -22,6 +22,7 @@ class DownloadController;
 class PlaybackUiController;
 class SettingsController;
 class UpdateController;
+class UpdateSession;
 class SourceRegistry;
 class HttpClient;
 class MediaPageResolver;
@@ -123,6 +124,7 @@ private:
     DownloadController *m_downloads = nullptr;
     PlaybackUiController *m_transport = nullptr;
     SettingsController *m_settings = nullptr;
+    UpdateSession *m_updateSession = nullptr;
     UpdateController *m_update = nullptr;
     PlaybackController *m_player;
     PlaylistController *m_playlists = nullptr;

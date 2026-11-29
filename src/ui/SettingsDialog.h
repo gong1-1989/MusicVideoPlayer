@@ -15,6 +15,7 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class SourceRegistry;
+class UpdateSession;
 class UpdateSettingsWidget;
 QT_BEGIN_NAMESPACE
 namespace Ui {
@@ -32,7 +33,7 @@ class SettingsDialog : public QDialog
 
 public:
     explicit SettingsDialog(SourceRegistry *registry = nullptr, HttpClient *http = nullptr,
-                            QWidget *parent = nullptr);
+                            QWidget *parent = nullptr, UpdateSession *updateSession = nullptr);
     ~SettingsDialog() override;
 
 protected:
@@ -68,6 +69,9 @@ private:
     QCheckBox *m_sidebarAutoHide = nullptr;
     QCheckBox *m_controlsAutoHide = nullptr;
     UpdateSettingsWidget *m_updateWidget = nullptr;
+    /// 共享更新会话由主窗口传入；为空时（测试或旧调用）本对话框自己建一个。
+    UpdateSession *m_updateSession = nullptr;
+    UpdateSession *m_ownedUpdateSession = nullptr;
     QLabel *m_sourcesLabel = nullptr;
     QPushButton *m_sourcesButton = nullptr;
 };

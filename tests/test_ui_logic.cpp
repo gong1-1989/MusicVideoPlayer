@@ -18,6 +18,7 @@
 #include "ui/SourceParserSettingsDialog.h"
 #include "ui/SourceProbeDialog.h"
 #include "ui/ThemeManager.h"
+#include "update/UpdateSession.h"
 
 #include <QApplication>
 #include <QAbstractItemView>
@@ -116,6 +117,7 @@ private slots:
     void settingsVolumePersistsPlaybackValue();
     void settingsRemoveCacheCheckboxReflectsSetting();
     void settingsDialogUsesPagedTabs();
+    void settingsUpdatePageSharesSession();
     void parserSettingsDialogKeepsParserConfiguration();
     void sourceManagerOnlyKeepsCoreControls();
     void sourceProbeDialogCallsExternalParser();
@@ -562,13 +564,15 @@ void UiLogicTest::settingsVolumePersistsPlaybackValue()
     PlaybackController player;
     HttpClient http;
     SourceRegistry registry;
+    UpdateSession updateSession(&http);
     QMainWindow window;
 
     // QSettings 默认构造依赖应用名；测试进程没有设置时保存的值读不回来。
     QCoreApplication::setOrganizationName(QStringLiteral("MusicVideoPlayerTest"));
     QCoreApplication::setApplicationName(QStringLiteral("MusicVideoPlayerTestUi"));
     AppSettings::setPlaybackVolume(40);
-    SettingsController settings(&player, &registry, &http, SettingsUi{&window});
+    SettingsController settings(&player, &registry, &http, &updateSession,
+                                SettingsUi{&window});
     settings.restore();
     QCOMPARE(player.volumePercent(), 40);
 
@@ -675,6 +679,31 @@ void UiLogicTest::settingsDialogUsesPagedTabs()
     QVERIFY(dialog.findChild<QSlider *>(QStringLiteral("slider_volume")) == nullptr);
 
     QCoreApplication::setApplicationVersion(previousVersion);
+}
+
+/// 更新下载必须挂在主窗口级别的会话上：关掉系统设置不能把下载器一起销毁。
+void UiLogicTest::settingsUpdatePageSharesSession()
+{
+    HttpClient http;
+    UpdateSession session(&http);
+    UpdateController *controller = session.controller();
+
+    {
+        SettingsDialog dialog(nullptr, &http, nullptr, &session);
+        UpdateSettingsWidget *page = dialog.findChild<UpdateSettingsWidget *>();
+        QVERIFY(page != nullptr);
+        QPushButton *check = page->findChild<QPushButton *>(
+            QStringLiteral("btn_checkUpdate"));
+        QVERIFY(check != nullptr);
+        QVERIFY(check->isEnabled());
+        QVERIFY(!session.isDownloading());
+    }
+    // 对话框销毁后，会话仍由外部持有，控制器指针不能被换掉。
+    QCOMPARE(session.controller(), controller);
+
+    // 同一个会话可以再开一次设置页，进度与检查结果都从这里恢复。
+    SettingsDialog reopen(nullptr, &http, nullptr, &session);
+    QVERIFY(reopen.findChild<UpdateSettingsWidget *>() != nullptr);
 }
 
 void UiLogicTest::parserSettingsDialogKeepsParserConfiguration()
