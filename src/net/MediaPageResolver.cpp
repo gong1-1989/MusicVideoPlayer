@@ -11,6 +11,7 @@
 #include <QLoggingCategory>
 #include <QNetworkReply>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QStringList>
 
 #include <limits>
@@ -48,20 +49,32 @@ bool MediaPageResolver::isPlaybackPage(const QUrl &url)
     if (MediaExtensions::isMediaContentSuffix(MediaExtensions::suffixFromUrl(url)))
         return false;
 
+    // 有些 CMS 把“路径”放在 query 里，例如 `/?listrongplay/123-1-1.html`。
+    // 只看 url.path() 会把这类播放页误判成直链，下载时直接拿到整页 HTML；
+    // path 与 query 一起判断，但媒体后缀仍以 path 为准。
     const QString path = url.path().toLower();
+    const QString route = path + QLatin1Char('?') + url.query().toLower();
     static const QStringList markers = {
         QStringLiteral("/play/"),  QStringLiteral("/vodplay/"), QStringLiteral("/embed/"),
         QStringLiteral("/player/"), QStringLiteral("/e/"),
     };
     for (const QString &marker : markers) {
-        if (path.contains(marker))
+        if (route.contains(marker))
             return true;
     }
 
     const QString suffix = MediaExtensions::suffixFromUrl(url);
-    return suffix == QLatin1String("html") || suffix == QLatin1String("htm")
-           || suffix == QLatin1String("php") || suffix == QLatin1String("asp")
-           || suffix == QLatin1String("aspx") || path.endsWith(QLatin1String("/play"));
+    if (suffix == QLatin1String("html") || suffix == QLatin1String("htm")
+        || suffix == QLatin1String("php") || suffix == QLatin1String("asp")
+        || suffix == QLatin1String("aspx") || path.endsWith(QLatin1String("/play"))) {
+        return true;
+    }
+    // query 里的伪路径后缀常见于 `?xxxhtml/123.html` / `?m=vod-play...html`。
+    // 这里只认明确的网页后缀，不能把 `?file=...mp4` 当成播放页。
+    static const QRegularExpression queryPageSuffix(
+        QStringLiteral("\\.(?:html|htm|php|asp|aspx)(?:$|[&#])"),
+        QRegularExpression::CaseInsensitiveOption);
+    return queryPageSuffix.match(route).hasMatch();
 }
 
 bool MediaPageResolver::needsResolution(const MediaItem &item)

@@ -9,6 +9,7 @@
 #include "download/DownloadPaths.h"
 #include "download/DownloadTask.h"
 #include "download/MediaRemux.h"
+#include "media/MediaItem.h"
 #include "net/HttpClient.h"
 #include "settings/AppSettings.h"
 #include "storage/StoragePaths.h"
@@ -1523,6 +1524,23 @@ void DownloadManager::startJob(const QString &id)
     }
     task->setMaxBytes(job.maxBytes > 0 ? job.maxBytes : NetLimits::kDownloadBytes);
     task->setAllowIncompletePlaylist(job.allowIncomplete);
+    // 刚开始写盘前允许按条目里的其他线路换线：网页源的首选地址可能是
+    // 播放页/占位 mp4，播放器能靠备用 m3u8 播放，下载不能只试第一条。
+    QVector<QUrl> sourceCandidates;
+    QSet<QString> sourceKeys;
+    const auto addSource = [&sourceCandidates, &sourceKeys](const QUrl &url) {
+        if (url.isEmpty() || !url.isValid() || url.isRelative())
+            return;
+        const QString key = url.toString(QUrl::FullyEncoded);
+        if (sourceKeys.contains(key))
+            return;
+        sourceKeys.insert(key);
+        sourceCandidates.append(url);
+    };
+    addSource(job.url);
+    for (const QUrl &candidate : playbackCandidateUrls(job.item))
+        addSource(candidate);
+    task->setSourceCandidates(sourceCandidates);
     task->setResumeState(job.snapshot ? 0 : job.bytesReceived,
                          job.snapshot ? 0 : job.segmentIndex, job.hls);
     if (job.hls)
@@ -1558,6 +1576,17 @@ void DownloadManager::startJob(const QString &id)
                 j.hls = hls;
                 scheduleSave();
                 scheduleNotify();
+            });
+
+    connect(task, &DownloadTask::sourceChanged, this,
+            [this, id](const QUrl &url, bool hls) {
+                const int i = indexOf(id);
+                if (i < 0)
+                    return;
+                DownloadJob &j = m_jobs[i];
+                j.url = url;
+                j.hls = hls;
+                scheduleSave();
             });
 
     connect(task, &DownloadTask::snapshotAccepted, this,

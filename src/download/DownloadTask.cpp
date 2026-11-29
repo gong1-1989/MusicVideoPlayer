@@ -21,6 +21,7 @@
 #include <QNetworkRequest>
 #include <QPointer>
 #include <QRegularExpression>
+#include <QSet>
 #include <QStringList>
 #include <QTimer>
 
@@ -295,6 +296,99 @@ void DownloadTask::setAllowIncompletePlaylist(bool allow)
     m_allowIncomplete = allow;
 }
 
+/// @brief 记录同一集可尝试的下载线路，当前地址排在最前。
+/// @note 下载不能像播放器一样只取一条首选地址：网页源经常把播放页/占位
+///       mp4 放在首位，真实 m3u8 在备用线路里。只有所有候选都返回 HTML
+///       才最终报错。
+void DownloadTask::setSourceCandidates(const QVector<QUrl> &sources)
+{
+    m_sourceCandidates.clear();
+    QSet<QString> seen;
+    const auto append = [this, &seen](const QUrl &url) {
+        if (url.isEmpty() || !url.isValid() || url.isRelative())
+            return;
+        const QString key = url.toString(QUrl::FullyEncoded);
+        if (seen.contains(key))
+            return;
+        seen.insert(key);
+        m_sourceCandidates.append(url);
+    };
+    // 当前 URL 在候选里缺失时必须补到首位，否则换线会跳过真正请求中的地址。
+    append(m_url);
+    for (const QUrl &url : sources)
+        append(url);
+    m_sourceIndex = m_sourceCandidates.indexOf(m_url);
+}
+
+/// @brief 未写入任何媒体字节时切换到下一条候选线路。
+/// @param reply 当前已返回非媒体内容的响应；可为空（播放列表解析失败时已释放）。
+/// @return true 表示已经清空旧请求并安排新请求；false 表示没有可用后备地址。
+bool DownloadTask::switchToNextSource(QNetworkReply *reply, const QString &reason)
+{
+    // 已写入字节或已推进 HLS 分片时不能换线，否则会把不同容器的数据拼到
+    // 同一个文件里。该限制也让续传任务不会被静默改成另一条线路。
+    if (m_done || m_bytesWritten > 0 || m_sessionBytesWritten > 0
+        || m_hls.segmentIndex > 0 || m_hls.segmentBytes > 0
+        || m_hls.segmentInProgress) {
+        return false;
+    }
+
+    if (m_sourceIndex < 0)
+        m_sourceIndex = m_sourceCandidates.indexOf(m_url);
+    for (int i = m_sourceIndex + 1; i < m_sourceCandidates.size(); ++i) {
+        const QUrl candidate = m_sourceCandidates.at(i);
+        if (candidate == m_url || !NetworkAddressPolicy::isHttpMediaUrl(candidate)
+            || !NetworkAddressPolicy::allowsMediaTarget(candidate, m_originUrl)) {
+            continue;
+        }
+        // 已确认是 HLS 后只接受同为 HLS 的候选。反向从 HLS 切到普通直链时，
+        // 管理器已按分片任务建立暂存路径，直接写 MP4 会被误当成 TS 再转码。
+        if (m_isHls && !looksLikeHls(candidate))
+            continue;
+
+        qCWarning(lcDownload) << "下载地址不可用，切换备用线路：" << reason
+                              << HttpClient::redactUrl(m_url) << "->"
+                              << HttpClient::redactUrl(candidate);
+        if (reply != nullptr) {
+            if (m_reply == reply)
+                m_reply = nullptr;
+            reply->abort();
+            reply->deleteLater();
+        } else {
+            m_reply = nullptr;
+        }
+        if (m_file != nullptr) {
+            m_file->close();
+            m_file->deleteLater();
+            m_file = nullptr;
+        }
+        // 失败发生在响应头阶段，临时文件里没有有效媒体；删掉空文件，
+        // 避免 HLS 改名或下一条线路续传时继承旧状态。
+        QFile::remove(partialPath());
+
+        m_sourceIndex = i;
+        m_url = candidate;
+        m_isHls = looksLikeHls(candidate);
+        m_bytesWritten = 0;
+        m_resumeBytes = 0;
+        m_sessionBytesWritten = 0;
+        m_expectedBytes = -1;
+        m_ambiguousTextResolved = false;
+        m_verifyMediaMagic = false;
+        m_restartedFromZero = false;
+        m_resumeFingerprint.clear();
+        if (m_isHls)
+            m_hls = HlsDownloadSession();
+        // 让管理器把 job.url 改成新线路：进程在首个分片前退出时，续传不能
+        // 再回到已经确认返回 HTML 的旧地址。
+        emit sourceChanged(m_url, m_isHls);
+        // 让调用栈先返回，避免在 QNetworkReply 的信号处理里重入 startRequest。
+        QTimer::singleShot(0, this, &DownloadTask::startRequest);
+        return true;
+    }
+    return false;
+}
+
 /// @brief 设置路径冲突解析器：目标被占用时返回新路径，避免覆盖已有文件。
 void DownloadTask::setPathResolver(std::function<QString(const QString &)> resolver)
 {
@@ -448,6 +542,8 @@ void DownloadTask::onHeaders(QNetworkReply *reply)
     }
 
     if (!isMediaContentType(normalized)) {
+        if (switchToNextSource(reply, contentType))
+            return;
         fail(tr("下载链接返回的是网页/接口数据（%1），不是音视频").arg(contentType),
              true);
         return;
@@ -495,6 +591,8 @@ void DownloadTask::resolveAmbiguousTextReply(QNetworkReply *reply,
 
     m_ambiguousTextResolved = true;
     if (!looksLikeMediaPayload(prefix, reply->url())) {
+        if (switchToNextSource(reply, tr("服务器返回纯文本/网页数据")))
+            return;
         fail(tr("下载链接返回的是纯文本/网页数据，不是音视频"), true);
         return;
     }
@@ -605,7 +703,10 @@ void DownloadTask::onPlaylistFinished(QNetworkReply *reply)
         return;
 
     if (!HttpClient::isHttpSuccess(reply)) {
-        fail(HttpClient::describeError(reply));
+        const QString error = HttpClient::describeError(reply);
+        if (switchToNextSource(reply, error))
+            return;
+        fail(error);
         return;
     }
 
@@ -629,6 +730,8 @@ void DownloadTask::onPlaylistFinished(QNetworkReply *reply)
     bool isMaster = false;
     QString error;
     if (!parsePlaylist(body, baseUrl, &variantUrl, &isMaster, &error)) {
+        if (switchToNextSource(nullptr, error))
+            return;
         fail(error);
         return;
     }

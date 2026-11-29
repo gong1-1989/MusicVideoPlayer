@@ -57,6 +57,9 @@ public:
     /// 无 #EXT-X-ENDLIST 时是否允许按当前分片下载。默认只放行服务器显式声明
     /// PLAYLIST-TYPE:VOD 的列表；这里用于用户确认后的“强制下载当前分片”。
     void setAllowIncompletePlaylist(bool allow);
+    /// 备用下载地址。影视条目常见首选地址返回播放页/错误页，而备用线路
+    /// 才是真实媒体；首个地址在尚未写入任何字节时失败，按此顺序换线。
+    void setSourceCandidates(const QVector<QUrl> &sources);
     /// 目标路径冲突时由下载管理器重新分配，绝不覆盖已有文件。
     void setPathResolver(std::function<QString(const QString &)> resolver);
     /// HLS 缓存轨道用 `.video` / `.audio` 作为区分后缀；切换 ts/mp4 时必须
@@ -95,6 +98,8 @@ signals:
     void targetResetted();
     /// 响应实际是 HLS 时，最终扩展名会从 .mp4/.mp3 改成 .ts
     void targetPathChanged(const QString &filePath, bool hls);
+    /// 首选线路失败、切换到备用线路；管理器据此持久化新的续传地址。
+    void sourceChanged(const QUrl &url, bool hls);
     /// 列表没有 ENDLIST 但已按 VOD 声明或用户授权继续下载；结果只是快照。
     void snapshotAccepted(const QString &reason);
     /// 列表没有 ENDLIST 且未声明 VOD，默认拒绝；界面可让用户确认后强制下载。
@@ -208,6 +213,9 @@ private:
     /// 续传响应与本地进度不一致时清空临时文件并重试一次无 Range 请求。
     /// 只在第一次不一致时返回 true；再次失败交给调用方报错，避免无限重试。
     bool restartFromZeroAfterRangeMismatch(const QString &reason);
+    /// 首个地址返回网页/接口数据且尚未写入字节时切换到下一条候选线路。
+    /// 返回 true 表示已安排新请求，调用方不得再报错。
+    bool switchToNextSource(QNetworkReply *reply, const QString &reason);
     void commitFile();
     void fail(const QString &message, bool removePartial = false);
     void finish();
@@ -236,6 +244,8 @@ private:
     QPointer<QNetworkReply> m_keyReply;
     QFile *m_file = nullptr;
     bool m_done = false;
+    QVector<QUrl> m_sourceCandidates;
+    int m_sourceIndex = -1;
 
     qint64 m_bytesWritten = 0;
     qint64 m_expectedBytes = -1;

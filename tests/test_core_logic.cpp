@@ -1045,6 +1045,7 @@ private slots:
     void downloadJobUnknownStatusIsNotPaused();
     void playlistSnifferRecognizesBody();
     void downloadRejectsHtmlDisguisedAsOctetStream();
+    void downloadFallsBackToAlternateSource();
     void downloadUsesContentRangeEndWhenTotalUnknown();
     void downloadResumesMidFileWithoutMagicFalsePositive();
     void downloadHlsVerifiesSegmentsAndMapRange();
@@ -2810,6 +2811,14 @@ void CoreLogicTest::pageMediaExtractorReadsPlayerConfig()
     QVERIFY(MediaPageResolver::isPlaybackPage(page));
     QVERIFY(MediaPageResolver::isPlaybackPage(
         QUrl(QStringLiteral("https://site.example/vodplay/123-1-1.html"))));
+    // 部分站点把播放页伪路径塞进 query：`/?listrongplay/123-1-1.html`。
+    // path 是 `/`，只看 path 会误判成直链，下载就会把整页 HTML 当视频。
+    QVERIFY(MediaPageResolver::isPlaybackPage(
+        QUrl(QStringLiteral("https://site.example/?listrongplay/336093-1-1.html"))));
+    QVERIFY(MediaPageResolver::isPlaybackPage(
+        QUrl(QStringLiteral("https://site.example/index.php?m=vod-play-id-1.html"))));
+    QVERIFY(!MediaPageResolver::isPlaybackPage(
+        QUrl(QStringLiteral("https://site.example/stream?id=336093&format=mp4"))));
     QVERIFY(!MediaPageResolver::isPlaybackPage(
         QUrl(QStringLiteral("https://site.example/hls/index.m3u8"))));
 
@@ -3087,6 +3096,64 @@ void CoreLogicTest::downloadRejectsHtmlDisguisedAsOctetStream()
     QCOMPARE(succeeded.count(), 0);
     QCOMPARE(failed.count(), 1);
     QVERIFY(!QFile::exists(target));
+}
+
+void CoreLogicTest::downloadFallsBackToAlternateSource()
+{
+    // 网页源常把播放页/占位 mp4 放在首选，真实 m3u8 在备用线路。播放器
+    // 失败后会自动换线，所以“能看”；下载此前只试第一条，于是整组报 HTML。
+    // 这里验证首选返回网页时，任务在写入任何字节前切到备用 m3u8。
+    const QByteArray segment = QByteArrayLiteral("TS-SEGMENT-DATA");
+    ProbeSiteServer server([&segment](const QString &target, QByteArray &body,
+                                      QByteArray &contentType, int &status) {
+        status = 200;
+        if (target == QLatin1String("/bad.mp4")) {
+            contentType = QByteArrayLiteral("text/html; charset=utf-8");
+            body = QByteArrayLiteral("<!DOCTYPE html><html><body>请登录</body></html>");
+        } else if (target == QLatin1String("/good.m3u8")) {
+            contentType = QByteArrayLiteral("application/vnd.apple.mpegurl");
+            body = QByteArrayLiteral("#EXTM3U\n#EXT-X-VERSION:3\n"
+                                     "#EXT-X-TARGETDURATION:1\n"
+                                     "#EXTINF:1,\nseg0.ts\n#EXT-X-ENDLIST\n");
+        } else if (target == QLatin1String("/seg0.ts")) {
+            contentType = QByteArrayLiteral("video/mp2t");
+            body = segment;
+        } else {
+            status = 404;
+            body = QByteArrayLiteral("not found");
+        }
+    });
+    QVERIFY(server.listen(QHostAddress::LocalHost));
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString target = dir.filePath(QStringLiteral("movie.mp4"));
+    HttpClient http;
+    const QUrl bad(QStringLiteral("http://127.0.0.1:%1/bad.mp4")
+                       .arg(server.serverPort()));
+    const QUrl good(QStringLiteral("http://127.0.0.1:%1/good.m3u8")
+                        .arg(server.serverPort()));
+    DownloadTask *task = DownloadTask::start(&http, bad, target);
+    QVERIFY(task != nullptr);
+    task->setSourceCandidates({bad, good});
+    QSignalSpy succeeded(task, &DownloadTask::succeeded);
+    QSignalSpy failed(task, &DownloadTask::failed);
+    QSignalSpy sourceChanged(task, &DownloadTask::sourceChanged);
+
+    QTRY_VERIFY_WITH_TIMEOUT(succeeded.count() + failed.count() > 0, 8000);
+    QCOMPARE(failed.count(), 0);
+    QVERIFY(succeeded.count() == 1);
+    QVERIFY(server.targets.contains(QStringLiteral("/bad.mp4")));
+    QVERIFY(server.targets.contains(QStringLiteral("/good.m3u8")));
+    QCOMPARE(sourceChanged.count(), 1);
+    QCOMPARE(sourceChanged.at(0).at(0).toUrl(), good);
+    QCOMPARE(sourceChanged.at(0).at(1).toBool(), true);
+
+    const QString output = succeeded.at(0).at(0).toString();
+    QVERIFY2(output.endsWith(QStringLiteral(".ts")), qPrintable(output));
+    QFile file(output);
+    QVERIFY2(file.open(QIODevice::ReadOnly), qPrintable(output));
+    QCOMPARE(file.readAll(), segment);
 }
 
 void CoreLogicTest::downloadUsesContentRangeEndWhenTotalUnknown()
