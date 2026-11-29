@@ -753,7 +753,7 @@
              <item row="0" column="1">
               <widget class="QLabel" name="label_aboutName">
                <property name="text">
-                <string>MusicVideoPlayer</string>
+                <string>MusicVideoPlayer（音乐影视播放器）</string>
                </property>
               </widget>
              </item>
@@ -770,7 +770,7 @@
              <item row="1" column="1">
               <widget class="QLabel" name="label_aboutAuthor">
                <property name="text">
-                <string>gong1-1989</string>
+                <string>龚治操（gong1-1989）</string>
                </property>
               </widget>
              </item>
