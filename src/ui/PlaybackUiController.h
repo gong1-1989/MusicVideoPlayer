@@ -46,6 +46,15 @@ public:
     /// 按钮单击、连续长按和快捷键共用这一入口，保证 HLS 定位提示与防抖一致。
     bool seekBySeconds(int seconds, bool announce = true);
 
+    /// 快捷键快进按下：与按钮共用 350ms 长按判定，短按松手补 +10 秒。
+    /// QShortcut 自身只有 activated 没有释放事件，自动重复会造成“累计 +10”，
+    /// 由主窗在按键释放时调用 endForwardShortcut() 收尾。
+    void beginForwardShortcut();
+    /// 快捷键快进松开：已进入长按则恢复原速率，否则按一次普通 +10 秒。
+    void endForwardShortcut();
+    /// 失焦/停止等被动路径取消快捷键长按，不回退也不补跳。
+    void cancelForwardShortcut();
+
     /// 主题切换后重绘内置图标；外部自定义图标会重新按当前目录加载。
     void refreshIcons();
 
@@ -103,6 +112,8 @@ private:
     QTimer *m_rewindRepeatTimer = nullptr;
     bool m_forwardHoldActive = false;
     bool m_rewindHoldActive = false;
+    /// 快捷键快进是否处于按下状态；QShortcut 自动重复时必须靠它去重。
+    bool m_forwardShortcutDown = false;
     /// 长按已经接管本次按下后，松手不能再补一次单击跳转
     bool m_forwardPressConsumed = false;
     bool m_rewindPressConsumed = false;

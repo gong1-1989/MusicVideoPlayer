@@ -34,6 +34,7 @@
 #include "update/UpdateSession.h"
 
 #include <QAbstractItemView>
+#include <QApplication>
 #include <QCloseEvent>
 #include <QDateTime>
 #include <QEvent>
@@ -44,6 +45,7 @@
 #include <QFrame>
 #include <QGuiApplication>
 #include <QHash>
+#include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
 #include <QLayoutItem>
@@ -87,6 +89,10 @@ MainWindow::MainWindow(QWidget *parent)
     , m_player(new PlaybackController(this))
 {
     ui->setupUi(this);
+    // QShortcut 只报告 activated，不报告物理按键释放；应用级过滤器用于给
+    // 快进快捷键补收 KeyRelease，区分单击 +10 秒与长按 2×。
+    if (qApp != nullptr)
+        qApp->installEventFilter(this);
     // 状态行从“谁写谁覆盖”改为按优先级调度：错误 > 缓存进度 > 操作通知 >
     // 播放状态。构造要早于下面所有控制器的状态信号连接。
     m_status = new StatusPresenter(ui->label_status, this);
@@ -496,6 +502,8 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow()
 {
+    if (qApp != nullptr)
+        qApp->removeEventFilter(this);
     // QVideoSink 属于 ui->videoWidget；先摘掉 sink 再删 ui，
     // 否则播放器析构时仍可能回调已释放的 surface。
     if (m_player != nullptr) {
@@ -584,6 +592,10 @@ void MainWindow::rebuildShortcuts()
         auto *shortcut = new QShortcut(
             QKeySequence::fromString(sequence, QKeySequence::PortableText), this);
         shortcut->setContext(Qt::WindowShortcut);
+        // 快进改为“按下只进一次、释放时收尾”的长按模型；若继续让 QShortcut
+        // 自动重复，按住 Alt+Right 会每几十毫秒加 10 秒，永远进不了 2×。
+        if (action.id == QLatin1String("seekForward"))
+            shortcut->setAutoRepeat(false);
         const QString actionId = action.id;
         connect(shortcut, &QShortcut::activated, this,
                 [this, actionId] { executeShortcutAction(actionId); });
@@ -614,8 +626,18 @@ void MainWindow::executeShortcutAction(const QString &actionId)
         if (m_transport != nullptr)
             m_transport->seekBySeconds(-10);
     } else if (actionId == QLatin1String("seekForward")) {
-        if (m_transport != nullptr)
-            m_transport->seekBySeconds(10);
+        if (m_transport != nullptr) {
+            const QKeySequence sequence = QKeySequence::fromString(
+                AppShortcuts::normalizeSequence(
+                    AppShortcuts::currentBindings().value(QStringLiteral("seekForward"))),
+                QKeySequence::PortableText);
+            // 记录本次按下的物理键码；QShortcut 不提供释放事件，只能靠应用级
+            // 事件过滤器在 KeyRelease 时调用 endForwardShortcut()。
+            m_forwardShortcutKey =
+                sequence.isEmpty() ? 0 : sequence[sequence.count() - 1].key();
+            m_forwardShortcutDown = true;
+            m_transport->beginForwardShortcut();
+        }
     } else if (actionId == QLatin1String("fullscreen")) {
         if (m_fullscreen != nullptr)
             m_fullscreen->toggle();
@@ -1315,6 +1337,25 @@ void MainWindow::setupVolumePopup()
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
+    if (m_forwardShortcutDown && event->type() == QEvent::KeyRelease) {
+        const QKeyEvent *keyEvent = static_cast<QKeyEvent *>(event);
+        // 只匹配物理键码，不要求修饰键此刻仍在：用户可能先松开 Alt 再松开
+        // Right，仍应算作同一次长按结束。
+        if (m_forwardShortcutKey > 0 && keyEvent->key() == m_forwardShortcutKey) {
+            m_forwardShortcutDown = false;
+            if (m_transport != nullptr)
+                m_transport->endForwardShortcut();
+        }
+    }
+    if (event->type() == QEvent::ApplicationDeactivate
+        || event->type() == QEvent::WindowDeactivate) {
+        // 失焦时 KeyRelease 可能不会再送到本进程，必须先收掉 2×，避免残留。
+        if (m_forwardShortcutDown) {
+            m_forwardShortcutDown = false;
+            if (m_transport != nullptr)
+                m_transport->cancelForwardShortcut();
+        }
+    }
     if (watched == m_volumePopup && event->type() == QEvent::Hide)
         m_volumePopupHideMs = QDateTime::currentMSecsSinceEpoch();
     return QMainWindow::eventFilter(watched, event);

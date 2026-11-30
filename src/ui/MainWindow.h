@@ -153,6 +153,10 @@ private:
     /// 布局稳定前读到的侧栏宽度，由 applySavedSidebarWidth() 消费。
     int m_pendingSidebarWidth = 0;
     QVector<QShortcut *> m_shortcuts;
+    /// 快捷键快进当前按下的物理键码；QShortcut 只有 activated，没有释放事件，
+    /// 主窗用应用级事件过滤器补收 KeyRelease，才能区分单击与长按。
+    int m_forwardShortcutKey = 0;
+    bool m_forwardShortcutDown = false;
     /// 刚刚从搜索窗口点播的条目身份；启动失败时用它弹一次明确的错误，
     /// 而不是搜索窗关掉后用户只看到“点了没反应”。
     QString m_pendingSearchPlayIdentity;

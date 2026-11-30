@@ -331,7 +331,54 @@ void PlaybackUiController::beginForwardHold()
     m_forwardHoldActive = true;
     // 长按已经接管本次按下，松手时不能再补一次 +10 秒。
     m_forwardPressConsumed = true;
+    MVP_LOG_INFO(lcPlaybackUi) << "长按快进切到 2×";
     emit statusMessage(tr("快进 2×（松开恢复）"));
+}
+
+/// @brief 快捷键快进按下：启动与按钮相同的 350ms 长按判定。
+/// @note QShortcut 在按键自动重复时会连续发 activated；这里用按下标记去重，
+///       保证一次物理按住只进入一次 2×，而不是每 30ms 累加一次 +10 秒。
+void PlaybackUiController::beginForwardShortcut()
+{
+    if (m_forwardShortcutDown || !m_player->hasCurrentItem())
+        return;
+    m_forwardShortcutDown = true;
+    m_forwardPressConsumed = false;
+    m_forwardHoldTimer->start();
+    MVP_LOG_INFO(lcPlaybackUi) << "快捷键快进按下，开始 350ms 长按判定";
+}
+
+/// @brief 快捷键快进松开：长按已接管就恢复速率，否则按一次普通 +10 秒。
+void PlaybackUiController::endForwardShortcut()
+{
+    if (!m_forwardShortcutDown)
+        return;
+    m_forwardShortcutDown = false;
+    if (m_forwardHoldActive) {
+        endForwardHold();
+        MVP_LOG_INFO(lcPlaybackUi) << "快捷键快进松开，长按结束并恢复速率";
+    } else if (m_forwardHoldTimer->isActive()) {
+        m_forwardHoldTimer->stop();
+        seekBySeconds(10);
+        MVP_LOG_INFO(lcPlaybackUi) << "快捷键快进松开，短按 +10 秒";
+    } else if (!m_forwardPressConsumed) {
+        // 定时器已触发但当时不是播放态，没有进入 2×；松手补一次单步快进。
+        seekBySeconds(10);
+        MVP_LOG_INFO(lcPlaybackUi) << "快捷键快进松开，非播放态补 +10 秒";
+    }
+}
+
+/// @brief 失焦、切歌或停止时取消快捷键长按，不补跳也不残留 2×。
+void PlaybackUiController::cancelForwardShortcut()
+{
+    if (!m_forwardShortcutDown)
+        return;
+    m_forwardShortcutDown = false;
+    m_forwardPressConsumed = true;
+    if (m_forwardHoldTimer != nullptr)
+        m_forwardHoldTimer->stop();
+    if (m_forwardHoldActive)
+        endForwardHold(false);
 }
 
 /// @brief 结束快进长按并恢复进入前的速率。
@@ -402,6 +449,7 @@ void PlaybackUiController::cancelHolds(bool announce)
     // 两个按钮的本次按下都视为已被长按消费，避免取消后松手又补一次跳转。
     m_forwardPressConsumed = true;
     m_rewindPressConsumed = true;
+    m_forwardShortcutDown = false;
     m_rewindHoldActive = false;
     if (m_forwardHoldActive)
         endForwardHold(announce);

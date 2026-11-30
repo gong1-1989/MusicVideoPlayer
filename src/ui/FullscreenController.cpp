@@ -259,6 +259,9 @@ void FullscreenController::refreshShortcuts()
         auto *shortcut = new QShortcut(
             QKeySequence::fromString(sequence, QKeySequence::PortableText), m_window);
         shortcut->setContext(Qt::WindowShortcut);
+        // 快进长按由主窗统一处理；自动重复会退化成连续 +10 秒。
+        if (action.id == QLatin1String("seekForward"))
+            shortcut->setAutoRepeat(false);
         const QString actionId = action.id;
         connect(shortcut, &QShortcut::activated, this,
                 [this, actionId] { emit shortcutTriggered(actionId); });
