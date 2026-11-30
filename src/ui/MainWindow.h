@@ -21,6 +21,7 @@ class LyricsController;
 class DownloadController;
 class PlaybackUiController;
 class SettingsController;
+class StatusPresenter;
 class UpdateController;
 class UpdateSession;
 class SourceRegistry;
@@ -135,6 +136,8 @@ private:
     UpdateController *m_update = nullptr;
     PlaybackController *m_player;
     PlaylistController *m_playlists = nullptr;
+    /// 底部状态文字的优先级调度：错误 > 缓存/下载进度 > 操作通知 > 播放状态。
+    StatusPresenter *m_status = nullptr;
     PlaylistModel *m_musicModel = nullptr;
     PlaylistModel *m_videoModel = nullptr;
     QFrame *m_volumePopup = nullptr;

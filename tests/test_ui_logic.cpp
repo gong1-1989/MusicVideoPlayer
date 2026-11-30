@@ -15,6 +15,7 @@
 #include "ui/SeekSlider.h"
 #include "ui/SettingsController.h"
 #include "ui/SettingsDialog.h"
+#include "ui/StatusPresenter.h"
 #include "ui/UpdateSettingsWidget.h"
 #include "ui/SourceManagerDialog.h"
 #include "ui/SourceParserSettingsDialog.h"
@@ -115,6 +116,7 @@ private slots:
     void remoteItemRejectsLocalLyricFile();
     void progressSliderClickJumpsToAbsolutePosition();
     void listPageSizeFollowsViewport();
+    void statusPresenterPrioritizesProgressAndError();
     void themeFontScaleChangesFixedPixelSizes();
     void userThemeJsonIsDiscoveredAndRemoved();
     void customIconFileOverridesBuiltin();
@@ -219,6 +221,41 @@ void UiLogicTest::listPageSizeFollowsViewport()
     QCOMPARE(ListMetrics::pageSizeForViewport(330, 30, 2), 10);
     QCOMPARE(ListMetrics::pageSizeForViewport(0, 30), 1);
     QCOMPARE(ListMetrics::pageSizeForViewport(300, 0), 1);
+}
+
+void UiLogicTest::statusPresenterPrioritizesProgressAndError()
+{
+    QLabel label(QStringLiteral("就绪"));
+    StatusPresenter presenter(&label);
+
+    presenter.setBase(QStringLiteral("正在播放：测试"));
+    QCOMPARE(label.text(), QStringLiteral("正在播放：测试"));
+    QCOMPARE(presenter.visibleLevel(), StatusPresenter::Level::Base);
+
+    // 一次性通知低于进行中进度，缓存期间不能把进度顶掉。
+    presenter.showNotice(QStringLiteral("已恢复列表"), 60000);
+    QCOMPARE(label.text(), QStringLiteral("已恢复列表"));
+    presenter.showProgress(QStringLiteral("影视缓存 40%"));
+    QCOMPARE(label.text(), QStringLiteral("影视缓存 40%"));
+    QCOMPARE(presenter.visibleLevel(), StatusPresenter::Level::Progress);
+    presenter.showNotice(QStringLiteral("已加入列表"), 60000);
+    QCOMPARE(label.text(), QStringLiteral("影视缓存 40%"));
+
+    // 错误优先级最高；缓存完成通知暂存，清掉错误后才显示。
+    presenter.showError(QStringLiteral("播放列表保存失败"));
+    QCOMPARE(label.text(), QStringLiteral("播放列表保存失败"));
+    QCOMPARE(presenter.visibleLevel(), StatusPresenter::Level::Error);
+    presenter.finishProgress(QStringLiteral("影视缓存完成"), 60000);
+    QCOMPARE(label.text(), QStringLiteral("播放列表保存失败"));
+    presenter.clearError();
+    QCOMPARE(label.text(), QStringLiteral("影视缓存完成"));
+    QCOMPARE(presenter.visibleLevel(), StatusPresenter::Level::Notice);
+
+    // 通知清空后回落到最新底层状态，而不是旧的“正在播放”。
+    presenter.setBase(QStringLiteral("已暂停：测试"));
+    presenter.showNotice(QString(), 0);
+    QCOMPARE(label.text(), QStringLiteral("已暂停：测试"));
+    QCOMPARE(presenter.visibleLevel(), StatusPresenter::Level::Base);
 }
 
 void UiLogicTest::themeFontScaleChangesFixedPixelSizes()

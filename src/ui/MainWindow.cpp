@@ -23,6 +23,7 @@
 #include "ui/SearchPanelController.h"
 #include "ui/SearchWindow.h"
 #include "ui/SettingsController.h"
+#include "ui/StatusPresenter.h"
 #include "ui/ThemeManager.h"
 #include "util/MediaExtensions.h"
 #include "util/NetworkAddressPolicy.h"
@@ -85,6 +86,10 @@ MainWindow::MainWindow(QWidget *parent)
     , m_player(new PlaybackController(this))
 {
     ui->setupUi(this);
+    // 状态行从“谁写谁覆盖”改为按优先级调度：错误 > 缓存进度 > 操作通知 >
+    // 播放状态。构造要早于下面所有控制器的状态信号连接。
+    m_status = new StatusPresenter(ui->label_status, this);
+    m_status->setBase(tr("就绪"));
     // 侧栏和播放区之间需要一条用户可拖动的分隔线；必须在其它控制器
     // 取用 layout_center / panelSidebar 之前完成重排。
     setupSidebarSplitter();
@@ -133,20 +138,24 @@ MainWindow::MainWindow(QWidget *parent)
     m_hlsCache->setRetainCompletedTrackFiles(true);
     connect(m_hlsCache, &HlsCacheBuilder::progressChanged, this,
             [this](const MediaItem &, int percent, const QString &detail) {
-                // 只影响状态栏，不碰播放控制；percent 已包含在 detail 文案里。
+                // 缓存是进行中任务：缓存期间占住状态行，结束后再让位给通知或
+                // 播放状态。percent 已包含在 detail 文案里。
                 Q_UNUSED(percent);
-                ui->label_status->setText(detail);
+                m_status->showProgress(detail);
             });
     connect(m_hlsCache, &HlsCacheBuilder::completed, this,
             [this](const MediaItem &item, const QString &) {
-                ui->label_status->setText(tr("影视缓存完成：%1").arg(item.displayName()));
+                m_status->finishProgress(
+                    tr("影视缓存完成：%1").arg(item.displayName()));
             });
     connect(m_hlsCache, &HlsCacheBuilder::failed, this,
             [this](const MediaItem &item, const QString &message) {
-                // 加密/直播列表失败是正常能力边界，不弹窗打断播放，只在状态栏说明；
-                // 用户仍可继续在线播放。
-                ui->label_status->setText(
-                    tr("影视缓存未完成：%1（%2）").arg(item.displayName(), message));
+                // 加密/直播列表失败是正常能力边界，不弹窗打断播放；但这是
+                // 任务失败，优先级高于普通通知，至少保留数秒让用户看到原因。
+                m_status->finishProgress();
+                m_status->showError(
+                    tr("影视缓存未完成：%1（%2）").arg(item.displayName(), message),
+                    8000);
             });
 
     // 播放列表为安全落盘不保存 Cookie；播放/下载前按 sourceId 从源配置
@@ -232,7 +241,9 @@ MainWindow::MainWindow(QWidget *parent)
     m_videoModel = m_playlists->videoModel();
 
     connect(m_playlists, &PlaylistController::statusMessage, this,
-            [this](const QString &text) { ui->label_status->setText(text); });
+            [this](const QString &text) { m_status->showNotice(text, 4500); });
+    connect(m_playlists, &PlaylistController::errorStatusMessage, this,
+            [this](const QString &text) { m_status->showError(text, 10000); });
     connect(m_playlists, &PlaylistController::playbackInvalidated,
             this, [this] {
                 // 先停后台 HLS 缓存再删缓存目录，避免分片下载句柄让删除一直重试。
@@ -369,6 +380,20 @@ MainWindow::MainWindow(QWidget *parent)
             [this](QMediaPlayer::PlaybackState state) {
                 if (m_musicVisual != nullptr)
                     m_musicVisual->setPlaying(state == QMediaPlayer::PlayingState);
+                if (m_status == nullptr)
+                    return;
+                // 暂停/停止没有单独的提示信号；状态行必须跟着播放器状态回落，
+                // 否则“正在播放”会在停止后一直留在控制条上。
+                const MediaItem current = m_player->currentItem();
+                if (state == QMediaPlayer::PlayingState && current.isValid()) {
+                    m_status->setBase(tr("正在播放：%1").arg(current.displayName()));
+                } else if (state == QMediaPlayer::PausedState && current.isValid()) {
+                    m_status->setBase(tr("已暂停：%1").arg(current.displayName()));
+                } else if (current.isValid()) {
+                    m_status->setBase(tr("已停止：%1").arg(current.displayName()));
+                } else {
+                    m_status->setBase(tr("就绪"));
+                }
             });
 
     // 歌词不再占用右侧独立面板，直接绘制在音乐视觉层的左下区域
@@ -445,8 +470,9 @@ MainWindow::MainWindow(QWidget *parent)
                 if (!updateAvailable)
                     return;
                 const UpdateManifest manifest = m_update->lastManifest();
-                ui->label_status->setText(
-                    tr("发现新版本 %1，可在设置页“更新”中查看。").arg(manifest.version));
+                m_status->showNotice(
+                    tr("发现新版本 %1，可在设置页“更新”中查看。").arg(manifest.version),
+                    6000);
             });
     if (AppSettings::updateAutoCheck()) {
         QTimer::singleShot(3000, m_update, [this] {
@@ -493,7 +519,11 @@ void MainWindow::setupConnections()
     // 播放列表目前是自动保存；显式保存入口（Ctrl+S）由动态快捷键统一创建，
     // 这样用户可以把它改成别的组合键。
     connect(m_transport, &PlaybackUiController::statusMessage, this,
-            [this](const QString &text) { ui->label_status->setText(text); });
+            [this](const QString &text) { m_status->showNotice(text, 4000); });
+    connect(m_transport, &PlaybackUiController::baseStatusMessage, this,
+            [this](const QString &text) { m_status->setBase(text); });
+    connect(m_transport, &PlaybackUiController::errorStatusMessage, this,
+            [this](const QString &text) { m_status->showError(text, 8000); });
     connect(m_transport, &PlaybackUiController::currentItemChanged, this,
             [this](const MediaItem &item, int row) {
                 // 视频列表是折叠树：按源行映射到分组子项，并自动展开所属剧集。
@@ -604,7 +634,7 @@ void MainWindow::executeShortcutAction(const QString &actionId)
         const int step = actionId == QLatin1String("volumeUp") ? 5 : -5;
         const int volume = qBound(0, m_player->volumePercent() + step, 100);
         m_player->setVolumePercent(volume);
-        ui->label_status->setText(tr("音量 %1%").arg(volume));
+        m_status->showNotice(tr("音量 %1%").arg(volume), 2500);
     }
 }
 
@@ -1021,7 +1051,8 @@ bool MainWindow::playSearchItem(const MediaItem &item)
     // 搜索结果只能播放网络地址：file/data/ftp 等协议既不该由远程源返回，
     // 也会绕过代理的请求头与缓存边界。
     if (!playable.isValid() || playable.url.isRelative() || !httpUrl) {
-        ui->label_status->setText(tr("搜索结果缺少可播放地址，换一个来源或重新搜索试试"));
+        m_status->showError(tr("搜索结果缺少可播放地址，换一个来源或重新搜索试试"),
+                            6000);
         MVP_LOG_WARNING(lcWindow) << "搜索结果地址无效" << playable.title
                             << HttpClient::redactUrl(playable.url);
         return false;
@@ -1065,7 +1096,8 @@ void MainWindow::openLocalFiles(const QStringList &files)
 
     if (supportedPaths.isEmpty()) {
         if (!files.isEmpty())
-            ui->label_status->setText(tr("未识别的媒体文件，仅支持常见音乐/影视格式。"));
+            m_status->showError(tr("未识别的媒体文件，仅支持常见音乐/影视格式。"),
+                                6000);
         return;
     }
 
@@ -1121,7 +1153,7 @@ void MainWindow::startDownload(const MediaItem &item)
         if (!error.isEmpty()) {
             MVP_LOG_WARNING(lcWindow) << "下载前解析播放页失败" << resolved.displayName()
                                 << error;
-            ui->label_status->setText(tr("无法解析下载地址：%1").arg(error));
+            m_status->showError(tr("无法解析下载地址：%1").arg(error), 6000);
             return;
         }
         m_downloads->download(resolved);
@@ -1181,7 +1213,7 @@ void MainWindow::continueDownloadCollection()
         text += tr("，%1 项已在本地").arg(m_downloadBatchLocal);
     if (m_downloadBatchFailed > 0)
         text += tr("，%1 项无法解析").arg(m_downloadBatchFailed);
-    ui->label_status->setText(text);
+    m_status->showNotice(text, 6000);
 
     m_downloadBatchTotal = 0;
     m_downloadBatchQueued = 0;
@@ -1193,6 +1225,11 @@ void MainWindow::clearPlaybackUi()
 {
     // 播放条自己负责把进度、时间和歌词清零
     m_transport->clear();
+    // 当前条目被删除后不会再有状态回落信号，状态行和缓存进度必须一起复位。
+    if (m_status != nullptr) {
+        m_status->finishProgress();
+        m_status->setBase(tr("就绪"));
+    }
     // 删除的是当前播放条目时，播放器不会再上报新曲目；动感视图必须整轨复位，
     // 否则封面、曲名、频谱和“正在播放”状态会留在已删除的条目上。
     if (m_musicVisual != nullptr) {

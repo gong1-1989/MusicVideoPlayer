@@ -91,6 +91,8 @@ public:
 
 signals:
     void statusMessage(const QString &text);
+    /// 列表读取/保存等不能自动消失的严重错误；由窗口按错误级别显示。
+    void errorStatusMessage(const QString &text);
     /// 当前播放项被删除或列表被清空：窗口需要复位进度、时间与歌词
     void playbackInvalidated();
     /// 用户在右键菜单要求把网络/试听条目下载到本地；由窗口转交 DownloadController

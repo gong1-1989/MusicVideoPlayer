@@ -312,7 +312,10 @@ void PlaylistController::restore()
             }
         }
     } else if (!loadResult.message.isEmpty()) {
-        emit statusMessage(loadResult.message);
+        if (loadResult.storageBlocked)
+            emit errorStatusMessage(loadResult.message);
+        else
+            emit statusMessage(loadResult.message);
     }
 
     // 从成功快照恢复的内容需要写回主文件，因此在退出前标记为未保存。
@@ -457,7 +460,8 @@ bool PlaylistController::save()
     ++m_saveGeneration;
     if (m_storageBlocked) {
         MVP_LOG_WARNING(lcPlaylist) << "播放列表未能安全读取，拒绝保存";
-        emit statusMessage(tr("播放列表未能安全读取，已禁止保存以避免覆盖原文件；请检查 Data/playlists.json 后重启"));
+        emit errorStatusMessage(
+            tr("播放列表未能安全读取，已禁止保存以避免覆盖原文件；请检查 Data/playlists.json 后重启"));
         return false;
     }
 
@@ -470,7 +474,9 @@ bool PlaylistController::save()
     MVP_LOG_WARNING(lcPlaylist) << "播放列表保存失败";
     // 不丢用户刚做的修改：界面保留，页签标 *，右键菜单提供重试。
     setDirty(true);
-    emit statusMessage(tr("播放列表保存失败：无法写入数据目录（可能是磁盘空间不足或目录不可写）；修改仍保留，可在列表右键“重试保存”"));
+    emit errorStatusMessage(
+        tr("播放列表保存失败：无法写入数据目录（可能是磁盘空间不足或目录不可写）；"
+           "修改仍保留，可在列表右键“重试保存”"));
     return false;
 }
 
@@ -498,13 +504,15 @@ bool PlaylistController::retrySave()
     if (!m_dirty)
         return true;
     if (m_storageBlocked) {
-        emit statusMessage(tr("播放列表未能安全读取，仍禁止保存；请检查 Data/playlists.json 后重启"));
+        emit errorStatusMessage(
+            tr("播放列表未能安全读取，仍禁止保存；请检查 Data/playlists.json 后重启"));
         return false;
     }
     if (!PlaylistStore::saveAll(persistentItems(m_musicModel->items()),
                                 persistentItems(m_videoModel->items()))) {
         MVP_LOG_WARNING(lcPlaylist) << "播放列表重试保存仍失败";
-        emit statusMessage(tr("播放列表仍未保存：数据目录写入失败，修改继续保留"));
+        emit errorStatusMessage(
+            tr("播放列表仍未保存：数据目录写入失败，修改继续保留"));
         return false;
     }
     setDirty(false);

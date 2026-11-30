@@ -50,7 +50,12 @@ public:
     void refreshIcons();
 
 signals:
+    /// 一次性播放操作提示（快进、定位、倍速等），由主窗按通知级别显示。
     void statusMessage(const QString &message);
+    /// 播放条目变化后持续显示的“正在播放”状态。
+    void baseStatusMessage(const QString &message);
+    /// 播放失败原因，按错误级别保留更久，避免被缓存进度顶掉。
+    void errorStatusMessage(const QString &message);
     void currentItemChanged(const MediaItem &item, int row);
 
 protected:

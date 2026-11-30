@@ -210,6 +210,8 @@ qt_add_executable(MusicVideoPlayer WIN32
     src/ui/MainWindow.h
     src/ui/MainWindow.cpp
     src/ui/MainWindow.ui
+    src/ui/StatusPresenter.h
+    src/ui/StatusPresenter.cpp
     src/ui/SearchPanelController.h
     src/ui/SearchPanelController.cpp
     src/ui/SearchWindow.h
@@ -354,6 +356,7 @@ add_test(NAME mvp_storage COMMAND mvp_storage_tests)
 # 歌词控制器：真实 QWidget 环境，验证切歌后旧请求不会再回填歌词面板
 add_executable(mvp_ui_tests
     tests/test_ui_logic.cpp
+    src/ui/StatusPresenter.cpp
     src/ui/LyricsController.cpp
     src/ui/PlaylistController.cpp
     src/ui/VideoTreeView.cpp

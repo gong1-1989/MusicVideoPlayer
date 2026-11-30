@@ -233,7 +233,7 @@ PlaybackUiController::PlaybackUiController(PlaybackController *player,
                 m_userSeeking = false;
                 // 视频切歌/切回音乐时先清掉上一帧，等新视频首帧到达再显示
                 m_surface->clearFrame();
-                emit statusMessage(tr("正在播放：%1").arg(item.displayName()));
+                emit baseStatusMessage(tr("正在播放：%1").arg(item.displayName()));
                 m_lyrics->setCurrentItem(item);
                 emit currentItemChanged(item, row);
             });
@@ -243,7 +243,7 @@ PlaybackUiController::PlaybackUiController(PlaybackController *player,
             [this](const QString &message) {
                 cancelHolds(false);
                 m_seekTarget = -1;
-                emit statusMessage(tr("播放失败：%1").arg(message));
+                emit errorStatusMessage(tr("播放失败：%1").arg(message));
             });
 
     // 主题切换时内置图标需要按新强调色重画；外部自定义图标也重新解析。
