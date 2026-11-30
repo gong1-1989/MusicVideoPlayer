@@ -2074,10 +2074,14 @@ QByteArray StreamProxy::rewritePlaylist(const QByteArray &body, const QUrl &play
 
 void StreamProxy::attachUpstream(QTcpSocket *client, QNetworkReply *reply, const QUrl &upstream)
 {
-    // 播放器断开（切歌、停止）时立刻掐掉上游，避免继续吃带宽
+    // 播放器断开（切歌、停止）时立刻掐掉上游，避免继续吃带宽；
+    // 若上游已 finished 但尾部还在等 bytesWritten，客户端断开后不会再有
+    // bytesWritten，必须在这里直接释放，否则 reply 会挂到 manager 销毁。
     connect(client, &QAbstractSocket::disconnected, reply, [reply] {
         if (reply->isRunning())
             reply->abort();
+        else
+            reply->deleteLater();
     });
 
     // 播放器读得慢时，flushUpstream 会暂停从 reply 读取；等发送缓冲降到
