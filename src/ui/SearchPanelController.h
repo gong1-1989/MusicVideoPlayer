@@ -22,6 +22,7 @@ class QModelIndex;
 class QPoint;
 class QPushButton;
 class QStyledItemDelegate;
+class QTimer;
 class QUrl;
 class QWidget;
 
@@ -136,6 +137,8 @@ private:
     QVector<MediaItem> m_visibleResults;
     /// 本轮源级诊断摘要，等最终结果一起拼进状态栏，避免被成功消息覆盖
     QString m_searchDiagnostic;
+    /// 输入联想防抖：连续敲字只重建/展开一次，避免每次按键都刷列表
+    QTimer *m_suggestionTimer = nullptr;
     int m_page = 0;
     /// 页号输入框是否处于手动输入状态；回车/失焦后回到只读显示
     bool m_pageJumpEditing = false;

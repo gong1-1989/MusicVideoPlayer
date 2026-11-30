@@ -274,6 +274,16 @@ void UiLogicTest::searchResultsKeepPageAcrossIncrementalUpdate()
     host.resize(600, 500);
     host.show();
 
+    // 输入联想做 150ms 防抖：敲字当下不弹旧候选，停顿后才展开；
+    // 清空输入要立即收起，不能等计时器再处理。
+    QVERIFY(!suggestList.isVisible());
+    edit.setText(QStringLiteral("周"));
+    QVERIFY(!suggestList.isVisible());
+    QTRY_VERIFY_WITH_TIMEOUT(suggestList.isVisible(), 600);
+    QVERIFY(suggestList.count() > 0);
+    edit.clear();
+    QVERIFY(!suggestList.isVisible());
+
     QVector<MediaItem> items;
     for (int i = 0; i < 12; ++i) {
         MediaItem item;

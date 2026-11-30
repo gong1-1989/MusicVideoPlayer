@@ -716,11 +716,23 @@ void SearchPanelController::setupDiscoveryFeatures()
     // 历史 + 热门 + 当前结果标题组成联想词库。联想列表是搜索窗内的普通子控件，
     // 不使用 QCompleter 的顶层 popup：独立对话框里 popup 会变成最上层窗口，
     // 抢走焦点和鼠标并吞掉点击，用户看到的就是整个搜索窗无响应。
+    m_suggestionTimer = new QTimer(this);
+    m_suggestionTimer->setSingleShot(true);
+    m_suggestionTimer->setInterval(150);
+    connect(m_suggestionTimer, &QTimer::timeout, this,
+            [this] { updateSuggestions(false); });
     connect(m_ui.edit, &QLineEdit::textChanged, this, [this] {
         // 用户实际改字时恢复联想；toggleSearch 之后程序不再改文本，
         // 所以结果返回时不会被 rebuildSuggestions() 重新弹出来。
         m_suggestionsSuppressed = false;
-        updateSuggestions(false);
+        // 连续输入时不要每次按键都清空/重填联想列表；停顿 150ms 再刷新，
+        // 输入框被清空则立即收起，避免旧候选残留。
+        if (m_ui.edit->text().trimmed().isEmpty()) {
+            m_suggestionTimer->stop();
+            hideSuggestions();
+        } else {
+            m_suggestionTimer->start();
+        }
     });
     if (m_ui.suggestList != nullptr) {
         connect(m_ui.suggestList, &QListWidget::itemClicked, this,
@@ -1086,6 +1098,8 @@ void SearchPanelController::toggleSearch()
 {
     // 从点击搜索/回车开始，联想层就不再参与，直到用户重新编辑关键词。
     m_suggestionsSuppressed = true;
+    if (m_suggestionTimer != nullptr)
+        m_suggestionTimer->stop();
     hideSuggestions();
     // 新的搜索/链接操作会作废上一条网页解析回调。
     ++m_linkParseSerial;
