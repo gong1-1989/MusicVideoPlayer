@@ -57,6 +57,7 @@
 #include <QTcpSocket>
 #include <QTest>
 #include <QTimer>
+#include <QToolButton>
 #include <QTreeView>
 
 namespace {
@@ -1138,8 +1139,17 @@ void UiLogicTest::settingsDialogMovesLayoutShortcutsAndConcurrency()
     QVERIFY(basicContent->isAncestorOf(sidebar));
     QVERIFY(sourcesContent->isAncestorOf(searchLimit));
 
-    // 快捷键页直接嵌入表格，不再有“编辑快捷键…”按钮。
-    QVERIFY(dialog.findChild<QTableWidget *>(QStringLiteral("table_shortcuts")) != nullptr);
+    // 快捷键页直接嵌入表格，不再有“编辑快捷键…”按钮；行内也不再保留
+    // “清除/恢复”按钮和“缺省值”列，只由动作与快捷键两列组成。
+    auto *shortcutTable =
+        dialog.findChild<QTableWidget *>(QStringLiteral("table_shortcuts"));
+    QVERIFY(shortcutTable != nullptr);
+    QCOMPARE(shortcutTable->columnCount(), 2);
+    QCOMPARE(shortcutTable->horizontalHeaderItem(0)->text(), QStringLiteral("动作"));
+    QCOMPARE(shortcutTable->horizontalHeaderItem(1)->text(), QStringLiteral("快捷键"));
+    QVERIFY(shortcutTable->findChildren<QToolButton *>().isEmpty());
+    // 外层设置页已经有滚动区；表格不能再带一条内部纵向滚动条。
+    QCOMPARE(shortcutTable->verticalScrollBarPolicy(), Qt::ScrollBarAlwaysOff);
     QVERIFY(dialog.findChild<QPushButton *>(QStringLiteral("btn_shortcuts")) == nullptr);
 
     // 同时下载数量：智能推荐 + 1..10，且下拉框不可编辑。

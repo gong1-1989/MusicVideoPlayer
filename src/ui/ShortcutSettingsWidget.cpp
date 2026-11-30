@@ -6,12 +6,12 @@
 
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QKeyEvent>
 #include <QKeySequenceEdit>
 #include <QLabel>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QTableWidget>
-#include <QToolButton>
 #include <QVBoxLayout>
 
 /// @brief 构建快捷键编辑表格。
@@ -36,8 +36,8 @@ ShortcutSettingsWidget::ShortcutSettingsWidget(const QHash<QString, QString> &bi
     root->addWidget(title);
 
     auto *intro = new QLabel(
-        tr("点击“快捷键”单元格后直接按下新的组合键；留空表示不绑定。"
-           "播放 / 暂停、全屏 / 退出全屏是切换动作，只占一个快捷键。"),
+        tr("点击“快捷键”单元格后直接按下新的组合键；按 Backspace 可清空当前绑定，"
+           "留空表示不绑定。播放 / 暂停、全屏 / 退出全屏是切换动作，只占一个快捷键。"),
         this);
     intro->setObjectName(QStringLiteral("label_hint"));
     intro->setWordWrap(true);
@@ -45,9 +45,8 @@ ShortcutSettingsWidget::ShortcutSettingsWidget(const QHash<QString, QString> &bi
 
     m_table = new QTableWidget(this);
     m_table->setObjectName(QStringLiteral("table_shortcuts"));
-    m_table->setColumnCount(4);
-    m_table->setHorizontalHeaderLabels(
-        QStringList{tr("动作"), tr("快捷键"), tr("缺省值"), tr("操作")});
+    m_table->setColumnCount(2);
+    m_table->setHorizontalHeaderLabels(QStringList{tr("动作"), tr("快捷键")});
     m_table->verticalHeader()->setVisible(false);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -56,13 +55,11 @@ ShortcutSettingsWidget::ShortcutSettingsWidget(const QHash<QString, QString> &bi
     m_table->setAlternatingRowColors(false);
     m_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     m_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);
-    m_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Fixed);
-    m_table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Fixed);
     m_table->setColumnWidth(1, 250);
-    m_table->setColumnWidth(2, 110);
-    m_table->setColumnWidth(3, 100);
-    // 嵌入滚动页后表格没有整窗高度可撑，给一个舒适下限，超出时表格内部滚动。
-    m_table->setMinimumHeight(360);
+    // 页面本身已在 QScrollArea 中滚动；表格不能再自带纵向滚动条，否则
+    // 右侧会同时出现内外两条滚动条。行数固定为动作总数，直接按内容撑高。
+    m_table->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_table->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     root->addWidget(m_table, 1);
 
     m_hint = new QLabel(this);
@@ -88,7 +85,7 @@ QHash<QString, QString> ShortcutSettingsWidget::bindings() const
     return collectBindings();
 }
 
-/// @brief 按全局动作表创建每一行：动作名、快捷键编辑器、缺省值和恢复按钮。
+/// @brief 按全局动作表创建每一行：动作名和快捷键编辑器。
 /// @note 编辑器只允许一个组合键；空快捷键表示该动作不绑定，不做默认回落。
 void ShortcutSettingsWidget::buildRows()
 {
@@ -110,44 +107,22 @@ void ShortcutSettingsWidget::buildRows()
         edit->setKeySequence(
             QKeySequence::fromString(m_bindings.value(action.id),
                                      QKeySequence::PortableText));
-        auto *clearButton = new QToolButton(m_table);
-        clearButton->setText(tr("清除"));
-        clearButton->setToolTip(tr("取消这个动作的快捷键。"));
-        connect(clearButton, &QToolButton::clicked, edit, &QKeySequenceEdit::clear);
         connect(edit, &QKeySequenceEdit::keySequenceChanged, this,
                 [this](const QKeySequence &) { refreshConflictHint(); });
+        edit->installEventFilter(this);
 
         auto *editCell = new QWidget(m_table);
         auto *editLayout = new QHBoxLayout(editCell);
         editLayout->setContentsMargins(4, 3, 4, 3);
-        editLayout->setSpacing(4);
         editLayout->addWidget(edit, 1);
-        editLayout->addWidget(clearButton);
         m_table->setCellWidget(row, 1, editCell);
         m_editors.insert(action.id, edit);
-
-        const QString defaultText = m_defaults.value(action.id);
-        auto *defaultItem = new QTableWidgetItem(
-            defaultText.isEmpty() ? tr("未设置") : defaultText);
-        defaultItem->setTextAlignment(Qt::AlignCenter);
-        m_table->setItem(row, 2, defaultItem);
-
-        auto *resetButton = new QToolButton(m_table);
-        resetButton->setText(tr("恢复"));
-        resetButton->setToolTip(tr("把这个动作恢复成缺省快捷键：%1").arg(defaultText));
-        connect(resetButton, &QToolButton::clicked, this, [this, action] {
-            if (QKeySequenceEdit *edit = m_editors.value(action.id)) {
-                edit->setKeySequence(
-                    QKeySequence::fromString(m_defaults.value(action.id),
-                                             QKeySequence::PortableText));
-            }
-        });
-        auto *resetCell = new QWidget(m_table);
-        auto *resetLayout = new QHBoxLayout(resetCell);
-        resetLayout->setContentsMargins(4, 3, 4, 3);
-        resetLayout->addWidget(resetButton);
-        m_table->setCellWidget(row, 3, resetCell);
     }
+
+    // 表格高度必须一次覆盖全部行，否则外层滚动页里又会冒出内部滚动条。
+    const int headerHeight = m_table->horizontalHeader()->sizeHint().height();
+    m_table->setFixedHeight(headerHeight + actions.size() * 42
+                            + 2 * m_table->frameWidth() + 4);
 }
 
 /// @brief 把所有动作恢复为缺省快捷键，并立即刷新冲突提示。
@@ -178,6 +153,23 @@ QHash<QString, QString> ShortcutSettingsWidget::collectBindings() const
         bindings.insert(action.id, sequence);
     }
     return bindings;
+}
+
+/// @brief 保留键盘清空能力，补上被移除的“清除”按钮。
+/// @return 拦截 Backspace 时返回 true，其余按键交回编辑器正常录制。
+bool ShortcutSettingsWidget::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() == QEvent::KeyPress) {
+        auto *keyEvent = static_cast<QKeyEvent *>(event);
+        if (keyEvent->key() == Qt::Key_Backspace
+            && keyEvent->modifiers() == Qt::NoModifier) {
+            if (auto *edit = qobject_cast<QKeySequenceEdit *>(watched)) {
+                edit->clear();
+                return true;
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 /// @brief 保存前校验快捷键是否重复。

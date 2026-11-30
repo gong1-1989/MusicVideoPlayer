@@ -25,6 +25,10 @@ public:
     /// 保存前校验重复；有冲突时弹出说明并返回 false。
     bool validateAndWarn(QWidget *dialogParent);
 
+protected:
+    /// 让 Backspace 在没有“清除”按钮后仍能清空当前快捷键。
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 private:
     void buildRows();
     void resetAllToDefaults();
