@@ -309,6 +309,38 @@ void UiLogicTest::searchResultsKeepPageAcrossIncrementalUpdate()
     emit coordinator.searchSucceeded(more, 0, QStringList());
     QTest::qWait(50);
     QCOMPARE(pageEdit.text().section(QLatin1Char('/'), 0, 0).trimmed(), pageNumber);
+
+    // 内容版本筛选：试听/电台能和完整歌曲分开查看，不会混在正片结果里。
+    QComboBox *contentFilter =
+        host.findChild<QComboBox *>(QStringLiteral("combo_searchContent"));
+    QVERIFY(contentFilter != nullptr);
+    QCOMPARE(contentFilter->count(), 4);
+
+    MediaItem preview = items.first();
+    preview.title = QStringLiteral("试听歌曲");
+    preview.streamScope = QStringLiteral("preview");
+    preview.url = QUrl(QStringLiteral("https://example.com/preview.mp3"));
+
+    MediaItem radio = items.first();
+    radio.title = QStringLiteral("电台节目");
+    radio.streamScope = QStringLiteral("radio");
+    radio.url = QUrl(QStringLiteral("https://example.com/radio.mp3"));
+
+    QVector<MediaItem> mixed = more;
+    mixed.append(preview);
+    mixed.append(radio);
+    emit coordinator.searchSucceeded(mixed, 0, QStringList());
+
+    contentFilter->setCurrentIndex(contentFilter->findData(QStringLiteral("preview")));
+    QTRY_COMPARE_WITH_TIMEOUT(list.model()->rowCount(), 1, 1000);
+    QVERIFY(title.text().contains(QStringLiteral("显示 1")));
+
+    contentFilter->setCurrentIndex(contentFilter->findData(QStringLiteral("radio")));
+    QTRY_COMPARE_WITH_TIMEOUT(list.model()->rowCount(), 1, 1000);
+    QVERIFY(title.text().contains(QStringLiteral("显示 1")));
+
+    contentFilter->setCurrentIndex(contentFilter->findData(QStringLiteral("complete")));
+    QTRY_VERIFY_WITH_TIMEOUT(list.model()->rowCount() > 1, 1000);
 }
 
 void UiLogicTest::statusPresenterPrioritizesProgressAndError()

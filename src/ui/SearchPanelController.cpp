@@ -640,9 +640,22 @@ void SearchPanelController::setupDiscoveryFeatures()
                 m_qualityFilter->addItem(quality, quality);
             }
 
+            // 音乐搜索里试听片段和电台常与完整歌曲混在一起；给用户一个只留
+            // 完整内容的出口，同时保留试听/电台单独查看的能力。
+            m_contentFilter = makeCombo(QStringLiteral("combo_searchContent"));
+            m_contentFilter->addItem(tr("内容:全部"), QString());
+            m_contentFilter->addItem(tr("完整内容"), QStringLiteral("complete"));
+            m_contentFilter->addItem(tr("试听"), QStringLiteral("preview"));
+            m_contentFilter->addItem(tr("电台"), QStringLiteral("radio"));
+            m_contentFilter->setItemData(
+                1, tr("排除试听片段和电台，只保留完整歌曲或影视正片"), Qt::ToolTipRole);
+            m_contentFilter->setItemData(2, tr("只显示试听片段"), Qt::ToolTipRole);
+            m_contentFilter->setItemData(3, tr("只显示电台节目"), Qt::ToolTipRole);
+
             filterLayout->addWidget(m_typeFilter, 0, 0);
             filterLayout->addWidget(m_qualityFilter, 0, 1);
             filterLayout->addWidget(m_sourceFilter, 1, 0, 1, 2);
+            filterLayout->addWidget(m_contentFilter, 2, 0, 1, 2);
             filterLayout->setColumnStretch(0, 1);
             filterLayout->setColumnStretch(1, 1);
             if (m_ui.filterHost != nullptr) {
@@ -659,6 +672,8 @@ void SearchPanelController::setupDiscoveryFeatures()
             connect(m_sourceFilter, &QComboBox::currentIndexChanged, this,
                     [this] { applyFilters(); });
             connect(m_qualityFilter, &QComboBox::currentIndexChanged, this,
+                    [this] { applyFilters(); });
+            connect(m_contentFilter, &QComboBox::currentIndexChanged, this,
                     [this] { applyFilters(); });
         }
     }
@@ -824,6 +839,8 @@ void SearchPanelController::applyFilters(bool resetPage)
     const int typeValue = m_typeFilter->currentData().toInt();
     const QString sourceId = m_sourceFilter->currentData().toString();
     const QString quality = m_qualityFilter->currentData().toString();
+    const QString content =
+        m_contentFilter != nullptr ? m_contentFilter->currentData().toString() : QString();
 
     m_filteredResults.clear();
     for (const MediaItem &item : std::as_const(m_results)) {
@@ -834,6 +851,13 @@ void SearchPanelController::applyFilters(bool resetPage)
         if (!quality.isEmpty()
             && !item.quality.contains(quality, Qt::CaseInsensitive))
             continue;
+        if (content == QLatin1String("complete")) {
+            // 空 streamScope 表示完整歌曲/影视正片；试听和电台必须排除。
+            if (!item.streamScope.isEmpty())
+                continue;
+        } else if (!content.isEmpty() && item.streamScope != content) {
+            continue;
+        }
         m_filteredResults.append(item);
     }
     // 分页按折叠后的展示行计算，否则一部 129 集的剧仍会占满十几页；

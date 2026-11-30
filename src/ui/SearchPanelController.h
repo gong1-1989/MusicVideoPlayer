@@ -115,6 +115,8 @@ private:
     QComboBox *m_typeFilter = nullptr;
     QComboBox *m_sourceFilter = nullptr;
     QComboBox *m_qualityFilter = nullptr;
+    /// 内容版本筛选：完整内容 / 试听 / 电台；空值表示全部。
+    QComboBox *m_contentFilter = nullptr;
     /// 联想候选词库；不再使用 QCompleter 的原生弹出窗口，避免顶层 popup 抢焦点
     QStringList m_suggestions;
     /// 搜索发起后抑制联想弹层：结果返回时 rebuildSuggestions() 不能再把列表顶出来，
