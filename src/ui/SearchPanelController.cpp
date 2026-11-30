@@ -1420,8 +1420,10 @@ void SearchPanelController::handleContextMenu(const QPoint &pos)
     }
 }
 
-/// @brief 双击/回车激活结果项时请求播放。
+/// @brief 双击/回车激活结果项：单条播放，合集整组加入播放列表。
 /// @param index 被激活的模型索引。
+/// @note 合集行在右键菜单里只提供“添加到播放列表 / 下载全集”，不再提供
+///       “播放第 1 集”；双击若仍只播第一集，会和右键语义冲突。
 void SearchPanelController::handleActivated(const QModelIndex &index)
 {
     if (!index.isValid())
@@ -1430,7 +1432,14 @@ void SearchPanelController::handleActivated(const QModelIndex &index)
     if (!item.isValid())
         return;
 
-    // 折叠行双击仍按“从第一集开始”处理：取条目背后的第一条真实剧集。
     const QVector<MediaItem> entries = itemsForSearchEntry(item);
-    emit mediaActivated(entries.isEmpty() ? item : entries.first());
+    if (entries.isEmpty())
+        return;
+
+    if (item.collectionSize > 1) {
+        // 多集/多首合集：双击等同于右键“添加到播放列表”，一次加入整组。
+        emit addToPlaylistRequested(entries, item.type);
+        return;
+    }
+    emit mediaActivated(entries.first());
 }
