@@ -157,7 +157,14 @@ private:
     /// 而不是搜索窗关掉后用户只看到“点了没反应”。
     QString m_pendingSearchPlayIdentity;
     /// 整组下载按顺序解析，避免一次向源站并发请求十几集播放页。
-    QVector<MediaItem> m_downloadBatchQueue;
+    /// 每个条目带整组共用的合集目录名：用户连续下载多部剧时，先后两批
+    /// 合集不能因为共用一条队列而落到同一文件夹。
+    struct DownloadBatchEntry
+    {
+        MediaItem item;
+        QString collectionFolder;
+    };
+    QVector<DownloadBatchEntry> m_downloadBatchQueue;
     bool m_downloadBatchActive = false;
     int m_downloadBatchTotal = 0;
     int m_downloadBatchQueued = 0;

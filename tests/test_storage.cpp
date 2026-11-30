@@ -79,6 +79,7 @@ private slots:
     void sourceRegistryDirectoryPathFailsWithoutOverwrite();
     void downloadJobRoundTripEncryptsSensitiveHeaders();
     void downloadPathsAvoidOverwriteAndPickSuffix();
+    void downloadPathsBuildCollectionFolders();
     void downloadPathsTreatPartialAsOccupied();
     void downloadManagerReservesActiveTarget();
     void downloadManagerRejectsOversizedStateFile();
@@ -673,6 +674,47 @@ void StorageTest::downloadPathsAvoidOverwriteAndPickSuffix()
     QCOMPARE(DownloadPaths::mediaDirectory(dir, true),
              QDir(dir).filePath(QStringLiteral("影视")));
     QCOMPARE(DownloadPaths::mediaDirectory(QString(), true), QString());
+}
+
+/// 整组下载必须把同一合集收进一个子目录；同名目录复用，同名文件占用时
+/// 自动换序号。旧列表只有“剧名 · 第 N 集”标题时也要退回同一个基础剧名。
+void StorageTest::downloadPathsBuildCollectionFolders()
+{
+    const QString root = m_tempDir.filePath(QStringLiteral("downloads-collection"));
+    const QString videoDir = DownloadPaths::mediaDirectory(root, true);
+
+    QCOMPARE(DownloadPaths::collectionFolderName(
+                 QStringLiteral("测试剧（共 12 集）"), QStringLiteral("测试剧 · 第 1 集")),
+             QStringLiteral("测试剧"));
+    QCOMPARE(DownloadPaths::collectionFolderName(
+                 QString(), QStringLiteral("旧剧 · 第 3 集")),
+             QStringLiteral("旧剧"));
+    QCOMPARE(DownloadPaths::collectionFolderName(QString(), QString()),
+             QStringLiteral("合集"));
+    QCOMPARE(DownloadPaths::collectionFolderName(
+                 QStringLiteral("AC/DC: Live"), QString()),
+             QStringLiteral("AC_DC_ Live"));
+
+    const QString folder =
+        DownloadPaths::collectionDirectory(root, true, QStringLiteral("测试剧"));
+    QCOMPARE(folder, QDir(videoDir).filePath(QStringLiteral("测试剧")));
+
+    // 已存在目录直接复用，重试/补齐剩下的集数不会另起“测试剧 (1)”。
+    QVERIFY(QDir().mkpath(folder));
+    QCOMPARE(DownloadPaths::collectionDirectory(root, true, QStringLiteral("测试剧")),
+             folder);
+
+    // 同名普通文件占用时不能把文件当目录；换一个可创建的序号目录。
+    const QString rootWithFile =
+        m_tempDir.filePath(QStringLiteral("downloads-collection-file"));
+    const QString videoDirWithFile = DownloadPaths::mediaDirectory(rootWithFile, true);
+    QVERIFY(QDir().mkpath(videoDirWithFile));
+    QFile blocker(QDir(videoDirWithFile).filePath(QStringLiteral("冲突剧")));
+    QVERIFY(blocker.open(QIODevice::WriteOnly));
+    blocker.close();
+    QCOMPARE(DownloadPaths::collectionDirectory(rootWithFile, true,
+                                                QStringLiteral("冲突剧")),
+             QDir(videoDirWithFile).filePath(QStringLiteral("冲突剧 (1)")));
 }
 
 void StorageTest::downloadPathsTreatPartialAsOccupied()

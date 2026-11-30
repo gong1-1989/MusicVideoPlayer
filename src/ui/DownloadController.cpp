@@ -114,11 +114,33 @@ void DownloadController::setHlsProxyUrlResolver(
         m_manager->setHlsProxyUrlResolver(std::move(resolver));
 }
 
-/// @brief 把在线条目加入下载队列，或从已有播放缓存直接生成下载文件。
-/// @param item 用户请求下载的条目。
-/// @note 只接受 http/https 直链；下载目录按音乐/影视拆分，文件名走唯一化；
-///       队列提示用 enqueue 返回的实际路径，避免提示预分配但未使用的名字。
+/// @brief 把单条在线条目加入下载队列。
 void DownloadController::download(const MediaItem &item)
+{
+    downloadToDirectory(item, QString());
+}
+
+/// @brief 把合集里的一集加入下载队列，并落到合集同名子目录。
+/// @param item 用户请求下载的条目。
+/// @param collectionFolder 整组下载时由窗口统一算出的合集目录名；单条入口
+///        不会走这里，避免用户单独下载某一集时也被放进合集目录。
+void DownloadController::downloadInCollection(const MediaItem &item,
+                                               const QString &collectionFolder)
+{
+    const QString folder = collectionFolder.trimmed().isEmpty()
+        ? DownloadPaths::collectionFolderName(item.collectionTitle, item.title)
+        : collectionFolder;
+    downloadToDirectory(item, folder);
+}
+
+/// @brief 下载公共实现：解析地址、选择目录、复用播放缓存并入队。
+/// @param item 用户请求下载的条目。
+/// @param collectionFolder 合集目录名；空表示直接放在媒体类型根目录。
+/// @note 只接受 http/https 直链；下载目录按音乐/影视拆分，合集再按剧名/
+///       专辑名建子目录；文件名走唯一化，队列提示用 enqueue 返回的实际路径，
+///       避免提示预分配但未使用的名字。
+void DownloadController::downloadToDirectory(const MediaItem &item,
+                                             const QString &collectionFolder)
 {
     MVP_LOG_INFO(lcDownloadController) << "用户请求下载" << item.displayName()
                                        << (item.type == MediaType::Video ? QStringLiteral("影视")
@@ -147,11 +169,18 @@ void DownloadController::download(const MediaItem &item)
     }
 
     // 下载根目录由设置决定，其下再按媒体类型分“音乐”“影视”子目录；
-    // 队列里的目标路径仍由唯一文件名生成，避免同名覆盖。
+    // 整组下载时再在媒体类型目录下按合集名建子目录，让同一部剧/同一张专辑
+    // 的每一集集中在一个文件夹里。队列里的目标路径仍由唯一文件名生成，
+    // 避免同名覆盖。
     const QString root = AppSettings::downloadDir();
-    const QString directory =
+    const QString mediaDirectory =
         DownloadPaths::mediaDirectory(root, resolved.type == MediaType::Video);
-    if (!QDir().mkpath(directory)) {
+    const QString directory = collectionFolder.trimmed().isEmpty()
+        ? mediaDirectory
+        : DownloadPaths::collectionDirectory(root,
+                                             resolved.type == MediaType::Video,
+                                             collectionFolder);
+    if (directory.isEmpty() || !QDir().mkpath(directory)) {
         const QString message = tr("无法创建下载目录：%1").arg(directory);
         MVP_LOG_WARNING(lcDownloadController) << message;
         emit statusMessage(message);

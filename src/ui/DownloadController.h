@@ -39,6 +39,10 @@ public:
                            const QString &, const QString &, const QUrl &)> resolver);
 
     void download(const MediaItem &item);
+    /// 整组下载合集条目：保存到“影视/合集名”或“音乐/合集名”子目录，
+    /// collectionFolder 为空时按条目的 collectionTitle/title 推导。
+    void downloadInCollection(const MediaItem &item,
+                              const QString &collectionFolder = QString());
     void openManager();
     /// 读取设置并应用同时下载路数；智能推荐会按当前 CPU/网络重新计算。
     void applyDownloadConcurrency();
@@ -61,6 +65,9 @@ signals:
     void downloadQueueChanged();
 
 private:
+    /// 下载公共实现；collectionFolder 为空时使用媒体类型根目录，
+    /// 非空时在媒体类型目录下再建同名合集子目录。
+    void downloadToDirectory(const MediaItem &item, const QString &collectionFolder);
     QWidget *lyricsMessageParent() const;
     void saveLyrics(const MediaItem &item, const QString &targetPath, const QString &text);
     void reportLyricsFailure(const MediaItem &item, const QString &message);

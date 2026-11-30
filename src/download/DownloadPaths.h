@@ -18,6 +18,17 @@ QString uniqueFilePath(const QString &directory, const QString &fileName,
 /// 下载根目录下按媒体类型分“音乐”“影视”子目录，避免音频和视频混在一起。
 QString mediaDirectory(const QString &root, bool video);
 
+/// 由合集标题生成安全目录名：优先使用源解析给出的基础剧名，为空时退回
+/// 条目标题；去掉“（共 N 集）”“ · 第 N 集”这类展示后缀，并清洗非法字符。
+QString collectionFolderName(const QString &collectionTitle,
+                             const QString &fallbackTitle);
+
+/// 合集下载目录：在“音乐”或“影视”目录下再建合集子目录。
+/// 已存在的同名目录直接复用，便于中断后继续补齐；同名路径被文件占用时
+/// 追加“ (1)”“ (2)”直到得到可用目录。
+QString collectionDirectory(const QString &root, bool video,
+                            const QString &folderName);
+
 /// 比较两个路径是否指向同一个文件；Windows 下按大小写不敏感处理。
 bool pathsReferToSameFile(const QString &a, const QString &b);
 /// 根据地址和是否 HLS 选默认扩展名。HLS 统一先落 .ts，下载完成后再无损转 MP4。

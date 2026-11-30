@@ -6,6 +6,7 @@
 
 #include "core/PlaylistModel.h"
 #include "cache/HlsCacheBuilder.h"
+#include "download/DownloadPaths.h"
 #include "net/HttpClient.h"
 #include "net/MediaPageResolver.h"
 #include "net/SearchCoordinator.h"
@@ -1165,7 +1166,13 @@ void MainWindow::startDownloadCollection(const QVector<MediaItem> &items)
     if (items.isEmpty())
         return;
 
-    m_downloadBatchQueue += items;
+    // 同一批合集共享一个目录名，不能逐集按条目标题推导：旧播放列表里
+    // collectionTitle 可能为空，逐集回退会得到“第1集”“第2集”两个目录。
+    // 在入队时算一次，后续画面刷新/解析换线都不会改变目标文件夹。
+    const QString folder = DownloadPaths::collectionFolderName(
+        items.first().collectionTitle, items.first().title);
+    for (const MediaItem &item : items)
+        m_downloadBatchQueue.append({item, folder});
     m_downloadBatchTotal += items.size();
     if (m_downloadBatchActive)
         return;
@@ -1178,7 +1185,8 @@ void MainWindow::startDownloadCollection(const QVector<MediaItem> &items)
 void MainWindow::continueDownloadCollection()
 {
     while (!m_downloadBatchQueue.isEmpty()) {
-        const MediaItem item = m_downloadBatchQueue.takeFirst();
+        const DownloadBatchEntry entry = m_downloadBatchQueue.takeFirst();
+        const MediaItem item = entry.item;
         if (!item.online) {
             ++m_downloadBatchLocal;
             continue;
@@ -1188,8 +1196,9 @@ void MainWindow::continueDownloadCollection()
             continue;
         }
 
+        const QString folder = entry.collectionFolder;
         m_pageResolver->resolve(
-            item, [this](const MediaItem &resolved, const QString &error) {
+            item, [this, folder](const MediaItem &resolved, const QString &error) {
                 if (!error.isEmpty()) {
                     ++m_downloadBatchFailed;
                     MVP_LOG_WARNING(lcWindow) << "整组下载解析失败" << resolved.displayName()
@@ -1197,7 +1206,7 @@ void MainWindow::continueDownloadCollection()
                 } else if (!resolved.online) {
                     ++m_downloadBatchLocal;
                 } else {
-                    m_downloads->download(resolved);
+                    m_downloads->downloadInCollection(resolved, folder);
                     ++m_downloadBatchQueued;
                 }
                 continueDownloadCollection();

@@ -2,11 +2,13 @@
 /// @brief 下载目录、去重文件名与扩展名选择实现。
 #include "download/DownloadPaths.h"
 
+#include "core/FileNameUtils.h"
 #include "util/MediaExtensions.h"
 #include "util/PlaylistSniffer.h"
 
 #include <QDir>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QUuid>
 
 namespace {
@@ -47,6 +49,54 @@ QString mediaDirectory(const QString &root, bool video)
     if (root.trimmed().isEmpty())
         return root;
     return QDir(root).filePath(video ? QStringLiteral("影视") : QStringLiteral("音乐"));
+}
+
+/// @brief 生成合集文件夹名；去掉界面展示用的集数后缀后再清洗路径字符。
+/// @note 播放列表旧数据可能只有“剧名 · 第 3 集”，没有 collectionTitle；
+///       此时必须从条目标题回退，否则每一集会各自生成一个文件夹。
+QString collectionFolderName(const QString &collectionTitle,
+                             const QString &fallbackTitle)
+{
+    QString title = collectionTitle.trimmed();
+    if (title.isEmpty())
+        title = fallbackTitle;
+
+    static const QRegularExpression count(
+        QStringLiteral("\\s*[（(]\\s*共\\s*\\d+\\s*集\\s*[）)]\\s*$"));
+    static const QRegularExpression episode(
+        QStringLiteral("\\s*(?:[·:：\\-]\\s*)?第\\s*\\d+\\s*[集话期].*$"));
+    title.remove(count);
+    title.remove(episode);
+    title = title.trimmed();
+
+    // 文件夹名不追加扩展名，留 80 字符给 Windows 路径长度余量。
+    return FileNameUtils::sanitizeComponent(title, QStringLiteral("合集"), 80);
+}
+
+/// @brief 在媒体类型目录下定位合集子目录。
+/// @note 这里不创建目录，只负责给出稳定路径：已有目录复用，同名普通文件
+///       占用时换一个带序号的目录名，避免 mkpath 失败或把文件当目录写。
+QString collectionDirectory(const QString &root, bool video,
+                            const QString &folderName)
+{
+    const QString baseDirectory = mediaDirectory(root, video);
+    if (baseDirectory.isEmpty())
+        return baseDirectory;
+
+    const QString safeName =
+        FileNameUtils::sanitizeComponent(folderName, QStringLiteral("合集"), 80);
+    const QDir base(baseDirectory);
+    QString candidate = base.absoluteFilePath(safeName);
+    if (!QFileInfo::exists(candidate) || QFileInfo(candidate).isDir())
+        return candidate;
+
+    for (int i = 1; i < 10000; ++i) {
+        candidate = base.absoluteFilePath(
+            QStringLiteral("%1 (%2)").arg(safeName).arg(i));
+        if (!QFileInfo::exists(candidate) || QFileInfo(candidate).isDir())
+            return candidate;
+    }
+    return QString();
 }
 
 /// @brief 生成不与磁盘/队列冲突的最终文件路径。
