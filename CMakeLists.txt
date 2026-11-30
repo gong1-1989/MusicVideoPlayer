@@ -377,6 +377,7 @@ add_executable(mvp_ui_tests
     src/ui/SourceParserSettingsDialog.ui
     src/ui/SourceProbeDialog.cpp
     src/ui/SourceProbeDialog.ui
+    src/ui/SearchPanelController.cpp
     src/ui/ThemeManager.cpp
     src/ui/UiIcons.cpp
     src/ui/WindowChrome.cpp

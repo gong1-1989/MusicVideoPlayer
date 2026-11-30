@@ -506,6 +506,9 @@ void SearchPanelController::setupUi()
     connect(m_coordinator, &SearchCoordinator::searchStarted, this, [this] {
         m_suggestionsSuppressed = true;
         hideSuggestions();
+        // 新一轮搜索从第一页开始；本轮后续的增量/最终结果不能再把用户
+        // 已翻到的页强行拉回第一页。
+        m_page = 0;
         m_ui.searchButton->setEnabled(true);
         applyButtonIcons(true);
         emit statusMessage(tr("搜索中…"));
@@ -1193,7 +1196,7 @@ int SearchPanelController::pageCount() const
     return (m_visibleResults.size() + m_pageSize - 1) / m_pageSize;
 }
 
-/// @brief 接收一次搜索的原始结果：去重、展开结果区、刷新联想并回到第一页。
+/// @brief 接收一次搜索的原始结果：去重、展开结果区、刷新联想并保持当前页。
 /// @param items 各源返回的原始结果，可能含重复条目。
 void SearchPanelController::showResults(const QVector<MediaItem> &items)
 {
@@ -1202,13 +1205,14 @@ void SearchPanelController::showResults(const QVector<MediaItem> &items)
     m_results = dedupeMediaItems(items);
     MVP_LOG_INFO(lcSearchPanel) << "接收搜索结果" << items.size() << "去重后"
                                 << m_results.size();
-    m_page = 0;
+    // 新搜索的页码已在 searchStarted 归零；搜索进行中用户可能已经翻页，
+    // 最终结果到达时保持当前页，不要突然跳回第一页。
     setAreaVisible(true);
     rebuildSuggestions();
     // rebuildSuggestions() 更新词库但不再主动弹层；这里再明确收一次，
     // 防止结果返回时鼠标恰好仍停在输入框上把联想层重新显示出来。
     hideSuggestions();
-    applyFilters();
+    applyFilters(false);
     schedulePageSizeRefresh();
 }
 
@@ -1265,6 +1269,15 @@ void SearchPanelController::commitPageJump()
 void SearchPanelController::applyPage()
 {
     const int pages = pageCount();
+    // 增量结果会反复重建当前页；先记住选中条目的身份，整页内容变化后
+    // 尽量把选中项恢复到同一行，避免用户刚选的条目突然消失。
+    QString selectedIdentity;
+    const QModelIndex currentIndex = m_ui.list->currentIndex();
+    if (currentIndex.isValid()) {
+        const MediaItem current = m_model->itemAt(currentIndex.row());
+        if (current.isValid())
+            selectedIdentity = mediaIdentity(current);
+    }
     bool hasCollections = false;
     for (const MediaItem &item : std::as_const(m_visibleResults)) {
         if (item.collectionSize > 1) {
@@ -1339,7 +1352,33 @@ void SearchPanelController::applyPage()
         }
         slice.append(item);
     }
-    m_model->setItems(slice);
+    // 常见情况是新源结果排在当前页之后，当前页条目完全没变。
+    // 此时不能重置模型：QListView 会丢滚动/选中状态，视觉上像“闪了一下”。
+    bool samePageContent = m_model->rowCount() == slice.size();
+    if (samePageContent) {
+        for (int i = 0; i < slice.size(); ++i) {
+            const MediaItem existing = m_model->itemAt(i);
+            const MediaItem incoming = slice.at(i);
+            if (mediaIdentity(existing) != mediaIdentity(incoming)
+                || existing.title != incoming.title
+                || existing.quality != incoming.quality
+                || existing.searchSectionLabel != incoming.searchSectionLabel) {
+                samePageContent = false;
+                break;
+            }
+        }
+    }
+    if (!samePageContent) {
+        m_model->setItems(slice);
+        if (!selectedIdentity.isEmpty()) {
+            for (int i = 0; i < slice.size(); ++i) {
+                if (mediaIdentity(slice.at(i)) == selectedIdentity) {
+                    m_ui.list->setCurrentIndex(m_model->index(i, 0));
+                    break;
+                }
+            }
+        }
+    }
 
     if (m_ui.pageEdit != nullptr && !m_pageJumpEditing)
         m_ui.pageEdit->setText(tr("%1 / %2").arg(m_page + 1).arg(pages));

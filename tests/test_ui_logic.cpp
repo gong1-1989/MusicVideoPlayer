@@ -7,11 +7,13 @@
 #include "cache/LyricsCache.h"
 #include "media/MediaItem.h"
 #include "net/HttpClient.h"
+#include "net/SearchCoordinator.h"
 #include "net/SourceRegistry.h"
 #include "settings/AppSettings.h"
 #include "ui/LyricsController.h"
 #include "ui/ListMetrics.h"
 #include "ui/PlaylistController.h"
+#include "ui/SearchPanelController.h"
 #include "ui/SeekSlider.h"
 #include "ui/SettingsController.h"
 #include "ui/SettingsDialog.h"
@@ -59,6 +61,8 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeView>
+#include <QVBoxLayout>
+#include <QWidget>
 
 namespace {
 
@@ -117,6 +121,7 @@ private slots:
     void remoteItemRejectsLocalLyricFile();
     void progressSliderClickJumpsToAbsolutePosition();
     void listPageSizeFollowsViewport();
+    void searchResultsKeepPageAcrossIncrementalUpdate();
     void statusPresenterPrioritizesProgressAndError();
     void themeFontScaleChangesFixedPixelSizes();
     void userThemeJsonIsDiscoveredAndRemoved();
@@ -222,6 +227,88 @@ void UiLogicTest::listPageSizeFollowsViewport()
     QCOMPARE(ListMetrics::pageSizeForViewport(330, 30, 2), 10);
     QCOMPARE(ListMetrics::pageSizeForViewport(0, 30), 1);
     QCOMPARE(ListMetrics::pageSizeForViewport(300, 0), 1);
+}
+
+void UiLogicTest::searchResultsKeepPageAcrossIncrementalUpdate()
+{
+    QWidget host;
+    auto *root = new QVBoxLayout(&host);
+    QListView list(&host);
+    QLineEdit edit(&host);
+    QPushButton searchButton(&host);
+    QWidget pager(&host);
+    QPushButton prevButton(&host);
+    QPushButton nextButton(&host);
+    QLabel title(&host);
+    QLineEdit pageEdit(&host);
+    QLabel pageInfo(&host);
+    QListWidget suggestList(&host);
+    QWidget filterHost(&host);
+    new QVBoxLayout(&filterHost);
+    QWidget sidebar(&host);
+    root->addWidget(&list);
+    root->addWidget(&edit);
+    root->addWidget(&searchButton);
+    root->addWidget(&pager);
+    root->addWidget(&title);
+    root->addWidget(&pageInfo);
+    root->addWidget(&suggestList);
+    list.setFixedSize(500, 100);
+
+    SearchPanelUi ui;
+    ui.list = &list;
+    ui.edit = &edit;
+    ui.searchButton = &searchButton;
+    ui.pager = &pager;
+    ui.prevButton = &prevButton;
+    ui.nextButton = &nextButton;
+    ui.titleLabel = &title;
+    ui.pageEdit = &pageEdit;
+    ui.pageInfoLabel = &pageInfo;
+    ui.suggestList = &suggestList;
+    ui.filterHost = &filterHost;
+    ui.sidebar = &sidebar;
+
+    SearchCoordinator coordinator(nullptr, nullptr);
+    SearchPanelController controller(&coordinator, nullptr, nullptr, ui, &host);
+    host.resize(600, 500);
+    host.show();
+
+    QVector<MediaItem> items;
+    for (int i = 0; i < 12; ++i) {
+        MediaItem item;
+        item.type = MediaType::Music;
+        item.online = true;
+        item.sourceId = QStringLiteral("local_test");
+        item.title = QStringLiteral("歌曲%1").arg(i, 2, 10, QLatin1Char('0'));
+        item.url = QUrl(QStringLiteral("https://example.com/%1.mp3").arg(i));
+        items.append(item);
+    }
+
+    emit coordinator.searchStarted();
+    emit coordinator.searchPartial(items, 0, 1, 2);
+    QTRY_VERIFY_WITH_TIMEOUT(pageEdit.text() != QStringLiteral("0 / 0"), 1000);
+    QTRY_VERIFY_WITH_TIMEOUT(nextButton.isEnabled(), 1000);
+
+    // 搜索还没结束时先翻到第 2 页；后续源和最终结果不能把页码拉回第 1 页。
+    nextButton.click();
+    QTRY_VERIFY_WITH_TIMEOUT(pageEdit.text().startsWith(QStringLiteral("2 /")), 1000);
+    const QString pageNumber = pageEdit.text().section(QLatin1Char('/'), 0, 0).trimmed();
+
+    QVector<MediaItem> more = items;
+    for (int i = 12; i < 16; ++i) {
+        MediaItem item = items.first();
+        item.title = QStringLiteral("歌曲%1").arg(i, 2, 10, QLatin1Char('0'));
+        item.url = QUrl(QStringLiteral("https://example.com/%1.mp3").arg(i));
+        more.append(item);
+    }
+    emit coordinator.searchPartial(more, 0, 2, 2);
+    QTest::qWait(50);
+    QCOMPARE(pageEdit.text().section(QLatin1Char('/'), 0, 0).trimmed(), pageNumber);
+
+    emit coordinator.searchSucceeded(more, 0, QStringList());
+    QTest::qWait(50);
+    QCOMPARE(pageEdit.text().section(QLatin1Char('/'), 0, 0).trimmed(), pageNumber);
 }
 
 void UiLogicTest::statusPresenterPrioritizesProgressAndError()
