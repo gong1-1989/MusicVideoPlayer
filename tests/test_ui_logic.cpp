@@ -271,6 +271,7 @@ void UiLogicTest::searchResultsKeepPageAcrossIncrementalUpdate()
 
     SearchCoordinator coordinator(nullptr, nullptr);
     SearchPanelController controller(&coordinator, nullptr, nullptr, ui, &host);
+    QSignalSpy statusSpy(&controller, &SearchPanelController::statusMessage);
     host.resize(600, 500);
     host.show();
 
@@ -370,6 +371,14 @@ void UiLogicTest::searchResultsKeepPageAcrossIncrementalUpdate()
     collectionFilter->setCurrentIndex(collectionFilter->findData(QStringLiteral("single")));
     QTRY_VERIFY_WITH_TIMEOUT(list.model()->rowCount() > 1, 1000);
     QVERIFY(title.text().contains(QStringLiteral("显示 16")));
+
+    // 空结果反馈要区分“被筛选挡掉”和“源没命中”，并给出可执行的下一步。
+    emit coordinator.searchSucceeded(QVector<MediaItem>(), 2, QStringList());
+    QVERIFY(statusSpy.count() > 0);
+    QVERIFY(statusSpy.last().at(0).toString().contains(QStringLiteral("清除结果筛选")));
+
+    emit coordinator.searchSucceeded(QVector<MediaItem>(), 0, QStringList());
+    QVERIFY(statusSpy.last().at(0).toString().contains(QStringLiteral("缩短关键词")));
 }
 
 void UiLogicTest::statusPresenterPrioritizesProgressAndError()

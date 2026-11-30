@@ -565,9 +565,16 @@ void SearchPanelController::setupUi()
 
                 QString text;
                 if (m_results.isEmpty()) {
-                    text = filtered > 0
-                               ? tr("未搜索到可播放结果（已过滤 %1 条）").arg(filtered)
-                               : tr("未搜索到结果");
+                    if (filtered > 0) {
+                        // 有结果但被筛掉了，和源真没命中是两种情况；直接告诉用户
+                        // 下一步可以清除筛选，而不是让“未搜索到结果”看起来像没网。
+                        text = tr("未搜索到可播放结果（已过滤 %1 条）；可清除结果筛选查看")
+                                   .arg(filtered);
+                    } else if (failed.isEmpty()) {
+                        text = tr("未搜索到结果；可缩短关键词，或切换音乐/影视范围再试");
+                    } else {
+                        text = tr("未搜索到结果；可稍后重试或关闭失败源");
+                    }
                 } else {
                     text = tr("搜索完成：音乐 %1 首，视频 %2 个，共 %3 页")
                                .arg(musicCount)
