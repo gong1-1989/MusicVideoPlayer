@@ -12,6 +12,7 @@
 #include "settings/AppSettings.h"
 #include "ui/LyricsController.h"
 #include "ui/ListMetrics.h"
+#include "ui/PanelOverlayController.h"
 #include "ui/PlaylistController.h"
 #include "ui/SearchPanelController.h"
 #include "ui/SeekSlider.h"
@@ -48,6 +49,7 @@
 #include <QPainter>
 #include <QSlider>
 #include <QSpinBox>
+#include <QSplitter>
 #include <QStandardItemModel>
 #include <QTemporaryDir>
 #include <QTableWidget>
@@ -121,6 +123,7 @@ private slots:
     void remoteItemRejectsLocalLyricFile();
     void progressSliderClickJumpsToAbsolutePosition();
     void listPageSizeFollowsViewport();
+    void sidebarDockReopensOnRightWithoutStaleHeight();
     void searchResultsKeepPageAcrossIncrementalUpdate();
     void statusPresenterPrioritizesProgressAndError();
     void themeFontScaleChangesFixedPixelSizes();
@@ -227,6 +230,64 @@ void UiLogicTest::listPageSizeFollowsViewport()
     QCOMPARE(ListMetrics::pageSizeForViewport(330, 30, 2), 10);
     QCOMPARE(ListMetrics::pageSizeForViewport(0, 30), 1);
     QCOMPARE(ListMetrics::pageSizeForViewport(300, 0), 1);
+}
+
+void UiLogicTest::sidebarDockReopensOnRightWithoutStaleHeight()
+{
+    QMainWindow window;
+    QWidget *central = new QWidget(&window);
+    window.setCentralWidget(central);
+    auto *root = new QVBoxLayout(central);
+    auto *splitter = new QSplitter(Qt::Horizontal, central);
+    splitter->setChildrenCollapsible(false);
+    auto *center = new QWidget(splitter);
+    auto *centerLayout = new QVBoxLayout(center);
+    auto *stage = new QWidget(center);
+    auto *transport = new QWidget(center);
+    centerLayout->addWidget(stage, 1);
+    centerLayout->addWidget(transport);
+    auto *sidebar = new QWidget(splitter);
+    sidebar->setMinimumWidth(220);
+    splitter->addWidget(center);
+    splitter->addWidget(sidebar);
+    root->addWidget(splitter);
+
+    PanelOverlayUi ui;
+    ui.centralWidget = central;
+    ui.sidebar = sidebar;
+    ui.stage = stage;
+    ui.transport = transport;
+    ui.rootLayout = root;
+    ui.sidebarSplitter = splitter;
+    ui.centerLayout = centerLayout;
+    PanelOverlayController controller(ui);
+
+    window.resize(1000, 700);
+    window.show();
+    QTest::qWait(50);
+    controller.applyVisibility(false, false);
+    QTest::qWait(50);
+    QVERIFY(sidebar->parentWidget() == splitter);
+    QCOMPARE(splitter->indexOf(sidebar), 1);
+    QVERIFY(sidebar->x() > center->x());
+
+    // 切到贴边浮层，再取消自动隐藏：必须回右侧栏，且高度跟 splitter 一致，
+    // 不能保留顶层窗口时的旧几何，导致下方露出主窗黑底。
+    controller.applyVisibility(true, false);
+    QTest::qWait(20);
+    QVERIFY(sidebar->isWindow());
+    const QRect overlayGlobal(sidebar->mapToGlobal(QPoint(0, 0)), sidebar->size());
+    const QPoint centralGlobal = central->mapToGlobal(QPoint(0, 0));
+    QVERIFY(qAbs(overlayGlobal.right()
+                 - (centralGlobal.x() + central->width() - 16 - 1)) <= 2);
+
+    controller.applyVisibility(false, false);
+    QTest::qWait(50);
+    QVERIFY(!sidebar->isWindow());
+    QVERIFY(sidebar->parentWidget() == splitter);
+    QCOMPARE(splitter->indexOf(sidebar), 1);
+    QVERIFY(sidebar->x() > center->x());
+    QVERIFY(qAbs(sidebar->height() - splitter->height()) <= 2);
 }
 
 void UiLogicTest::searchResultsKeepPageAcrossIncrementalUpdate()

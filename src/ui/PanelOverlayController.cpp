@@ -73,8 +73,15 @@ PanelOverlayController::PanelOverlayController(const PanelOverlayUi &ui, QObject
 /// @note 收起时控件脱离布局、贴边计算；常显时回布局占位。
 void PanelOverlayController::applyVisibility()
 {
-    m_sidebarAutoHide = AppSettings::sidebarAutoHide();
-    m_controlsAutoHide = AppSettings::controlsAutoHide();
+    applyVisibility(AppSettings::sidebarAutoHide(), AppSettings::controlsAutoHide());
+}
+
+/// @brief 按给定状态切换侧栏/控制条的浮层或常显，并同步贴边检测。
+/// @note 收起时控件脱离布局、贴边计算；常显时回布局占位。
+void PanelOverlayController::applyVisibility(bool sidebarAutoHide, bool controlsAutoHide)
+{
+    m_sidebarAutoHide = sidebarAutoHide;
+    m_controlsAutoHide = controlsAutoHide;
 
     // 收起 = 浮层（贴边弹出、不参与布局）；常显 = 回布局（正常占位）
     setSidebarFloating(m_sidebarAutoHide);
@@ -84,8 +91,13 @@ void PanelOverlayController::applyVisibility()
     m_ui.sidebar->setVisible(!m_sidebarAutoHide);
     m_ui.transport->setVisible(!m_controlsAutoHide);
 
-    if (m_sidebarAutoHide)
+    if (m_sidebarAutoHide) {
         positionSidebarOverlay();
+    } else {
+        // 从顶层浮层收回 splitter 时，控件还保留上一次窗口形态的几何；
+        // 等本轮布局跑完再按右侧栏宽度落位，避免卡片停在半高/旧坐标。
+        QTimer::singleShot(0, this, &PanelOverlayController::applySidebarDockedGeometry);
+    }
     if (m_controlsAutoHide)
         positionControlOverlay();
 
@@ -133,7 +145,7 @@ void PanelOverlayController::setEdgeDetectionEnabled(bool enabled)
         applyVisibility();
 }
 
-/// @brief 每 120ms 检测鼠标是否贴到左边缘/底边，显示或收起浮层。
+/// @brief 每 120ms 检测鼠标是否贴到右边缘/底边，显示或收起浮层。
 /// @note 窗口最小化/隐藏时直接返回，避免后台空转；鼠标在控制条范围或底边内时保持显示。
 void PanelOverlayController::updateEdgePanels()
 {
@@ -151,17 +163,21 @@ void PanelOverlayController::updateEdgePanels()
     const QPoint local = m_ui.centralWidget->mapFromGlobal(QCursor::pos());
     const bool inside = m_ui.centralWidget->rect().contains(local);
 
-    // 左侧栏：鼠标贴到窗口左边缘弹出，移出侧栏范围就收回去
+    // 右侧栏：鼠标贴到窗口右边缘弹出，向左移出侧栏范围就收回去。
     if (m_sidebarAutoHide) {
-        if (!m_sidebarPeek && inside && local.x() <= 10) {
+        if (!m_sidebarPeek && inside
+            && local.x() >= m_ui.centralWidget->width() - 10) {
             positionSidebarOverlay();
             m_ui.sidebar->show();
             m_ui.sidebar->raise();
             m_sidebarPeek = true;
-        } else if (m_sidebarPeek
-                   && (!inside || local.x() > m_ui.sidebar->width() + 8)) {
-            m_ui.sidebar->hide();
-            m_sidebarPeek = false;
+        } else if (m_sidebarPeek) {
+            const int sidebarLeft =
+                m_ui.centralWidget->width() - m_ui.sidebar->width() - 16;
+            if (!inside || local.x() < sidebarLeft - 8) {
+                m_ui.sidebar->hide();
+                m_sidebarPeek = false;
+            }
         }
     }
 
@@ -186,7 +202,7 @@ void PanelOverlayController::updateEdgePanels()
 }
 
 /// @brief 侧栏在“浮层”和“布局占位”之间切换。
-/// @param floating true 脱离布局并挂到 centralWidget；false 插回根布局最左。
+/// @param floating true 脱离布局并挂到主窗；false 插回 splitter 右侧。
 void PanelOverlayController::setSidebarFloating(bool floating)
 {
     if (floating == m_sidebarFloating)
@@ -211,24 +227,26 @@ void PanelOverlayController::setSidebarFloating(bool floating)
             makeTopLevelOverlay(m_ui.sidebar, m_ui.centralWidget->window());
         } else {
             makeDockedWidget(m_ui.sidebar, m_ui.sidebarSplitter);
+            // 侧栏固定在 splitter 第二列（播放区右侧）；从浮层收回时不能
+            // 插到索引 0，否则会跑到左侧，和启动默认布局不一致。
             if (m_ui.sidebarSplitter->indexOf(m_ui.sidebar) < 0)
-                m_ui.sidebarSplitter->insertWidget(0, m_ui.sidebar);
-            const int total = m_ui.sidebarSplitter->width();
-            if (total > 0) {
-                const int minWidth = m_ui.sidebar->minimumWidth();
-                const int maxWidth = qMax(minWidth, total - 320);
-                const int width = qBound(minWidth, m_sidebarLayoutWidth, maxWidth);
-                m_ui.sidebarSplitter->setSizes(QList<int>{width, total - width});
-            }
+                m_ui.sidebarSplitter->insertWidget(m_ui.sidebarSplitter->count(),
+                                                   m_ui.sidebar);
+            // 先显示，让 splitter 完成一次真实布局；宽度在下一轮事件循环里
+            // 按记住的常显宽度设置，避免沿用浮层窗口的半高几何。
+            m_ui.sidebar->show();
+            m_ui.sidebar->raise();
+            QTimer::singleShot(0, this,
+                               &PanelOverlayController::applySidebarDockedGeometry);
         }
     } else if (floating) {
         // 浮层：从布局里摘出来，成为主窗的顶层工具窗，由定位函数贴边。
         m_ui.rootLayout->removeWidget(m_ui.sidebar);
         makeTopLevelOverlay(m_ui.sidebar, m_ui.centralWidget->window());
     } else {
-        // 占布局：先收回普通子控件，再插回原来的位置（布局最左）。
+        // 占布局：先收回普通子控件，再插回根布局末尾（播放区右侧）。
         makeDockedWidget(m_ui.sidebar, m_ui.rootLayout->parentWidget());
-        m_ui.rootLayout->insertWidget(0, m_ui.sidebar);
+        m_ui.rootLayout->insertWidget(m_ui.rootLayout->count(), m_ui.sidebar);
     }
 
     // QSS 用 [floating="true"] 区分两种底色：浮层压画面要更实，占布局保持淡玻璃
@@ -240,6 +258,45 @@ void PanelOverlayController::setSidebarFloating(bool floating)
     m_ui.sidebar->update();
 
     positionSidebarOverlay();
+}
+
+/// @brief 侧栏回到 splitter 右侧后，等布局生效再按记住的宽度定位。
+void PanelOverlayController::applySidebarDockedGeometry()
+{
+    if (m_sidebarFloating || m_ui.sidebarSplitter == nullptr)
+        return;
+
+    const int index = m_ui.sidebarSplitter->indexOf(m_ui.sidebar);
+    const int total = m_ui.sidebarSplitter->width();
+    if (index < 0 || total <= 0)
+        return;
+
+    // 收回普通子控件时必须清掉浮层窗口留下的尺寸约束，否则 splitter
+    // 只能把侧栏排到它上一次的窗口高度，下方会露出主窗黑底。
+    m_ui.sidebar->setMinimumHeight(0);
+    m_ui.sidebar->setMaximumHeight(QWIDGETSIZE_MAX);
+
+    const int minWidth = m_ui.sidebar->minimumWidth();
+    const int maxWidth = qMax(minWidth, total - 320);
+    const int preferred = m_sidebarLayoutWidth > 0 ? m_sidebarLayoutWidth : 300;
+    const int width = qBound(minWidth, preferred, maxWidth);
+    if (m_sidebarLayoutWidth <= 0)
+        m_sidebarLayoutWidth = width;
+
+    QList<int> sizes;
+    const int count = m_ui.sidebarSplitter->count();
+    sizes.reserve(count);
+    for (int i = 0; i < count; ++i)
+        sizes.append(i == index ? width : 0);
+    int remaining = total - width;
+    for (int i = 0; i < count && remaining > 0; ++i) {
+        if (i == index)
+            continue;
+        const int share = (i == count - 1) ? remaining : remaining / (count - 1);
+        sizes[i] = share;
+        remaining -= share;
+    }
+    m_ui.sidebarSplitter->setSizes(sizes);
 }
 
 /// @brief 底部控制条在“浮层”和“布局占位”之间切换。
@@ -263,7 +320,7 @@ void PanelOverlayController::setControlsFloating(bool floating)
     }
 }
 
-/// @brief 浮层模式下把侧栏贴到 centralWidget 左上，四周留 16px。
+/// @brief 浮层模式下把侧栏贴到 centralWidget 右上，四周留 16px。
 /// @note 宽度取侧栏最小宽度，窗口更窄时才等比缩到可用宽度。
 void PanelOverlayController::positionSidebarOverlay()
 {
@@ -276,7 +333,8 @@ void PanelOverlayController::positionSidebarOverlay()
     const int width = qMin(preferred, qMax(0, m_ui.centralWidget->width() - margin * 2));
     const QRect centralGlobal(m_ui.centralWidget->mapToGlobal(QPoint(0, 0)),
                               m_ui.centralWidget->size());
-    const QRect target(centralGlobal.left() + margin, centralGlobal.top() + margin, width,
+    const int x = centralGlobal.right() - width - margin + 1;
+    const QRect target(x, centralGlobal.top() + margin, width,
                        qMax(0, m_ui.centralWidget->height() - margin * 2));
 
     // 顶层工具窗的 setGeometry 用全局坐标；仍是子控件时保持原来的

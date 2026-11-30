@@ -33,7 +33,10 @@ class PanelOverlayController : public QObject
 public:
     explicit PanelOverlayController(const PanelOverlayUi &ui, QObject *parent = nullptr);
 
+    /// 读取当前设置并应用侧栏/控制条形态。
     void applyVisibility();
+    /// 显式应用两侧自动隐藏状态，供设置保存后与布局回归测试复用。
+    void applyVisibility(bool sidebarAutoHide, bool controlsAutoHide);
     void reposition();
     /// 全屏窗口接管控制条时暂停主窗口的贴边检测，退出全屏后再恢复
     void setEdgeDetectionEnabled(bool enabled);
@@ -44,6 +47,8 @@ private:
     void positionControlOverlay();
     void setSidebarFloating(bool floating);
     void setControlsFloating(bool floating);
+    /// 侧栏回到 splitter 右侧后，等布局生效再按记住的宽度定位。
+    void applySidebarDockedGeometry();
 
     PanelOverlayUi m_ui;
     QRect m_controlsRect;

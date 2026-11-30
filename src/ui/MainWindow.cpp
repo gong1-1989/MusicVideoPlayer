@@ -735,10 +735,14 @@ void MainWindow::closeEvent(QCloseEvent *event)
     }
 
     // 常显模式下把用户拖出的侧栏宽度写回设置；贴边浮层时不覆盖。
+    // 侧栏在 splitter 第二列（播放区右侧），不能再用固定索引 0，
+    // 否则会把播放区宽度误存成侧栏宽度。
     if (m_sidebarSplitter != nullptr
         && m_sidebarSplitter->indexOf(ui->panelSidebar) >= 0
         && !ui->panelSidebar->property("floating").toBool()) {
-        const int width = m_sidebarSplitter->sizes().value(0, ui->panelSidebar->width());
+        const int sidebarIndex = m_sidebarSplitter->indexOf(ui->panelSidebar);
+        const int width = m_sidebarSplitter->sizes().value(sidebarIndex,
+                                                           ui->panelSidebar->width());
         if (width > 0)
             AppSettings::setSidebarWidth(width);
     }
@@ -975,11 +979,11 @@ void MainWindow::setupSidebarSplitter()
     ui->layout_center = nullptr;
 
     ui->layout_root->removeWidget(ui->panelSidebar);
-    m_sidebarSplitter->addWidget(ui->panelSidebar);
     m_sidebarSplitter->addWidget(centerHost);
-    // 侧栏保持用户拖出的绝对宽度，窗口变宽时把新增空间全部给播放区。
-    m_sidebarSplitter->setStretchFactor(0, 0);
-    m_sidebarSplitter->setStretchFactor(1, 1);
+    m_sidebarSplitter->addWidget(ui->panelSidebar);
+    // 播放区吃掉窗口新增宽度，右侧栏保持用户拖出的绝对宽度。
+    m_sidebarSplitter->setStretchFactor(0, 1);
+    m_sidebarSplitter->setStretchFactor(1, 0);
     // 控制条/侧栏处于贴边浮层时，侧栏拖宽会改变舞台几何，浮层必须跟着重算。
     connect(m_sidebarSplitter, &QSplitter::splitterMoved, this, [this]() {
         if (m_panels != nullptr)
@@ -1013,7 +1017,8 @@ void MainWindow::applySavedSidebarWidth()
     // 给播放区至少留 320px，避免用户把侧栏拖到覆盖整个窗口后误以为界面坏了。
     const int maxWidth = qMax(minWidth, total - 320);
     const int width = qBound(minWidth, m_pendingSidebarWidth, maxWidth);
-    m_sidebarSplitter->setSizes(QList<int>{width, total - width});
+    // 右侧栏是 splitter 第二列；第一列播放区吃掉剩余宽度。
+    m_sidebarSplitter->setSizes(QList<int>{total - width, width});
     m_pendingSidebarWidth = 0;
     // setSizes 引发的布局要等下一轮事件循环才生效；浮层控制条/侧栏要到那时
     // 才能按最终舞台尺寸重新贴边，避免启动后浮层停在旧几何上。
@@ -1028,7 +1033,7 @@ void MainWindow::updateAdaptiveMetrics()
     if (ui == nullptr)
         return;
 
-    // 左侧栏最小宽度由标签栏实际字体宽度决定：不同字体缩放下，
+    // 右侧栏最小宽度由标签栏实际字体宽度决定：不同字体缩放下，
     // “音乐列表 / 视频列表”必须完整显示。最大宽度不再封顶，
     // 由 QSplitter 把实际宽度交给用户拖动，避免只能在小范围内调整。
     const QFontMetrics tabMetrics(ui->tab_media->tabBar()->font());
