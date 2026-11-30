@@ -1,3 +1,5 @@
+/// @file UpdateService.cpp
+/// @brief 拉取官方更新清单并按候选地址顺序回退；只做网络与解析，不负责下载。
 #include "update/UpdateService.h"
 #include "util/Logging.h"
 
@@ -18,10 +20,15 @@ UpdateService::UpdateService(HttpClient *http, QObject *parent)
     qRegisterMetaType<UpdateManifest>("UpdateManifest");
 }
 
+/// @brief 开始一次检查：清理空/重复地址后按顺序尝试。
+/// @note 每次调用都会递增 m_generation；旧请求的迟到回调据此丢弃，
+///       避免连续点击“检查更新”时旧结果覆盖新结果。
 void UpdateService::check(const QStringList &manifestUrls, const QString &currentVersion)
 {
+    // 每次检查都开启新代次；旧请求即使成功返回，也不能再写入本轮结果。
     ++m_generation;
 
+    // 配置可能重复或带空白；先去重，避免对同一地址重复请求并重复累积错误。
     QStringList urls;
     for (const QString &text : manifestUrls) {
         const QString trimmed = text.trimmed();
@@ -29,6 +36,7 @@ void UpdateService::check(const QStringList &manifestUrls, const QString &curren
             urls.append(trimmed);
     }
 
+    // 没有任何有效地址时直接收口，不再进入异步链路。
     if (urls.isEmpty()) {
         emit checkFinished(false, false, UpdateManifest(),
                            QStringLiteral("没有配置更新源"));
@@ -38,9 +46,16 @@ void UpdateService::check(const QStringList &manifestUrls, const QString &curren
     tryNext(urls, currentVersion, 0, QStringList());
 }
 
+/// @brief 尝试第 index 个清单地址；失败时记录原因并递归下一个。
+/// @param manifestUrls 已去重、非空的候选清单地址。
+/// @param currentVersion 当前运行版本，用于比较是否有更新。
+/// @param index 当前候选下标。
+/// @param errors 已失败地址及原因，用于最终聚合提示。
+/// @note 只有全部候选都失败或解析不通过时才发一次 checkFinished(false)。
 void UpdateService::tryNext(const QStringList &manifestUrls, const QString &currentVersion,
                             int index, const QStringList &errors)
 {
+    // 所有候选都失败：把每个地址的失败原因合并成一条，避免用户只看到最后一条。
     if (index >= manifestUrls.size()) {
         emit checkFinished(false, false, UpdateManifest(),
                            QStringLiteral("所有更新源均不可用：%1")
@@ -54,6 +69,7 @@ void UpdateService::tryNext(const QStringList &manifestUrls, const QString &curr
         return;
     }
 
+    // 非 HTTPS 不发起请求：更新清单是信任根，不能为它降级到明文 HTTP。
     const QUrl url(manifestUrls.at(index));
     if (!UpdateManifest::isSecureUrl(url)) {
         QStringList nextErrors = errors;
@@ -63,6 +79,7 @@ void UpdateService::tryNext(const QStringList &manifestUrls, const QString &curr
         return;
     }
 
+    // 快照当前代次；回调可能在新一轮 check 之后才到达，必须按代次丢弃。
     const int generation = m_generation;
     QPointer<UpdateService> guard(this);
     m_http->fetch(
@@ -74,12 +91,14 @@ void UpdateService::tryNext(const QStringList &manifestUrls, const QString &curr
                     reply->deleteLater();
                 return;
             }
+            // 本轮已被更新的 check 取代：释放响应，旧结果不能覆盖新结果。
             if (generation != guard->m_generation) {
                 if (reply != nullptr)
                     reply->deleteLater();
                 return;
             }
 
+            // 统一失败出口：把当前地址和原因追加到错误链，再尝试下一个候选。
             auto failAndContinue = [guard, generation, manifestUrls,
                                     currentVersion, index, errors,
                                     url](const QString &reason) {
@@ -105,6 +124,7 @@ void UpdateService::tryNext(const QStringList &manifestUrls, const QString &curr
                 return;
             }
 
+            // 读取有上限；超限不解析，按当前源失败处理。
             bool exceeded = false;
             const QByteArray body =
                 HttpClient::readAllLimited(reply, NetLimits::kJsonBytes, &exceeded);
@@ -115,6 +135,7 @@ void UpdateService::tryNext(const QStringList &manifestUrls, const QString &curr
                 return;
             }
 
+            // 只有 schema、版本、包地址和哈希都通过，才认为这个源成功。
             UpdateManifest manifest;
             QString parseError;
             if (!manifest.parse(body, &parseError)) {

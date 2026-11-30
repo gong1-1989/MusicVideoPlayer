@@ -15,7 +15,7 @@ qint64 bytes();
 qint64 clearAll();
 
 /// @brief 启动兜底：删除比当前版本旧的下载包目录，保留当前/更新版本。
-/// @param currentVersion 当前运行版本，如 "1.0.4"。
+/// @param currentVersion 当前运行版本，如 "x.y.z"。
 /// @return 删除的目录数。
 int removeObsoleteVersions(const QString &currentVersion);
 

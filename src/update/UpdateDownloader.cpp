@@ -1,3 +1,5 @@
+/// @file UpdateDownloader.cpp
+/// @brief 官方安装包的断点续传、多源回退与 SHA-256 校验；不负责启动更新助手。
 #include "update/UpdateDownloader.h"
 #include "util/Logging.h"
 
@@ -78,6 +80,8 @@ UpdateDownloader::~UpdateDownloader()
         m_file.close();
 }
 
+/// @brief 用已验证的官方清单启动下载；优先复用已校验完成的 package.zip。
+/// @note 候选地址只保留 HTTPS 且去重；下载目录固定为 Data/update/<版本>/。
 void UpdateDownloader::start(const UpdateManifest &official)
 {
     cancel();
@@ -170,6 +174,8 @@ void UpdateDownloader::setState(State state)
     emit stateChanged(state);
 }
 
+/// @brief 尝试下一个候选源；无效地址只记失败，不发起请求。
+/// @note 只要没有取消/失败/就绪就继续；全部失败时统一发 finished(false)。
 void UpdateDownloader::tryNextSource()
 {
     if (m_state == State::Cancelled || m_state == State::Failed
@@ -198,6 +204,8 @@ void UpdateDownloader::tryNextSource()
     startCandidate(url);
 }
 
+/// @brief 为单个候选地址准备断点文件与磁盘空间，然后发 Range 请求。
+/// @note offset 取 .part 现有大小；超过清单声明大小时丢弃并从头下载。
 void UpdateDownloader::startCandidate(const QUrl &url)
 {
     if (m_http == nullptr) {
@@ -248,6 +256,8 @@ void UpdateDownloader::startCandidate(const QUrl &url)
         });
 }
 
+/// @brief 校验重定向、HTTP 状态和 Content-Range，再接入 readyRead。
+/// @note 200/0 视为服务端忽略 Range，当前响应直接从头重写，不额外发请求。
 void UpdateDownloader::handleReply(QNetworkReply *reply, qint64 offset)
 {
     if (reply == nullptr) {
@@ -336,6 +346,8 @@ void UpdateDownloader::handleReply(QNetworkReply *reply, qint64 offset)
         finishCurrentReply();
 }
 
+/// @brief 把当前 reply 的可读数据写入 .part，同时累计 SHA-256。
+/// @note 超过清单大小或写盘失败时立即切下一源，不把半截数据交给校验。
 void UpdateDownloader::writeAvailable()
 {
     if (m_reply == nullptr || !m_file.isOpen() || m_finishing)
@@ -409,6 +421,8 @@ void UpdateDownloader::finishCurrentReply()
     completeVerification();
 }
 
+/// @brief 记录当前源失败原因，关闭文件/响应后切到下一个源。
+/// @note 已取消/已失败/已就绪时直接返回，避免重复发 finished。
 void UpdateDownloader::failCurrentSource(const QString &reason)
 {
     if (m_state == State::Cancelled || m_state == State::Failed
@@ -433,6 +447,8 @@ void UpdateDownloader::failCurrentSource(const QString &reason)
     tryNextSource();
 }
 
+/// @brief 校验完整 SHA-256；失败删除 .part 并换源，成功发布 package.zip。
+/// @note rename 失败时保留 .part 路径交给更新助手，仍按成功处理。
 void UpdateDownloader::completeVerification()
 {
     if (m_state == State::Cancelled || m_state == State::Failed)
@@ -505,6 +521,8 @@ void UpdateDownloader::resetPartFile()
     m_rate.reset();
 }
 
+/// @brief 打开 .part，并从已有前缀重建 SHA-256 后定位到 offset。
+/// @return 打开、前缀读取和定位都成功返回 true。
 bool UpdateDownloader::preparePartFile(qint64 offset, QString *error)
 {
     if (error != nullptr)
@@ -546,6 +564,8 @@ bool UpdateDownloader::preparePartFile(qint64 offset, QString *error)
     return true;
 }
 
+/// @brief 预检剩余空间，额外保留 64 MB 余量。
+/// @note 无法读取容量时不阻断下载，实际写入失败会再报错。
 bool UpdateDownloader::checkDiskSpace(qint64 remaining, QString *error) const
 {
     if (error != nullptr)

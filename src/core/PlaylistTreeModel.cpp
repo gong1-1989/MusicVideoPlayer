@@ -186,8 +186,8 @@ void PlaylistTreeModel::rebuild()
         if (key.isEmpty() || countByKey.value(key) < 2) {
             QString leafText =
                 m_source->data(m_source->index(row, 0), Qt::DisplayRole).toString();
-            // 播放列表原来是 QListView，用文本 “▶” 冒充视频标记；换成真正的
-            // 树以后左侧已有展开箭头，再保留 “▶” 会出现两个三角。
+            // 旧数据可能给视频标题加 “▶ ” 前缀；树视图已有展开箭头，
+            // 恢复旧列表时移除前缀，避免出现两个三角。
             if (sourceItem.type == MediaType::Video
                 && leafText.startsWith(QStringLiteral("▶ "))) {
                 leafText.remove(0, 2);
