@@ -4312,6 +4312,20 @@ void IntegrationTest::searchEmptyResultRetriesWithShorterKeyword()
     QVector<MediaItem> items;
     QStringList errors;
     bool finished = false;
+    int hitSources = -1;
+    int emptySources = -1;
+    int failedSources = -1;
+    int totalSources = -1;
+    qint64 elapsedMs = -1;
+    connect(&coordinator, &SearchCoordinator::searchDiagnostics, this,
+            [&hitSources, &emptySources, &failedSources, &totalSources, &elapsedMs](
+                int hit, int empty, int failed, int total, qint64 elapsed) {
+                hitSources = hit;
+                emptySources = empty;
+                failedSources = failed;
+                totalSources = total;
+                elapsedMs = elapsed;
+            });
     connect(&coordinator, &SearchCoordinator::searchSucceeded, this,
             [&items, &errors](const QVector<MediaItem> &result, int,
                               const QStringList &failedSources) {
@@ -4328,6 +4342,12 @@ void IntegrationTest::searchEmptyResultRetriesWithShorterKeyword()
     QCOMPARE(server.requests.size(), 2);
     QCOMPARE(items.size(), 1);
     QVERIFY(errors.isEmpty());
+    // 降级重试成功后仍应只算一个命中源，不能把重试当成第二个源。
+    QCOMPARE(hitSources, 1);
+    QCOMPARE(emptySources, 0);
+    QCOMPARE(failedSources, 0);
+    QCOMPARE(totalSources, 1);
+    QVERIFY(elapsedMs >= 0);
 
     const QString firstPath = QUrl::fromPercentEncoding(server.requests.at(0).path);
     const QString retryPath = QUrl::fromPercentEncoding(server.requests.at(1).path);

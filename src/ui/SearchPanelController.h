@@ -132,6 +132,8 @@ private:
     QVector<MediaItem> m_filteredResults;
     /// 搜索列表实际展示的条目：多集剧已折叠成一行
     QVector<MediaItem> m_visibleResults;
+    /// 本轮源级诊断摘要，等最终结果一起拼进状态栏，避免被成功消息覆盖
+    QString m_searchDiagnostic;
     int m_page = 0;
     /// 页号输入框是否处于手动输入状态；回车/失焦后回到只读显示
     bool m_pageJumpEditing = false;

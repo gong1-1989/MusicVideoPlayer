@@ -465,8 +465,27 @@ void SearchCoordinator::finishSearch()
     const QVector<MediaItem> items = mergedItems();
     const int filtered = mergedFiltered();
     const QStringList failed = failedSources();
+
+    // 源级诊断按最终结果分桶统计：有结果优先，其次失败，剩下就是空结果。
+    // 这样“10 个源只回来 2 条”时，用户能看出是源没命中还是源直接失败了。
+    int hitSources = 0;
+    int emptySources = 0;
+    int failedSourceCount = 0;
+    for (int i = 0; i < m_total; ++i) {
+        const bool hasItems = i < m_buckets.size() && !m_buckets.at(i).isEmpty();
+        const bool hasError = i < m_errors.size() && !m_errors.at(i).isEmpty();
+        if (hasItems)
+            ++hitSources;
+        else if (hasError)
+            ++failedSourceCount;
+        else
+            ++emptySources;
+    }
+    const qint64 elapsedMs = m_elapsed.elapsed();
     MVP_LOG_INFO(lcSearch) << "搜索完成：" << items.size() << "条，过滤" << filtered
-                     << "条，失败源" << failed << "，总用时" << m_elapsed.elapsed() << "ms";
+                     << "条，失败源" << failed << "，命中源" << hitSources << "/" << m_total
+                     << "，总用时" << elapsedMs << "ms";
+    emit searchDiagnostics(hitSources, emptySources, failedSourceCount, m_total, elapsedMs);
     emit searchSucceeded(items, filtered, failed);
     emit searchFinished();
 }

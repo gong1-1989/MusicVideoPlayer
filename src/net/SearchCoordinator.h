@@ -50,6 +50,10 @@ signals:
     void searchStarted();
     /// 每完成一个源就增量刷新，慢源不会把首屏拖到全部结束才出现
     void searchPartial(const QVector<MediaItem> &items, int filtered, int done, int total);
+    /// 最终源级诊断：有多少源真正出了结果、多少源空结果、多少源失败，以及总耗时。
+    /// 与 searchSucceeded 分开发，避免改动既有结果信号和调用方签名。
+    void searchDiagnostics(int hitSources, int emptySources, int failedSources, int totalSources,
+                           qint64 elapsedMs);
     void searchSucceeded(const QVector<MediaItem> &items, int filtered,
                          const QStringList &failedSources);
     void searchFinished();

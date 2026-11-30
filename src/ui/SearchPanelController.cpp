@@ -509,6 +509,7 @@ void SearchPanelController::setupUi()
         // 新一轮搜索从第一页开始；本轮后续的增量/最终结果不能再把用户
         // 已翻到的页强行拉回第一页。
         m_page = 0;
+        m_searchDiagnostic.clear();
         m_ui.searchButton->setEnabled(true);
         applyButtonIcons(true);
         emit statusMessage(tr("搜索中…"));
@@ -527,6 +528,24 @@ void SearchPanelController::setupUi()
                         .arg(total)
                         .arg(items.size())
                         .arg(filtered > 0 ? tr("（已过滤 %1 条）").arg(filtered) : QString()));
+            });
+    connect(m_coordinator, &SearchCoordinator::searchDiagnostics, this,
+            [this](int hitSources, int emptySources, int failedSources, int totalSources,
+                   qint64 elapsedMs) {
+                // 单源搜索的“1/1 个源有结果”没有信息量；只有多源或确有失败时才展示。
+                if (totalSources <= 1 && failedSources == 0) {
+                    m_searchDiagnostic.clear();
+                    return;
+                }
+                QStringList parts;
+                parts.append(tr("%1/%2 个源有结果").arg(hitSources).arg(totalSources));
+                if (emptySources > 0)
+                    parts.append(tr("%1 个源无结果").arg(emptySources));
+                if (failedSources > 0)
+                    parts.append(tr("%1 个源失败").arg(failedSources));
+                parts.append(tr("耗时 %1 秒")
+                                 .arg(QString::number(elapsedMs / 1000.0, 'f', 1)));
+                m_searchDiagnostic = parts.join(QStringLiteral("，"));
             });
     connect(m_coordinator, &SearchCoordinator::searchSucceeded, this,
             [this](const QVector<MediaItem> &items, int filtered, const QStringList &failed) {
@@ -559,6 +578,8 @@ void SearchPanelController::setupUi()
                     if (filtered > 0)
                         text += tr("（已过滤 %1 条）").arg(filtered);
                 }
+                if (!m_searchDiagnostic.isEmpty())
+                    text += tr("；%1").arg(m_searchDiagnostic);
                 if (!failed.isEmpty()) {
                     // 状态栏只放前两条，且单条过长时截断，避免把整串技术失败原因铺满
                     QStringList shown;
