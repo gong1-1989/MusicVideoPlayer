@@ -38,11 +38,15 @@ public:
         std::function<QUrl(const QUrl &, const QHash<QString, QString> &,
                            const QString &, const QString &, const QUrl &)> resolver);
 
-    void download(const MediaItem &item);
+    /// @param preResolutionUrl 网页播放页解析前的原始地址；用于命中按原始
+    ///        条目身份写入的播放缓存，避免缓存已完成却重新走网络。
+    void download(const MediaItem &item,
+                  const QUrl &preResolutionUrl = QUrl());
     /// 整组下载合集条目：保存到“影视/合集名”或“音乐/合集名”子目录，
     /// collectionFolder 为空时按条目的 collectionTitle/title 推导。
     void downloadInCollection(const MediaItem &item,
-                              const QString &collectionFolder = QString());
+                              const QString &collectionFolder = QString(),
+                              const QUrl &preResolutionUrl = QUrl());
     void openManager();
     /// 读取设置并应用同时下载路数；智能推荐会按当前 CPU/网络重新计算。
     void applyDownloadConcurrency();
@@ -67,7 +71,8 @@ signals:
 private:
     /// 下载公共实现；collectionFolder 为空时使用媒体类型根目录，
     /// 非空时在媒体类型目录下再建同名合集子目录。
-    void downloadToDirectory(const MediaItem &item, const QString &collectionFolder);
+    void downloadToDirectory(const MediaItem &item, const QString &collectionFolder,
+                             const QUrl &preResolutionUrl);
     QWidget *lyricsMessageParent() const;
     void saveLyrics(const MediaItem &item, const QString &targetPath, const QString &text);
     void reportLyricsFailure(const MediaItem &item, const QString &message);

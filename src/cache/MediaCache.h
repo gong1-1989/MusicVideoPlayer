@@ -55,6 +55,10 @@ QString entryBaseName(const MediaItem &item);
 /// 缓存归属身份。不能直接用 mediaIdentity：在线直链的查询串里常常才是
 /// 真正的歌曲/视频 id，而 mediaIdentity 为了去重会把查询串整个丢掉。
 QString cacheIdentity(const MediaItem &item);
+/// 解析前地址对应的缓存身份；网页播放页解析换了 URL 后，缓存正文仍按
+/// 原始条目身份写入，流代理续写时必须用这个身份才能接上原缓存目录。
+QString cacheIdentityForItem(const MediaItem &item,
+                             const QUrl &preResolutionUrl);
 /// 条目缓存正文所在的目录（音乐为缓存根，影视为条目文件夹）。
 QString directoryForItem(const MediaItem &item);
 /// 条目对应的缓存正文路径；正文不带后缀。
@@ -91,13 +95,20 @@ bool writeState(const QString &cachePath, const QString &identity, const QUrl &u
                 const QString &extension = QString());
 /// 已完成缓存才算可离线播放：要求元数据里有总长，且文件大小正好等于总长。
 /// 数据已完整但元数据来不及标 complete（例如刚写完就崩溃）也按完成处理。
-QString completeFileForItem(const MediaItem &item);
+/// @param preResolutionUrl 解析网页播放页之前的原始地址。网页解析会把条目
+///        的主地址替换成真实 m3u8/MP4，而缓存是按解析前的条目身份写入的；
+///        用原始地址再查一次，才能命中同一集已完成的缓存。
+QString completeFileForItem(const MediaItem &item,
+                            const QUrl &preResolutionUrl = QUrl());
 /// 有部分数据但尚未完整时返回缓存路径；完整时返回空，让调用方优先用完整文件。
-QString partialFileForItem(const MediaItem &item);
+QString partialFileForItem(const MediaItem &item,
+                           const QUrl &preResolutionUrl = QUrl());
 /// 读取 HLS 影视播放缓存的视频轨续传现场，供手动下载复用已完成分片。
 /// 没有续传状态、分片数量为 0 或缺少播放列表指纹时返回 false；缺少指纹
 /// 无法保证新旧分片属于同一条时间线，宁可从头下载也不能拼接。
-bool hlsTrackSeedForItem(const MediaItem &item, HlsTrackSeed *seed);
+/// @param preResolutionUrl 网页播放页解析前的原始地址，用于兼容缓存身份。
+bool hlsTrackSeedForItem(const MediaItem &item, HlsTrackSeed *seed,
+                         const QUrl &preResolutionUrl = QUrl());
 
 } // namespace MediaCache
 

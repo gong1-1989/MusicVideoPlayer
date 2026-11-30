@@ -1150,14 +1150,18 @@ void MainWindow::startDownload(const MediaItem &item)
     if (m_pageResolver == nullptr || m_downloads == nullptr) {
         return;
     }
-    m_pageResolver->resolve(item, [this](const MediaItem &resolved, const QString &error) {
+    const QUrl pageUrl = item.url;
+    m_pageResolver->resolve(
+        item, [this, pageUrl](const MediaItem &resolved, const QString &error) {
         if (!error.isEmpty()) {
             MVP_LOG_WARNING(lcWindow) << "下载前解析播放页失败" << resolved.displayName()
                                 << error;
             m_status->showError(tr("无法解析下载地址：%1").arg(error), 6000);
             return;
         }
-        m_downloads->download(resolved);
+        // 播放缓存按解析前地址写入；把原地址一并交给下载入口，完整缓存才能
+        // 直接复制而不是再走一遍网络。
+        m_downloads->download(resolved, pageUrl);
     });
 }
 
@@ -1197,8 +1201,9 @@ void MainWindow::continueDownloadCollection()
         }
 
         const QString folder = entry.collectionFolder;
+        const QUrl pageUrl = item.url;
         m_pageResolver->resolve(
-            item, [this, folder](const MediaItem &resolved, const QString &error) {
+            item, [this, folder, pageUrl](const MediaItem &resolved, const QString &error) {
                 if (!error.isEmpty()) {
                     ++m_downloadBatchFailed;
                     MVP_LOG_WARNING(lcWindow) << "整组下载解析失败" << resolved.displayName()
@@ -1206,7 +1211,7 @@ void MainWindow::continueDownloadCollection()
                 } else if (!resolved.online) {
                     ++m_downloadBatchLocal;
                 } else {
-                    m_downloads->downloadInCollection(resolved, folder);
+                    m_downloads->downloadInCollection(resolved, folder, pageUrl);
                     ++m_downloadBatchQueued;
                 }
                 continueDownloadCollection();

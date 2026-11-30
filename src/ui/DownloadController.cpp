@@ -115,32 +115,39 @@ void DownloadController::setHlsProxyUrlResolver(
 }
 
 /// @brief 把单条在线条目加入下载队列。
-void DownloadController::download(const MediaItem &item)
+/// @param item 已解析出真实媒体地址的条目。
+/// @param preResolutionUrl 网页播放页解析前的原始地址，用于命中完整播放缓存。
+void DownloadController::download(const MediaItem &item,
+                                  const QUrl &preResolutionUrl)
 {
-    downloadToDirectory(item, QString());
+    downloadToDirectory(item, QString(), preResolutionUrl);
 }
 
 /// @brief 把合集里的一集加入下载队列，并落到合集同名子目录。
 /// @param item 用户请求下载的条目。
 /// @param collectionFolder 整组下载时由窗口统一算出的合集目录名；单条入口
 ///        不会走这里，避免用户单独下载某一集时也被放进合集目录。
+/// @param preResolutionUrl 网页播放页解析前的原始地址，用于命中播放缓存。
 void DownloadController::downloadInCollection(const MediaItem &item,
-                                               const QString &collectionFolder)
+                                               const QString &collectionFolder,
+                                               const QUrl &preResolutionUrl)
 {
     const QString folder = collectionFolder.trimmed().isEmpty()
         ? DownloadPaths::collectionFolderName(item.collectionTitle, item.title)
         : collectionFolder;
-    downloadToDirectory(item, folder);
+    downloadToDirectory(item, folder, preResolutionUrl);
 }
 
 /// @brief 下载公共实现：解析地址、选择目录、复用播放缓存并入队。
 /// @param item 用户请求下载的条目。
 /// @param collectionFolder 合集目录名；空表示直接放在媒体类型根目录。
+/// @param preResolutionUrl 网页播放页解析前的原始地址，用于命中播放缓存。
 /// @note 只接受 http/https 直链；下载目录按音乐/影视拆分，合集再按剧名/
 ///       专辑名建子目录；文件名走唯一化，队列提示用 enqueue 返回的实际路径，
 ///       避免提示预分配但未使用的名字。
 void DownloadController::downloadToDirectory(const MediaItem &item,
-                                             const QString &collectionFolder)
+                                             const QString &collectionFolder,
+                                             const QUrl &preResolutionUrl)
 {
     MVP_LOG_INFO(lcDownloadController) << "用户请求下载" << item.displayName()
                                        << (item.type == MediaType::Video ? QStringLiteral("影视")
@@ -213,7 +220,7 @@ void DownloadController::downloadToDirectory(const MediaItem &item,
     // 播放缓存是给播放器用的无后缀副本；下载是用户要长期保存的文件。
     // 下载前先看这条目是否已有完整缓存：有就直接异步复制成带正确后缀的
     // 下载文件，既省一次网络下载，也保留用户可识别的文件名。
-    const QString cached = MediaCache::completeFileForItem(resolved);
+    const QString cached = MediaCache::completeFileForItem(resolved, preResolutionUrl);
     if (!cached.isEmpty()) {
         MVP_LOG_INFO(lcDownloadController) << "发现完整播放缓存，转为本地复制" << cached;
         QString queuedPath;
@@ -246,7 +253,7 @@ void DownloadController::downloadToDirectory(const MediaItem &item,
         // 由 DownloadTask 重新解析播放列表并用指纹校验；不是同一条时间线
         // 时任务会自动丢弃这段前缀，不会把两段不同分片拼在一起。
         MediaCache::HlsTrackSeed cacheSeed;
-        if (MediaCache::hlsTrackSeedForItem(resolved, &cacheSeed)) {
+        if (MediaCache::hlsTrackSeedForItem(resolved, &cacheSeed, preResolutionUrl)) {
             seed.sourcePath = cacheSeed.dataPath;
             seed.bytes = cacheSeed.bytes;
             seed.segmentIndex = cacheSeed.segmentIndex;
@@ -258,7 +265,7 @@ void DownloadController::downloadToDirectory(const MediaItem &item,
         // 直链音乐/影视的播放缓存是连续写出的单文件，未完成时可以直接按
         // 已有字节数做 Range 续传。先复制到暂存区，再让 DownloadTask 从
         // 这个字节位置继续，避免同一首歌/同一段视频重复下载前缀。
-        const QString partial = MediaCache::partialFileForItem(resolved);
+        const QString partial = MediaCache::partialFileForItem(resolved, preResolutionUrl);
         const qint64 partialBytes = partial.isEmpty() ? 0 : QFileInfo(partial).size();
         if (partialBytes > 0) {
             seed.sourcePath = partial;

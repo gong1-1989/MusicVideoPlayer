@@ -1067,6 +1067,7 @@ private slots:
     void streamProxyResumesDiskCacheFromPartialFile();
     void mediaCacheLayoutForMusicAndVideo();
     void hlsCompleteCacheRecognition();
+    void completeCacheMatchesPreResolutionUrl();
     void hlsCacheManifestParsesMasterAndSingleFile();
     void lyricsCacheRoundTrip();
     void lyricsCacheHashedFallbackIsReachable();
@@ -3963,6 +3964,76 @@ void CoreLogicTest::hlsCompleteCacheRecognition()
     QCOMPARE(MediaCache::completeFileForItem(hls), bodyPath);
 
     QVERIFY(MediaCache::removeForItem(hls));
+    QVERIFY(!QFileInfo::exists(bodyPath));
+}
+
+void CoreLogicTest::completeCacheMatchesPreResolutionUrl()
+{
+    QTemporaryDir dataDir;
+    QVERIFY(dataDir.isValid());
+    const QByteArray oldDataDir = qgetenv("MVP_DATA_DIR");
+    const bool hadDataDir = qEnvironmentVariableIsSet("MVP_DATA_DIR");
+    struct EnvGuard
+    {
+        QByteArray oldValue;
+        bool had = false;
+        ~EnvGuard()
+        {
+            if (had)
+                qputenv("MVP_DATA_DIR", oldValue);
+            else
+                qunsetenv("MVP_DATA_DIR");
+        }
+    } guard{oldDataDir, hadDataDir};
+    qputenv("MVP_DATA_DIR", dataDir.path().toUtf8());
+
+    // 缓存是播放页解析前写入的：条目地址还是接口 URL，带能区分剧集的 id。
+    MediaItem original;
+    original.type = MediaType::Video;
+    original.title = QStringLiteral("预解析地址缓存");
+    original.artist = QStringLiteral("测试演员");
+    original.sourceId = QStringLiteral("web_test");
+    original.url = QUrl(QStringLiteral(
+        "https://api.example.com/api.php/provide/vod/?ac=detail&id=42"));
+    original.online = true;
+
+    const QString bodyPath = MediaCache::filePathForItem(original);
+    QVERIFY(QDir().mkpath(QFileInfo(bodyPath).absolutePath()));
+    QFile body(bodyPath);
+    QVERIFY(body.open(QIODevice::WriteOnly));
+    QVERIFY(body.write("fake-complete-mp4") > 0);
+    body.close();
+    QVERIFY(MediaCache::writeState(bodyPath, MediaCache::cacheIdentity(original),
+                                   original.url, "video/mp4",
+                                   QFileInfo(bodyPath).size(), true,
+                                   QStringLiteral(".mp4")));
+
+    // 播放/下载前网页解析会把主地址换成真实 m3u8，此时当前身份查不到缓存。
+    MediaItem resolved = original;
+    resolved.url = QUrl(QStringLiteral(
+        "https://cdn.example.com/show/index.m3u8?token=expires"));
+    QVERIFY(MediaCache::completeFileForItem(resolved).isEmpty());
+
+    // 带解析前地址时必须命中，否则 UI 会显示“缓存完成”却仍重新回源。
+    QCOMPARE(MediaCache::completeFileForItem(resolved, original.url), bodyPath);
+    QCOMPARE(MediaCache::cacheIdentityForItem(resolved, original.url),
+             MediaCache::cacheIdentity(original));
+
+    // 不能因为同名就接受另一集/另一条链路的缓存；原始地址仍是身份的一部分。
+    MediaItem other = original;
+    other.url = QUrl(QStringLiteral(
+        "https://api.example.com/api.php/provide/vod/?ac=detail&id=99"));
+    QVERIFY(MediaCache::completeFileForItem(resolved, other.url).isEmpty());
+
+    // 未完成缓存也要能按原始身份续写，不能另建 " (2)" 目录。
+    QVERIFY(MediaCache::writeState(bodyPath, MediaCache::cacheIdentity(original),
+                                   original.url, "video/mp4",
+                                   QFileInfo(bodyPath).size() + 4, false,
+                                   QStringLiteral(".mp4")));
+    QVERIFY(MediaCache::partialFileForItem(resolved).isEmpty());
+    QCOMPARE(MediaCache::partialFileForItem(resolved, original.url), bodyPath);
+
+    QVERIFY(MediaCache::removeForItem(original));
     QVERIFY(!QFileInfo::exists(bodyPath));
 }
 

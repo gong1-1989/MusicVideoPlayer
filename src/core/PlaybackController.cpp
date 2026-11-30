@@ -542,24 +542,36 @@ void PlaybackController::playRowInternal(int row, bool autoAdvance)
     if (fallbackRetry)
         sourceKind = QStringLiteral("备用线路");
     const bool cacheable = !fallbackRetry && MediaCache::isCacheable(playbackItem);
+    // 网页播放页解析会把 URL 换成真实 m3u8/MP4，而完整缓存是按解析前的
+    // 条目身份写入的；必须同时按当前地址和原始地址查，否则缓存明明已完成
+    // 仍会走网络。备用线路启动仍跳过缓存，避免把主线路内容当成本地素材。
     const QString completeCache =
         (playbackItem.online && !fallbackRetry)
-            ? MediaCache::completeFileForItem(playbackItem)
+            ? MediaCache::completeFileForItem(playbackItem, item.url)
             : QString();
     if (!completeCache.isEmpty()) {
         source = QUrl::fromLocalFile(completeCache);
         sourceKind = QStringLiteral("本地缓存");
     } else if (playbackItem.online && m_proxyReady && m_proxyThread->isRunning()) {
-        const QString cachePath =
+        const QString partial =
+            cacheable ? MediaCache::partialFileForItem(playbackItem, item.url)
+                      : QString();
+        QString cachePath =
             cacheable ? MediaCache::filePathForItem(playbackItem) : QString();
-        if (cacheable && !MediaCache::partialFileForItem(playbackItem).isEmpty())
+        QString identity =
+            cacheable ? MediaCache::cacheIdentity(playbackItem) : QString();
+        if (!partial.isEmpty()) {
+            // 网页解析换了 URL，缓存却按原始条目身份写入；沿用原缓存正文和
+            // 原身份，流代理才能从已有前缀续传，而不是另建 " (2)" 目录。
+            cachePath = partial;
+            identity = MediaCache::cacheIdentityForItem(playbackItem, item.url);
             sourceKind = QStringLiteral("本地缓存续传");
+        }
         QUrl proxied;
         const bool invoked = QMetaObject::invokeMethod(
             m_proxy,
             [proxy = m_proxy, url = playbackUrl, headers = playbackItem.headers,
-             cachePath, identity = MediaCache::cacheIdentity(playbackItem),
-             origin = playbackItem.sourceOrigin, &proxied] {
+             cachePath, identity, origin = playbackItem.sourceOrigin, &proxied] {
                 proxied = proxy->proxyUrlFor(url, headers, cachePath, identity, origin);
             },
             Qt::BlockingQueuedConnection);

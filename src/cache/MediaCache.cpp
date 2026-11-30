@@ -745,11 +745,32 @@ bool writeState(const QString &cachePath, const QString &identity, const QUrl &u
     return true;
 }
 
-/// @brief 返回可优先复用的完整缓存正文路径。
+/// @brief 用网页解析前的原始地址复制一个只用于缓存身份查询的条目。
+/// @note 原始 URL 有时是播放页/接口地址，`preferredPlaybackUrl()` 会被备用
+///       MP4 抢走；清空备用地址并保留主地址，才能还原缓存写入时的身份。
+MediaItem itemWithCacheAlias(const MediaItem &item, const QUrl &preResolutionUrl)
+{
+    MediaItem alias = item;
+    alias.url = preResolutionUrl;
+    alias.alternateUrls.clear();
+    return alias;
+}
+
+/// @brief 返回解析前地址对应的缓存身份。
+/// @note 普通本地/网页条目直接复用 cacheIdentity；网页播放页解析换了 URL
+///       时，用原始地址还原条目身份，供流代理接上原缓存目录。
+QString cacheIdentityForItem(const MediaItem &item, const QUrl &preResolutionUrl)
+{
+    if (preResolutionUrl.isEmpty() || preResolutionUrl == item.url)
+        return cacheIdentity(item);
+    return cacheIdentity(itemWithCacheAlias(item, preResolutionUrl));
+}
+
+/// @brief 返回可优先复用的完整缓存正文路径；只按当前条目的身份查一次。
 /// @param item 媒体条目。
 /// @return 身份匹配、大小等于记录总字节且文件存在时返回路径，否则返回空。
 /// @note 覆盖 HLS：HlsCacheBuilder 会把分片合并成无后缀 MP4 正文。
-QString completeFileForItem(const MediaItem &item)
+QString completeFileForItemExact(const MediaItem &item)
 {
     const bool hls = item.online && isHlsUrl(preferredPlaybackUrl(item));
     // HLS 播放列表本身不是文件，但 HlsCacheBuilder 会把它合并转封装成
@@ -770,10 +791,33 @@ QString completeFileForItem(const MediaItem &item)
     return path;
 }
 
-/// @brief 返回可继续续写的部分缓存正文路径。
+/// @brief 返回可优先复用的完整缓存正文路径。
+/// @param item 媒体条目。
+/// @param preResolutionUrl 网页播放页解析前的原始地址，可为空。
+/// @return 身份匹配、大小等于记录总字节且文件存在时返回路径，否则返回空。
+/// @note 播放页解析会把 `item.url` 换成真实媒体直链，但后台缓存是按原始
+///       条目身份写入的。先按当前条目查，未命中再按原始地址查一次，避免
+///       “缓存已经 100%，重播/下载却重新回源”的身份漂移。
+QString completeFileForItem(const MediaItem &item, const QUrl &preResolutionUrl)
+{
+    const QString exact = completeFileForItemExact(item);
+    if (!exact.isEmpty() || preResolutionUrl.isEmpty()
+        || preResolutionUrl == item.url) {
+        return exact;
+    }
+    const QString original =
+        completeFileForItemExact(itemWithCacheAlias(item, preResolutionUrl));
+    if (!original.isEmpty()) {
+        MVP_LOG_INFO(lcMediaCache) << "按解析前地址命中完整播放缓存"
+                                   << item.displayName() << original;
+    }
+    return original;
+}
+
+/// @brief 返回可继续续写的部分缓存正文路径；只按当前条目身份查一次。
 /// @param item 媒体条目。
 /// @return 文件存在、身份匹配且尚未达到记录总字节时返回路径，否则返回空。
-QString partialFileForItem(const MediaItem &item)
+QString partialFileForItemExact(const MediaItem &item)
 {
     if (!isCacheable(item))
         return QString();
@@ -793,13 +837,27 @@ QString partialFileForItem(const MediaItem &item)
     return path;
 }
 
-/// @brief 读取 HLS 视频轨续传现场，供手动下载从播放缓存已完成分片继续。
+/// @brief 返回可继续续写的部分缓存正文路径。
+/// @param item 媒体条目。
+/// @param preResolutionUrl 网页播放页解析前的原始地址，可为空。
+/// @return 文件存在、身份匹配且尚未达到记录总字节时返回路径，否则返回空。
+QString partialFileForItem(const MediaItem &item, const QUrl &preResolutionUrl)
+{
+    const QString exact = partialFileForItemExact(item);
+    if (!exact.isEmpty() || preResolutionUrl.isEmpty()
+        || preResolutionUrl == item.url) {
+        return exact;
+    }
+    return partialFileForItemExact(itemWithCacheAlias(item, preResolutionUrl));
+}
+
+/// @brief 读取 HLS 视频轨续传现场；只按当前条目身份查一次。
 /// @param item 在线影视条目。
 /// @param seed 输出种子信息，必须非空。
 /// @return 有可用前缀且指纹完整时返回 true。
 /// @note 只读取 `.video.resume.json`；独立音轨不参与，因为下载任务自己会按
 ///       目标播放列表重新拉取音视频，不能把播放缓存的音轨结构硬塞给它。
-bool hlsTrackSeedForItem(const MediaItem &item, HlsTrackSeed *seed)
+bool hlsTrackSeedForItemExact(const MediaItem &item, HlsTrackSeed *seed)
 {
     if (seed == nullptr || !item.online || item.type != MediaType::Video)
         return false;
@@ -865,6 +923,21 @@ bool hlsTrackSeedForItem(const MediaItem &item, HlsTrackSeed *seed)
         return true;
     }
     return false;
+}
+
+/// @brief 读取 HLS 视频轨续传现场；当前身份未命中时按解析前地址重查。
+/// @param item 在线影视条目。
+/// @param seed 输出种子信息，必须非空。
+/// @param preResolutionUrl 网页播放页解析前的原始地址，可为空。
+/// @return 有可用前缀且指纹完整时返回 true。
+bool hlsTrackSeedForItem(const MediaItem &item, HlsTrackSeed *seed,
+                         const QUrl &preResolutionUrl)
+{
+    if (hlsTrackSeedForItemExact(item, seed))
+        return true;
+    if (preResolutionUrl.isEmpty() || preResolutionUrl == item.url)
+        return false;
+    return hlsTrackSeedForItemExact(itemWithCacheAlias(item, preResolutionUrl), seed);
 }
 
 } // namespace MediaCache
