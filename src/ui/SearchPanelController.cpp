@@ -642,8 +642,10 @@ void SearchPanelController::setupDiscoveryFeatures()
             filterBar->setObjectName(QStringLiteral("searchFilterBar"));
             auto *filterLayout = new QGridLayout(filterBar);
             filterLayout->setContentsMargins(0, 2, 0, 2);
-            filterLayout->setHorizontalSpacing(6);
-            filterLayout->setVerticalSpacing(6);
+            // 五个筛选项排成一行：减少纵向占用，避免侧栏较矮时把结果列表挤掉。
+            // 列间距从 6 收到 4，给窄侧栏多留一点文字宽度。
+            filterLayout->setHorizontalSpacing(4);
+            filterLayout->setVerticalSpacing(0);
 
             auto makeCombo = [filterBar](const QString &name) {
                 auto *combo = new QComboBox(filterBar);
@@ -693,11 +695,11 @@ void SearchPanelController::setupDiscoveryFeatures()
 
             filterLayout->addWidget(m_typeFilter, 0, 0);
             filterLayout->addWidget(m_qualityFilter, 0, 1);
-            filterLayout->addWidget(m_sourceFilter, 1, 0, 1, 2);
-            filterLayout->addWidget(m_contentFilter, 2, 0);
-            filterLayout->addWidget(m_collectionFilter, 2, 1);
-            filterLayout->setColumnStretch(0, 1);
-            filterLayout->setColumnStretch(1, 1);
+            filterLayout->addWidget(m_sourceFilter, 0, 2);
+            filterLayout->addWidget(m_contentFilter, 0, 3);
+            filterLayout->addWidget(m_collectionFilter, 0, 4);
+            for (int column = 0; column < 5; ++column)
+                filterLayout->setColumnStretch(column, 1);
             if (m_ui.filterHost != nullptr) {
                 layout->addWidget(filterBar);
             } else if (auto *box = qobject_cast<QBoxLayout *>(layout)) {

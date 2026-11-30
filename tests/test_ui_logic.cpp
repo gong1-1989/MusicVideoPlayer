@@ -388,6 +388,35 @@ void UiLogicTest::searchResultsKeepPageAcrossIncrementalUpdate()
     QVERIFY(contentFilter != nullptr);
     QCOMPARE(contentFilter->count(), 4);
 
+    // 五个筛选项必须同处一行：类型、品质、来源、内容、结果从左到右排列，
+    // 不能因为来源项文字较长就换行，否则又会多占一行高度，挤压结果列表。
+    QWidget *filterBar = filterHost.findChild<QWidget *>(QStringLiteral("searchFilterBar"));
+    QVERIFY(filterBar != nullptr);
+    QComboBox *typeFilter = filterBar->findChild<QComboBox *>(QStringLiteral("combo_searchType"));
+    QComboBox *qualityFilter =
+        filterBar->findChild<QComboBox *>(QStringLiteral("combo_searchQuality"));
+    QComboBox *sourceFilter =
+        filterBar->findChild<QComboBox *>(QStringLiteral("combo_searchSource"));
+    QComboBox *collectionFilter =
+        filterBar->findChild<QComboBox *>(QStringLiteral("combo_searchCollection"));
+    QVERIFY(typeFilter != nullptr);
+    QVERIFY(qualityFilter != nullptr);
+    QVERIFY(sourceFilter != nullptr);
+    QVERIFY(collectionFilter != nullptr);
+    filterHost.setFixedSize(600, 48);
+    filterHost.show();
+    QCoreApplication::processEvents();
+    const int rowY = typeFilter->y();
+    QCOMPARE(qualityFilter->y(), rowY);
+    QCOMPARE(sourceFilter->y(), rowY);
+    QCOMPARE(contentFilter->y(), rowY);
+    QCOMPARE(collectionFilter->y(), rowY);
+    QVERIFY(typeFilter->x() < qualityFilter->x());
+    QVERIFY(qualityFilter->x() < sourceFilter->x());
+    QVERIFY(sourceFilter->x() < contentFilter->x());
+    QVERIFY(contentFilter->x() < collectionFilter->x());
+    QVERIFY(collectionFilter->geometry().right() <= filterBar->width());
+
     MediaItem preview = items.first();
     preview.title = QStringLiteral("试听歌曲");
     preview.streamScope = QStringLiteral("preview");
@@ -420,8 +449,6 @@ void UiLogicTest::searchResultsKeepPageAcrossIncrementalUpdate()
 
     // 合集筛选只留折叠后的合集行；单条筛选则把合集两集全部排除。
     contentFilter->setCurrentIndex(0);
-    QComboBox *collectionFilter =
-        host.findChild<QComboBox *>(QStringLiteral("combo_searchCollection"));
     QVERIFY(collectionFilter != nullptr);
     QCOMPARE(collectionFilter->count(), 3);
 
