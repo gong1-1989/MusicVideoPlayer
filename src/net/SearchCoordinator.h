@@ -2,6 +2,7 @@
 #define SEARCHCOORDINATOR_H
 
 #include "media/MediaItem.h"
+#include "net/SearchQuery.h"
 #include "net/SourceConfig.h"
 
 #include <QElapsedTimer>
@@ -90,6 +91,8 @@ private:
     QVector<QString> m_errors;
 
     QString m_keyword;
+    /// 关键词只解析一次；增量合并和最终排序复用同一份结果，避免两套规则。
+    SearchQuery m_query;
     int m_limit = 20;
     int m_total = 0;
     int m_done = 0;

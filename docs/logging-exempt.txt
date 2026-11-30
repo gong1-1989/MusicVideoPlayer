@@ -13,6 +13,7 @@ src/download/DownloadPaths.cpp | 下载目录/文件名纯路径计算
 src/lyrics/LrcParser.cpp | LRC 纯解析
 src/lyrics/LyricsText.cpp | 歌词文本纯清洗
 src/net/SearchRanker.cpp | 搜索结果纯排序
+src/net/SearchQuery.cpp | 搜索关键词纯解析，无外部 I/O 和状态
 src/net/SourceConfig.cpp | 源配置纯序列化/校验结构
 src/settings/AppShortcuts.cpp | 快捷键纯数据转换
 src/stream/StreamCacheStore.cpp | 纯字节统计

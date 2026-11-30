@@ -23,6 +23,7 @@
 #include "net/SourceProbe.h"
 #include "net/SourceRegistry.h"
 #include "net/SearchCoordinator.h"
+#include "net/SearchQuery.h"
 #include "net/SearchRanker.h"
 #include "settings/AppShortcuts.h"
 #include "stream/StreamProxy.h"
@@ -1003,6 +1004,9 @@ private slots:
     void dedupeItemsKeepsFirstOccurrence();
     void searchRankerGroupsAndRanks();
     void searchRankerKeepsBestDuplicate();
+    void searchQueryParsesIntent();
+    void searchRankerMatchesNoSpaceArtistTitle();
+    void searchRankerUsesQualityAndYearHints();
     void playlistModelRefreshesSignedUrlWithoutLosingProgress();
     void playlistModelRefreshClearsStaleStreamScope();
     void playlistModelRefreshClearsLocalStreamScope();
@@ -1479,6 +1483,88 @@ void CoreLogicTest::searchRankerKeepsBestDuplicate()
     // 同 identity 不能继续“先到先得”：歌手命中、品质更好的第二条应被保留。
     QCOMPARE(ranked.first().artist, QStringLiteral("周杰伦"));
     QCOMPARE(ranked.first().url, better.url);
+}
+
+void CoreLogicTest::searchQueryParsesIntent()
+{
+    const SearchQuery query = SearchQuery::parse(QStringLiteral(" 庆余年 第二季 4K "));
+    QCOMPARE(query.normalized, QStringLiteral("庆余年第二季4k"));
+    // 4K 是质量提示，不能留在标题匹配串里，否则标题“庆余年 第二季”无法完全匹配。
+    QCOMPARE(query.matchText, QStringLiteral("庆余年第二季"));
+    QCOMPARE(query.qualityHint, QStringLiteral("4K"));
+    QCOMPARE(query.seasonHint, QStringLiteral("第二季"));
+    QVERIFY(query.tokens.contains(QStringLiteral("4k")));
+    QVERIFY(!query.matchTokens.contains(QStringLiteral("4k")));
+
+    // 年份只在有其他内容词时从匹配串剥离；“2012”整串是片名时必须保留。
+    const SearchQuery yearQuery = SearchQuery::parse(QStringLiteral("流浪地球 2019"));
+    QCOMPARE(yearQuery.yearHint, QStringLiteral("2019"));
+    QCOMPARE(yearQuery.matchText, QStringLiteral("流浪地球"));
+    QCOMPARE(SearchQuery::parse(QStringLiteral("2012")).matchText,
+             QStringLiteral("2012"));
+}
+
+void CoreLogicTest::searchRankerMatchesNoSpaceArtistTitle()
+{
+    MediaItem exact;
+    exact.type = MediaType::Music;
+    exact.online = true;
+    exact.title = QStringLiteral("稻香");
+    exact.artist = QStringLiteral("周杰伦");
+    exact.url = QUrl(QStringLiteral("https://example.com/exact.mp3"));
+
+    MediaItem partial = exact;
+    partial.title = QStringLiteral("稻香现场版");
+    partial.url = QUrl(QStringLiteral("https://example.com/live.mp3"));
+
+    MediaItem wrongArtist = exact;
+    wrongArtist.artist = QStringLiteral("林俊杰");
+    wrongArtist.url = QUrl(QStringLiteral("https://example.com/wrong.mp3"));
+
+    const QVector<MediaItem> ranked =
+        SearchRanker::rankAndDedupe({wrongArtist, partial, exact},
+                                    QStringLiteral("周杰伦稻香"));
+    QCOMPARE(ranked.size(), 3);
+    // 无空格输入要靠“歌手+标题”组合与反向包含识别，不能只比较单个字段。
+    QCOMPARE(ranked.first().url, exact.url);
+    QCOMPARE(ranked.at(1).url, partial.url);
+    QCOMPARE(ranked.at(2).url, wrongArtist.url);
+}
+
+void CoreLogicTest::searchRankerUsesQualityAndYearHints()
+{
+    MediaItem rightSeason;
+    rightSeason.type = MediaType::Video;
+    rightSeason.online = true;
+    rightSeason.title = QStringLiteral("庆余年 第二季");
+    rightSeason.quality = QStringLiteral("4K");
+    rightSeason.year = QStringLiteral("2019");
+    rightSeason.url = QUrl(QStringLiteral("https://example.com/right.mp4"));
+
+    MediaItem wrongSeason = rightSeason;
+    wrongSeason.title = QStringLiteral("庆余年 第一季");
+    wrongSeason.quality = QStringLiteral("1080P");
+    wrongSeason.url = QUrl(QStringLiteral("https://example.com/wrong-season.mp4"));
+
+    const QVector<MediaItem> seasonRanked =
+        SearchRanker::rankAndDedupe({wrongSeason, rightSeason},
+                                    QStringLiteral("庆余年 第二季 4K"));
+    QCOMPARE(seasonRanked.first().url, rightSeason.url);
+
+    MediaItem rightYear = rightSeason;
+    rightYear.title = QStringLiteral("流浪地球");
+    rightYear.quality.clear();
+    rightYear.year = QStringLiteral("2019");
+    rightYear.url = QUrl(QStringLiteral("https://example.com/2019.mp4"));
+
+    MediaItem wrongYear = rightYear;
+    wrongYear.year = QStringLiteral("2020");
+    wrongYear.url = QUrl(QStringLiteral("https://example.com/2020.mp4"));
+
+    const QVector<MediaItem> yearRanked =
+        SearchRanker::rankAndDedupe({wrongYear, rightYear},
+                                    QStringLiteral("流浪地球 2019"));
+    QCOMPARE(yearRanked.first().url, rightYear.url);
 }
 
 void CoreLogicTest::playlistModelRefreshesSignedUrlWithoutLosingProgress()

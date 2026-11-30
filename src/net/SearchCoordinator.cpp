@@ -102,6 +102,8 @@ void SearchCoordinator::search(const QString &keyword, int limitPerSource, Searc
 
     m_busy = true;
     m_keyword = keyword;
+    // 只解析一次：标题匹配、词覆盖、质量/年份提示都从这里取，保证增量与最终一致。
+    m_query = SearchQuery::parse(keyword);
     m_limit = limitPerSource > 0 ? limitPerSource : 20;
     m_total = m_queue.size();
     m_done = 0;
@@ -398,7 +400,7 @@ QVector<MediaItem> SearchCoordinator::mergedItems() const
     }
     // 统一出口排序：先按类型分组（音乐在前、影视在后），再按关键词相关性。
     // 同 identity 跨源重复时保留分数/品质更好的那条，而不是首个源先到先得。
-    return SearchRanker::rankAndDedupe(all, m_keyword);
+    return SearchRanker::rankAndDedupe(all, m_query);
 }
 
 /// @brief 汇总各源被过滤掉的条数。

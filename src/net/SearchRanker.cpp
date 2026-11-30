@@ -46,6 +46,11 @@ bool betterThan(const ScoredItem &candidate, const ScoredItem &current)
     const int currentQuality = qualityRank(current.item.quality);
     if (candidateQuality != currentQuality)
         return candidateQuality > currentQuality;
+    // 同分同品质时，优先有备用线路的结果：主线路失效时仍可能播放。
+    const bool candidateHasAlternates = !candidate.item.alternateUrls.isEmpty();
+    const bool currentHasAlternates = !current.item.alternateUrls.isEmpty();
+    if (candidateHasAlternates != currentHasAlternates)
+        return candidateHasAlternates;
     return false;
 }
 
@@ -54,23 +59,23 @@ bool betterThan(const ScoredItem &candidate, const ScoredItem &current)
 /// @brief 归一化搜索文本，消除全半角、大小写、空白和标点差异。
 QString SearchRanker::normalizeForMatch(const QString &text)
 {
-    QString normalized;
-    normalized.reserve(text.size());
-    for (const QChar ch : text.normalized(QString::NormalizationForm_KC)) {
-        if (ch.isLetterOrNumber())
-            normalized.append(ch.toLower());
-    }
-    return normalized;
+    return SearchQuery::normalize(text);
+}
+
+/// @brief 兼容旧调用：先把原始关键词解析成 SearchQuery。
+int SearchRanker::relevanceScore(const MediaItem &item, const QString &keyword)
+{
+    return relevanceScore(item, SearchQuery::parse(keyword));
 }
 
 /// @brief 计算关键词与条目的相关性分数。
 /// @param item 搜索结果条目。
-/// @param keyword 用户原始关键词。
-/// @return 非负分数；空关键词返回 0，调用方仍可按类型/源顺序稳定排列。
-int SearchRanker::relevanceScore(const MediaItem &item, const QString &keyword)
+/// @param query 已解析的关键词，含匹配文本、查询词和质量/年份提示。
+/// @return 非负分数；空查询返回 0，调用方仍可按类型/源顺序稳定排列。
+int SearchRanker::relevanceScore(const MediaItem &item, const SearchQuery &query)
 {
-    const QString query = normalizeForMatch(keyword);
-    if (query.isEmpty())
+    const QString q = query.matchText.isEmpty() ? query.normalized : query.matchText;
+    if (q.isEmpty())
         return 0;
 
     const QString title = normalizeForMatch(item.title);
@@ -80,36 +85,46 @@ int SearchRanker::relevanceScore(const MediaItem &item, const QString &keyword)
                           + QLatin1Char(' ') + item.year);
 
     int score = 0;
-    // 标题命中权重最高：用户输入片名/歌名时，标题就是最直接的意图。
-    if (title == query)
-        score += 240;
-    else if (title.startsWith(query))
-        score += 180;
-    else if (title.contains(query))
-        score += 140;
+    // 标题仍是第一意图。查询“周杰伦稻香”时标题“稻香”不包含整串，
+    // 反向包含把这种情况补回来，避免只有歌手+标题组合才能命中。
+    int titleScore = 0;
+    if (title == q)
+        titleScore = 260;
+    else if (title.startsWith(q))
+        titleScore = 200;
+    else if (title.contains(q))
+        titleScore = 160;
+    else if (title.size() >= 2 && q.contains(title))
+        titleScore = 100;
+    score += titleScore;
 
-    // 歌手/作者是第二意图；很多音乐结果的标题不含关键词，但歌手匹配仍然相关。
-    if (!artist.isEmpty()) {
-        if (artist == query)
-            score += 90;
-        else if (artist.contains(query))
-            score += 60;
+    // 中文常把歌手和歌名连写、英文常把多个单词连写；单看 title/artist
+    // 两个字段会漏判，组合字段能直接覆盖“周杰伦稻香”这类输入。
+    // 只在标题本身没有命中（或只靠反向包含）时补分；否则“稻香现场版”
+    // 会因为带了歌手而反超标题完全匹配的“稻香”。
+    if (!artist.isEmpty() && titleScore <= 100) {
+        const QString artistTitle = artist + title;
+        const QString titleArtist = title + artist;
+        if (artistTitle == q || titleArtist == q)
+            score += 210;
+        else if (artistTitle.contains(q) || titleArtist.contains(q))
+            score += 140;
     }
 
-    // 查询词可能包含“歌手 + 歌名”两个词；逐项在标题/作者里命中后补分，
-    // 全部命中再加一次整体分，避免只命中一个常见词的结果排在前面。
-    QStringList tokens = keyword.simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts);
-    if (tokens.isEmpty())
-        tokens.append(keyword);
+    if (artist == q)
+        score += 90;
+    else if (!artist.isEmpty() && artist.contains(q))
+        score += 60;
+
+    // 逐词覆盖：多词查询里只命中一个常见词的结果不能和全命中的并列。
     bool allTokensMatched = true;
     int tokenCount = 0;
-    for (const QString &rawToken : std::as_const(tokens)) {
-        const QString token = normalizeForMatch(rawToken);
-        if (token.isEmpty() || token == query)
+    for (const QString &token : query.matchTokens) {
+        if (token.isEmpty() || token == q)
             continue;
         ++tokenCount;
         if (title.contains(token))
-            score += 35;
+            score += 30;
         else if (artist.contains(token))
             score += 25;
         else if (description.contains(token))
@@ -118,11 +133,41 @@ int SearchRanker::relevanceScore(const MediaItem &item, const QString &keyword)
             allTokensMatched = false;
     }
     if (tokenCount > 0 && allTokensMatched)
-        score += 35;
+        score += 30;
 
     // 简介命中是弱信号；只在标题/歌手都没有命中时提供兜底相关性。
-    if (score == 0 && !description.isEmpty() && description.contains(query))
+    if (score == 0 && !description.isEmpty() && description.contains(q))
         score += 10;
+
+    // 查询明确写了画质/音质时，达标条目加分；空品质不能冒充达标。
+    if (!query.qualityHint.isEmpty() && !item.quality.isEmpty()
+        && qualityRank(item.quality) >= qualityRank(query.qualityHint)) {
+        score += 15;
+    }
+
+    // 年份只做温和修正：命中加分，明确不符扣分，但没有年份字段时不猜。
+    if (!query.yearHint.isEmpty() && !item.year.isEmpty()) {
+        if (item.year == query.yearHint)
+            score += 20;
+        else
+            score -= 15;
+    }
+
+    // 季/集标记只在标题里实际出现时加分，不强行过滤其它季。
+    if (!query.seasonHint.isEmpty()) {
+        const QString season = normalizeForMatch(query.seasonHint);
+        if (!season.isEmpty() && title.contains(season))
+            score += 15;
+    }
+    if (!query.episodeHint.isEmpty()) {
+        const QString episode = normalizeForMatch(query.episodeHint);
+        if (!episode.isEmpty() && title.contains(episode))
+            score += 10;
+    }
+
+    // 有备用线路意味着主地址失效后还有回退空间，作为很小的正向信号。
+    if (!item.alternateUrls.isEmpty())
+        score += 5;
 
     // 试听/电台不是用户搜索完整歌曲时的首选，但不能直接过滤；
     // 降权后仍可在没有完整条目时被看到。
@@ -133,12 +178,19 @@ int SearchRanker::relevanceScore(const MediaItem &item, const QString &keyword)
     return qMax(0, score);
 }
 
-/// @brief 按类型分组、组内相关性排序，并按 mediaIdentity 去重。
-/// @param items 各源原始结果，顺序通常就是源配置顺序。
-/// @param keyword 用户关键词。
-/// @return 音乐组在前、影视组在后；组内分数高在前，同分保持原源顺序。
+/// @brief 兼容旧调用：先把原始关键词解析成 SearchQuery。
 QVector<MediaItem> SearchRanker::rankAndDedupe(const QVector<MediaItem> &items,
                                                const QString &keyword)
+{
+    return rankAndDedupe(items, SearchQuery::parse(keyword));
+}
+
+/// @brief 按类型分组、组内相关性排序，并按 mediaIdentity 去重。
+/// @param items 各源原始结果，顺序通常就是源配置顺序。
+/// @param query 已解析的关键词，供相关性打分复用。
+/// @return 音乐组在前、影视组在后；组内分数高在前，同分保持原源顺序。
+QVector<MediaItem> SearchRanker::rankAndDedupe(const QVector<MediaItem> &items,
+                                               const SearchQuery &query)
 {
     QVector<ScoredItem> unique;
     unique.reserve(items.size());
@@ -149,7 +201,7 @@ QVector<MediaItem> SearchRanker::rankAndDedupe(const QVector<MediaItem> &items,
         const MediaItem &item = items.at(i);
         if (!item.isValid())
             continue;
-        ScoredItem candidate{item, relevanceScore(item, keyword), i};
+        ScoredItem candidate{item, relevanceScore(item, query), i};
         const QString identity = mediaIdentity(item);
         const auto existing = bestIndexByIdentity.constFind(identity);
         if (existing == bestIndexByIdentity.cend()) {
@@ -157,7 +209,7 @@ QVector<MediaItem> SearchRanker::rankAndDedupe(const QVector<MediaItem> &items,
             unique.append(candidate);
             continue;
         }
-        // 同一内容可能被多个源返回；保留更相关、品质更好的那条，
+        // 同一内容可能被多个源返回；保留更相关、品质更好、带备用线路的那条，
         // 不能像普通去重那样“先到先得”，否则首个坏源会挡住后面的好线路。
         if (betterThan(candidate, unique.at(existing.value())))
             unique[existing.value()] = candidate;
