@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(MusicVideoPlayer VERSION 1.0.10 LANGUAGES CXX)
+project(MusicVideoPlayer VERSION 1.0.11 LANGUAGES CXX)
 
 # 版本号唯一来源：CMake 生成 Version.h，启动页、RC 资源、更新清单共用。
 configure_file(src/Version.h.in ${CMAKE_CURRENT_BINARY_DIR}/Version.h @ONLY)
