@@ -62,11 +62,15 @@ private:
         QString name;
         int sourceIndex = -1;
         int timeoutMs = 0;
+        /// 0=首轮；1=空结果后的降级重试。每个源最多重试一次。
+        int attempt = 0;
     };
 
     void startAll();
     /// 最多同时跑 kMaxActiveSources 个源；源再多也只补位，不会一次把连接打满
     void launchNextSources();
+    /// 为指定源创建 Provider、计时器和信号；返回 false 表示该源无法启动。
+    bool startSourceTask(int sourceIndex, const QString &keyword, int attempt);
     void finishSearch();
     void onGlobalTimeout();
     void onProviderFinished(SearchProviderBase *provider, const QVector<MediaItem> &items,

@@ -1493,15 +1493,27 @@ void CoreLogicTest::searchQueryParsesIntent()
     QCOMPARE(query.matchText, QStringLiteral("庆余年第二季"));
     QCOMPARE(query.qualityHint, QStringLiteral("4K"));
     QCOMPARE(query.seasonHint, QStringLiteral("第二季"));
+    // 出站请求只去掉明确质量词；季标记仍保留，避免第一轮就把范围放得太宽。
+    QCOMPARE(query.searchKeyword, QStringLiteral("庆余年 第二季"));
+    // 该源成功但 0 条时，才用去掉季标记的更短关键词重试一次。
+    QCOMPARE(query.retryKeyword, QStringLiteral("庆余年"));
     QVERIFY(query.tokens.contains(QStringLiteral("4k")));
     QVERIFY(!query.matchTokens.contains(QStringLiteral("4k")));
+
+    // 没有质量词时必须保持用户原样输入，不能因为切词改写源站检索语义。
+    const SearchQuery artistQuery = SearchQuery::parse(QStringLiteral("周杰伦 稻香"));
+    QCOMPARE(artistQuery.searchKeyword, QStringLiteral("周杰伦 稻香"));
+    QVERIFY(artistQuery.retryKeyword.isEmpty());
 
     // 年份只在有其他内容词时从匹配串剥离；“2012”整串是片名时必须保留。
     const SearchQuery yearQuery = SearchQuery::parse(QStringLiteral("流浪地球 2019"));
     QCOMPARE(yearQuery.yearHint, QStringLiteral("2019"));
     QCOMPARE(yearQuery.matchText, QStringLiteral("流浪地球"));
+    QCOMPARE(yearQuery.searchKeyword, QStringLiteral("流浪地球 2019"));
+    QCOMPARE(yearQuery.retryKeyword, QStringLiteral("流浪地球"));
     QCOMPARE(SearchQuery::parse(QStringLiteral("2012")).matchText,
              QStringLiteral("2012"));
+    QVERIFY(SearchQuery::parse(QStringLiteral("2012")).retryKeyword.isEmpty());
 }
 
 void CoreLogicTest::searchRankerMatchesNoSpaceArtistTitle()

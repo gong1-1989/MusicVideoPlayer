@@ -144,51 +144,69 @@ void SearchCoordinator::launchNextSources()
     while (m_busy && m_tasks.size() < kMaxActiveSources
            && m_nextLaunchIndex < m_queue.size()) {
         const int index = m_nextLaunchIndex++;
-        const SourceConfig &config = m_queue.at(index);
-
-        SearchProviderBase *provider = createSearchProvider(config, m_http, this);
-        if (provider == nullptr) {
-            // 历史配置里残留的内置源（如已下线的 B站）没有实现类，跳过它并说明原因
-            m_errors[index] = QStringLiteral("%1（程序已不支持该内置源，已跳过）").arg(config.name);
+        if (!startSourceTask(index, m_query.searchKeyword, 0) && m_busy)
             ++m_done;
-            MVP_LOG_WARNING(lcSearch) << "跳过不支持的内置源：" << config.name;
-            continue;
-        }
-
-        QTimer *timer = new QTimer(this);
-        timer->setSingleShot(true);
-
-        SourceTask task;
-        task.provider = provider;
-        task.timer = timer;
-        task.name = config.name;
-        task.sourceIndex = index;
-        task.timeoutMs = timeoutForSource(config);
-        m_tasks.append(task);
-
-        connect(provider, &SearchProviderBase::itemsReady, this,
-                [this, provider](const QString &sourceId, const QVector<MediaItem> &items,
-                                 int filtered) {
-                    Q_UNUSED(sourceId)
-                    onProviderProgress(provider, items, filtered);
-                });
-        connect(provider, &SearchProviderBase::finished, this,
-                [this, provider](const QString &sourceId, const QVector<MediaItem> &items,
-                                 int filtered, const QString &error) {
-                    Q_UNUSED(sourceId)
-                    onProviderFinished(provider, items, filtered, error);
-                });
-        connect(timer, &QTimer::timeout, this, [this, provider] { onSourceTimeout(provider); });
-
-        MVP_LOG_INFO(lcSearch) << "启动源：" << task.name << "预算" << task.timeoutMs << "ms";
-        timer->start(task.timeoutMs);
-        // 同步完成的源会在这里回调 onProviderFinished；m_launching 让回调不再递归补位。
-        provider->search(m_keyword, m_limit);
     }
 
     m_launching = false;
     if (m_busy && m_tasks.isEmpty() && m_done >= m_total)
         finishSearch();
+}
+
+/// @brief 为单个源创建 Provider、计时器和信号连接。
+/// @param sourceIndex 源在 m_queue 中的下标。
+/// @param keyword 本次发给源的关键词；降级重试时是更短的版本。
+/// @param attempt 0=首轮，1=降级重试。
+/// @return true 表示已成功下发；false 表示 Provider 不可用或状态已失效。
+bool SearchCoordinator::startSourceTask(int sourceIndex, const QString &keyword, int attempt)
+{
+    if (!m_busy || sourceIndex < 0 || sourceIndex >= m_queue.size())
+        return false;
+
+    const SourceConfig &config = m_queue.at(sourceIndex);
+    SearchProviderBase *provider = createSearchProvider(config, m_http, this);
+    if (provider == nullptr) {
+        // 历史配置里残留的内置源（如已下线的 B站）没有实现类，跳过它并说明原因
+        if (sourceIndex < m_errors.size()) {
+            m_errors[sourceIndex] =
+                QStringLiteral("%1（程序已不支持该内置源，已跳过）").arg(config.name);
+        }
+        MVP_LOG_WARNING(lcSearch) << "跳过不支持的内置源：" << config.name;
+        return false;
+    }
+
+    QTimer *timer = new QTimer(this);
+    timer->setSingleShot(true);
+
+    SourceTask task;
+    task.provider = provider;
+    task.timer = timer;
+    task.name = config.name;
+    task.sourceIndex = sourceIndex;
+    task.timeoutMs = timeoutForSource(config);
+    task.attempt = attempt;
+    m_tasks.append(task);
+
+    connect(provider, &SearchProviderBase::itemsReady, this,
+            [this, provider](const QString &sourceId, const QVector<MediaItem> &items,
+                             int filtered) {
+                Q_UNUSED(sourceId)
+                onProviderProgress(provider, items, filtered);
+            });
+    connect(provider, &SearchProviderBase::finished, this,
+            [this, provider](const QString &sourceId, const QVector<MediaItem> &items,
+                             int filtered, const QString &error) {
+                Q_UNUSED(sourceId)
+                onProviderFinished(provider, items, filtered, error);
+            });
+    connect(timer, &QTimer::timeout, this, [this, provider] { onSourceTimeout(provider); });
+
+    MVP_LOG_INFO(lcSearch) << "启动源：" << task.name << (attempt > 0 ? "（降级重试）" : "")
+                     << "预算" << task.timeoutMs << "ms";
+    timer->start(task.timeoutMs);
+    // 同步完成的源会在这里回调 onProviderFinished；m_launching 让回调不再递归补位。
+    provider->search(keyword, m_limit);
+    return true;
 }
 
 /// @brief 返回指定源的单源预算（毫秒）。
@@ -359,6 +377,18 @@ void SearchCoordinator::onProviderFinished(SearchProviderBase *provider,
         task.timer->deleteLater();
     }
     provider->deleteLater();
+
+    // 只对“成功但 0 条”的源做一次降级重试：失败源继续重试只会放大等待，
+    // 已经返回结果的源也没有必要再打一遍。重试占用同一分桶和同一完成名额，
+    // 所以 m_total 不变、m_done 只在最终结束后加一。
+    const bool canRetry = task.attempt == 0 && items.isEmpty() && error.isEmpty()
+                          && !m_query.retryKeyword.isEmpty();
+    if (canRetry) {
+        MVP_LOG_INFO(lcSearch) << "源无结果，降级重试：" << task.name
+                         << "关键词" << m_query.retryKeyword;
+        if (startSourceTask(task.sourceIndex, m_query.retryKeyword, 1))
+            return;
+    }
 
     if (task.sourceIndex >= 0 && task.sourceIndex < m_buckets.size()) {
         m_buckets[task.sourceIndex] = items;

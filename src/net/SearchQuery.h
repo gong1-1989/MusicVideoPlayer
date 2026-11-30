@@ -5,7 +5,7 @@
 #include <QStringList>
 
 /// 一次搜索关键词的解析结果。
-/// 只做纯文本归一化和意图提取，不参与网络请求；Provider 仍接收原始关键词。
+/// 只做纯文本归一化和意图提取，不参与网络请求；Provider 接收轻量改写后的关键词。
 struct SearchQuery
 {
     QString raw;                 ///< 用户原始输入（已 trim）
@@ -17,6 +17,11 @@ struct SearchQuery
     QString yearHint;            ///< 独立的 19xx/20xx 年份
     QString seasonHint;          ///< 第二季 / Season 2 等季标记
     QString episodeHint;         ///< 第1集 / EP1 等集标记
+
+    /// 发给 Provider 的关键词：去掉明确质量词；没有质量词时保持原始输入。
+    QString searchKeyword;
+    /// 某个源成功但返回 0 条时，允许再试一次的更短关键词；空表示不重试。
+    QString retryKeyword;
 
     /// 解析关键词：识别质量词、年份、季集，并生成排序用的匹配文本。
     static SearchQuery parse(const QString &keyword);
