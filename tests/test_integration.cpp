@@ -295,6 +295,7 @@ private slots:
     void streamProxyRetriesOnlyFailedRange();
     void streamProxyReleaseCacheFileClosesEntry();
     void searchTimeoutAbortsProvider();
+    void searchEmptyResultRetriesWithShorterKeyword();
     void maccmsAbortClosesInflightRequest();
     void maccmsAcceptsDirectTsStream();
     void maccmsProbesSuffixlessDirectMedia();
@@ -4272,6 +4273,70 @@ void IntegrationTest::searchTimeoutAbortsProvider()
     QCOMPARE(failedSources.size(), 1);
     QVERIFY(failedSources.first().contains(QStringLiteral("单源超过")));
     QCOMPARE(server.requests.size(), 1);
+}
+
+void IntegrationTest::searchEmptyResultRetriesWithShorterKeyword()
+{
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    int searchCount = 0;
+    server.handler = [&searchCount](const LocalHttpServer::Request &request, QTcpSocket *socket) {
+        if (!request.path.startsWith("/search")) {
+            LocalHttpServer::respond(socket, 404, {}, "text/plain");
+            return;
+        }
+        ++searchCount;
+        // 第一轮故意空结果，触发同一源的降级重试；第二轮才返回可解析歌曲。
+        LocalHttpServer::respond(socket, 200,
+                                 searchCount == 1 ? QByteArrayLiteral("{\"items\":[]}")
+                                                  : validSearchJson(),
+                                 "application/json");
+    };
+
+    SourceRegistry registry;
+    QVERIFY(registry.load());
+    SourceConfig localSource = makeSource(server.url(QStringLiteral("/search?q={keyword}")));
+    // QUrl::toString() 会把模板花括号编码成 %7Bkeyword%7D，必须给未编码的模板。
+    localSource.urlTemplate = QStringLiteral("http://127.0.0.1:%1/search?q={keyword}")
+                                  .arg(server.serverPort());
+    QVERIFY(registry.replaceAll({localSource}));
+    for (const SourceConfig &source : registry.sources()) {
+        if (source.id != QStringLiteral("local_test") && source.enabled)
+            QVERIFY(registry.setEnabled(source.id, false));
+    }
+    QCOMPARE(registry.enabledSources().size(), 1);
+
+    HttpClient http;
+    SearchCoordinator coordinator(&registry, &http);
+
+    QVector<MediaItem> items;
+    QStringList errors;
+    bool finished = false;
+    connect(&coordinator, &SearchCoordinator::searchSucceeded, this,
+            [&items, &errors](const QVector<MediaItem> &result, int,
+                              const QStringList &failedSources) {
+                items = result;
+                errors = failedSources;
+            });
+    connect(&coordinator, &SearchCoordinator::searchFinished, this,
+            [&finished] { finished = true; });
+
+    coordinator.search(QStringLiteral("庆余年 第二季 4K"), 5, SearchScope::Music);
+    QTRY_VERIFY_WITH_TIMEOUT(finished, 5000);
+
+    QCOMPARE(searchCount, 2);
+    QCOMPARE(server.requests.size(), 2);
+    QCOMPARE(items.size(), 1);
+    QVERIFY(errors.isEmpty());
+
+    const QString firstPath = QUrl::fromPercentEncoding(server.requests.at(0).path);
+    const QString retryPath = QUrl::fromPercentEncoding(server.requests.at(1).path);
+    // 第一轮保留季限定、去掉 4K；第二轮才降级到只有片名。
+    QVERIFY2(firstPath.contains(QStringLiteral("第二季")), qPrintable(firstPath));
+    QVERIFY2(!firstPath.contains(QStringLiteral("4K"), Qt::CaseInsensitive),
+             qPrintable(firstPath));
+    QVERIFY2(retryPath.contains(QStringLiteral("庆余年")), qPrintable(retryPath));
+    QVERIFY2(!retryPath.contains(QStringLiteral("第二季")), qPrintable(retryPath));
 }
 
 void IntegrationTest::maccmsAbortClosesInflightRequest()
