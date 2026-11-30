@@ -49,6 +49,11 @@ void setPlaybackVolume(int percent);
 int playbackMode();                ///< 对应 PlaybackController::Mode
 void setPlaybackMode(int mode);
 
+/// 播放影视时向 Windows 申请阻止空闲熄屏/睡眠；默认开启。
+/// 只影响本进程，不改系统电源计划；暂停、最小化和退出时自动释放。
+bool preventDisplaySleepDuringVideo();
+void setPreventDisplaySleepDuringVideo(bool enabled);
+
 /// 上次退出时正在播放的条目，用于下次启动默认选中。
 /// type 为 -1 表示没有记录；identity 是 mediaIdentity() 的结果，
 /// 比行号稳定：列表重排或插入新条目后仍能找回原条目。

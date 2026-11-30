@@ -70,6 +70,8 @@ qt_add_library(mvp_core STATIC
     src/util/PlaylistSniffer.cpp
     src/util/SecretStore.h
     src/util/SecretStore.cpp
+    src/util/ScreenWakeGuard.h
+    src/util/ScreenWakeGuard.cpp
     src/util/TimeFormat.h
     src/util/TimeFormat.cpp
     src/util/TransferRate.h

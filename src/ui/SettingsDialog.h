@@ -66,6 +66,7 @@ private:
     QCheckBox *m_removePlaybackCache = nullptr;
     QCheckBox *m_sidebarAutoHide = nullptr;
     QCheckBox *m_controlsAutoHide = nullptr;
+    QCheckBox *m_preventDisplaySleep = nullptr;
     UpdateSettingsWidget *m_updateWidget = nullptr;
     /// 共享更新会话由主窗口传入；为空时（测试或旧调用）本对话框自己建一个。
     UpdateSession *m_updateSession = nullptr;

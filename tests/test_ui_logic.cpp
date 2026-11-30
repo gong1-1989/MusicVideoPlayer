@@ -10,6 +10,7 @@
 #include "net/SearchCoordinator.h"
 #include "net/SourceRegistry.h"
 #include "settings/AppSettings.h"
+#include "util/ScreenWakeGuard.h"
 #include "ui/LyricsController.h"
 #include "ui/ListMetrics.h"
 #include "ui/PanelOverlayController.h"
@@ -125,6 +126,7 @@ private slots:
     void listPageSizeFollowsViewport();
     void sidebarDockReopensOnRightWithoutStaleHeight();
     void searchResultsKeepPageAcrossIncrementalUpdate();
+    void screenWakePolicyFollowsVideoPlaybackAndWindowState();
     void statusPresenterPrioritizesProgressAndError();
     void themeFontScaleChangesFixedPixelSizes();
     void userThemeJsonIsDiscoveredAndRemoved();
@@ -467,6 +469,41 @@ void UiLogicTest::searchResultsKeepPageAcrossIncrementalUpdate()
 
     emit coordinator.searchSucceeded(QVector<MediaItem>(), 0, QStringList());
     QVERIFY(statusSpy.last().at(0).toString().contains(QStringLiteral("缩短关键词")));
+}
+
+void UiLogicTest::screenWakePolicyFollowsVideoPlaybackAndWindowState()
+{
+    MediaItem video;
+    video.type = MediaType::Video;
+    video.title = QStringLiteral("测试影片");
+    video.url = QUrl(QStringLiteral("https://example.com/movie.m3u8"));
+
+    MediaItem music = video;
+    music.type = MediaType::Music;
+    music.url = QUrl(QStringLiteral("https://example.com/song.mp3"));
+
+    // 只有“开关开启 + 窗口可见 + 正在播放 + 影视条目”同时满足才申请。
+    QVERIFY(ScreenWakeGuard::shouldHold(video, QMediaPlayer::PlayingState, true, true));
+    QVERIFY(!ScreenWakeGuard::shouldHold(video, QMediaPlayer::PausedState, true, true));
+    QVERIFY(!ScreenWakeGuard::shouldHold(video, QMediaPlayer::StoppedState, true, true));
+    QVERIFY(!ScreenWakeGuard::shouldHold(video, QMediaPlayer::PlayingState, false, true));
+    QVERIFY(!ScreenWakeGuard::shouldHold(video, QMediaPlayer::PlayingState, true, false));
+    QVERIFY(!ScreenWakeGuard::shouldHold(music, QMediaPlayer::PlayingState, true, true));
+
+    MediaItem invalid = video;
+    invalid.url = QUrl();
+    QVERIFY(!ScreenWakeGuard::shouldHold(invalid, QMediaPlayer::PlayingState, true, true));
+
+#ifdef Q_OS_WIN
+    // 真正走一次 Windows API：申请成功后必须能幂等释放，避免测试只覆盖纯逻辑。
+    ScreenWakeGuard guard;
+    QVERIFY(guard.setActive(true));
+    QVERIFY(guard.isActive());
+    QVERIFY(guard.setActive(true));
+    QVERIFY(guard.isActive());
+    guard.setActive(false);
+    QVERIFY(!guard.isActive());
+#endif
 }
 
 void UiLogicTest::statusPresenterPrioritizesProgressAndError()
@@ -1375,13 +1412,17 @@ void UiLogicTest::settingsDialogMovesLayoutShortcutsAndConcurrency()
     QWidget *sourcesContent =
         dialog.findChild<QWidget *>(QStringLiteral("sources_content"));
     QCheckBox *sidebar = dialog.findChild<QCheckBox *>(QStringLiteral("checkbox_sidebar"));
+    QCheckBox *preventDisplaySleep =
+        dialog.findChild<QCheckBox *>(QStringLiteral("checkbox_preventDisplaySleep"));
     QComboBox *searchLimit =
         dialog.findChild<QComboBox *>(QStringLiteral("combo_searchLimit"));
     QVERIFY(basicContent != nullptr);
     QVERIFY(sourcesContent != nullptr);
     QVERIFY(sidebar != nullptr);
+    QVERIFY(preventDisplaySleep != nullptr);
     QVERIFY(searchLimit != nullptr);
     QVERIFY(basicContent->isAncestorOf(sidebar));
+    QVERIFY(basicContent->isAncestorOf(preventDisplaySleep));
     QVERIFY(sourcesContent->isAncestorOf(searchLimit));
 
     // 快捷键页直接嵌入表格，不再有“编辑快捷键…”按钮；行内也不再保留

@@ -218,6 +218,16 @@
             </layout>
            </item>
            <item>
+            <widget class="QCheckBox" name="checkbox_preventDisplaySleep">
+             <property name="text">
+              <string>播放视频时阻止屏幕关闭</string>
+             </property>
+             <property name="toolTip">
+              <string>只在影视播放期间向 Windows 申请保持显示器和系统唤醒；暂停、最小化或退出后自动释放。</string>
+             </property>
+            </widget>
+           </item>
+           <item>
             <widget class="QLabel" name="label_windowHint">
              <property name="objectName">
               <string>label_hint</string>

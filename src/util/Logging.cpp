@@ -80,6 +80,7 @@ QString moduleForCategory(const QString &category)
         {QStringLiteral("mvp.ui.playback"), QStringLiteral("播放界面")},
         {QStringLiteral("mvp.ui.settings"), QStringLiteral("设置界面")},
         {QStringLiteral("mvp.ui.sources"), QStringLiteral("源管理")},
+        {QStringLiteral("mvp.screenwake"), QStringLiteral("屏幕唤醒")},
     };
 
     if (category.isEmpty() || category == QStringLiteral("default")

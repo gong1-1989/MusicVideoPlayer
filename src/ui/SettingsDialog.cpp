@@ -162,6 +162,7 @@ void SettingsDialog::bindUi()
     m_removePlaybackCache = ui->checkbox_removePlaybackCache;
     m_sidebarAutoHide = ui->checkbox_sidebar;
     m_controlsAutoHide = ui->checkbox_controls;
+    m_preventDisplaySleep = ui->checkbox_preventDisplaySleep;
     m_sourcesLabel = ui->label_sources;
     m_sourcesButton = ui->btn_sources;
 
@@ -315,6 +316,7 @@ void SettingsDialog::loadValues()
 
     m_sidebarAutoHide->setChecked(AppSettings::sidebarAutoHide());
     m_controlsAutoHide->setChecked(AppSettings::controlsAutoHide());
+    m_preventDisplaySleep->setChecked(AppSettings::preventDisplaySleepDuringVideo());
 
     refreshSourcesLabel();
 }
@@ -448,6 +450,7 @@ void SettingsDialog::accept()
     AppSettings::setRemovePlaybackCacheAfterDownload(m_removePlaybackCache->isChecked());
     AppSettings::setSidebarAutoHide(m_sidebarAutoHide->isChecked());
     AppSettings::setControlsAutoHide(m_controlsAutoHide->isChecked());
+    AppSettings::setPreventDisplaySleepDuringVideo(m_preventDisplaySleep->isChecked());
     if (m_shortcutWidget != nullptr)
         AppShortcuts::storeBindings(m_shortcutWidget->bindings());
 

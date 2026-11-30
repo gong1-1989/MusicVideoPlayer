@@ -266,6 +266,7 @@ MainWindow::MainWindow(QWidget *parent)
     // 否则一次停止会整份保存两次。
     connect(m_player, &PlaybackController::currentItemChanged, this,
             [this](const MediaItem &item, int) {
+                updateScreenWakeState();
                 if (!m_pendingSearchPlayIdentity.isEmpty()
                     && mediaIdentity(item) != m_pendingSearchPlayIdentity) {
                     m_pendingSearchPlayIdentity.clear();
@@ -385,6 +386,7 @@ MainWindow::MainWindow(QWidget *parent)
             });
     connect(m_player, &PlaybackController::playbackStateChanged, this,
             [this](QMediaPlayer::PlaybackState state) {
+                updateScreenWakeState();
                 if (m_musicVisual != nullptr)
                     m_musicVisual->setPlaying(state == QMediaPlayer::PlayingState);
                 if (m_status == nullptr)
@@ -461,6 +463,8 @@ MainWindow::MainWindow(QWidget *parent)
         m_panels->applyVisibility();
         m_lyrics->refreshHighlight();
         rebuildShortcuts();
+        // 阻止熄屏开关可能在设置页被关掉，必须立即撤销当前系统请求。
+        updateScreenWakeState();
         // 下载设置里的“同时下载数量”可能刚被改成固定路数或智能推荐；
         // 运行中的任务不打断，只让调度器按新上限补拉/停拉排队任务。
         m_downloads->applyDownloadConcurrency();
@@ -786,6 +790,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     // 全屏是独立顶层窗；不先退出，主窗关闭后进程可能被它拉住不退出。
     if (m_fullscreen != nullptr)
         m_fullscreen->exitFullScreen();
+    m_screenWake.setActive(false);
     m_player->stop();
     // 临时条目不会写入播放列表，退出后没有再次命中的可能。先关掉流转代理，
     // 释放它对 media-cache 文件的长期句柄，再按模型里的 previewOnly 条目
@@ -808,6 +813,25 @@ void MainWindow::showEvent(QShowEvent *event)
         QTimer::singleShot(0, this, &MainWindow::clampToAvailableScreen);
         QTimer::singleShot(0, this, &MainWindow::applySavedSidebarWidth);
     }
+    updateScreenWakeState();
+}
+
+void MainWindow::changeEvent(QEvent *event)
+{
+    QMainWindow::changeEvent(event);
+    if (event->type() == QEvent::WindowStateChange)
+        updateScreenWakeState();
+}
+
+void MainWindow::updateScreenWakeState()
+{
+    const bool enabled = AppSettings::preventDisplaySleepDuringVideo();
+    const bool windowVisible = isVisible() && !isMinimized();
+    const MediaItem current = m_player->currentItem();
+    const QMediaPlayer::PlaybackState state =
+        m_player->mediaPlayer() != nullptr ? m_player->mediaPlayer()->playbackState()
+                                           : QMediaPlayer::StoppedState;
+    m_screenWake.setActive(ScreenWakeGuard::shouldHold(current, state, windowVisible, enabled));
 }
 
 void MainWindow::clampToAvailableScreen()

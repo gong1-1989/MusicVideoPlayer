@@ -5,6 +5,7 @@
 
 #include "core/PlaybackController.h"
 #include "media/MediaItem.h"
+#include "util/ScreenWakeGuard.h"
 
 #include <QMainWindow>
 #include <QStringList>
@@ -28,6 +29,7 @@ class SourceRegistry;
 class HttpClient;
 class MediaPageResolver;
 class QCloseEvent;
+class QEvent;
 class QMoveEvent;
 class QResizeEvent;
 class QShowEvent;
@@ -70,6 +72,8 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
     /// @brief 首次显示后夹回屏幕可用区，并按需恢复上次几何。
     void showEvent(QShowEvent *event) override;
+    /// @brief 最小化/恢复时同步释放或重新申请阻止熄屏。
+    void changeEvent(QEvent *event) override;
 
 private slots:
     void on_btn_fullscreen_clicked();
@@ -77,6 +81,8 @@ private slots:
     void on_btn_downloads_clicked();
 
 private:
+    /// @brief 按当前条目、播放状态和窗口可见性更新系统阻止熄屏请求。
+    void updateScreenWakeState();
     /// @brief 连接播放器、列表、界面控件之间的信号槽。
     void setupConnections();
     /// @brief 打开（或前置）独立搜索窗口。
@@ -135,6 +141,8 @@ private:
     UpdateSession *m_updateSession = nullptr;
     UpdateController *m_update = nullptr;
     PlaybackController *m_player;
+    /// 影视播放期间向 Windows 申请阻止熄屏；随状态/最小化/退出自动升降。
+    ScreenWakeGuard m_screenWake;
     PlaylistController *m_playlists = nullptr;
     /// 底部状态文字的优先级调度：错误 > 缓存/下载进度 > 操作通知 > 播放状态。
     StatusPresenter *m_status = nullptr;

@@ -29,6 +29,7 @@ const char kWindowPreset[] = "ui/windowPreset";
 const char kGeometry[] = "ui/geometry";
 const char kVolume[] = "playback/volume";
 const char kMode[] = "playback/mode";
+const char kPreventDisplaySleep[] = "playback/preventDisplaySleep";
 const char kLastItemType[] = "playback/lastItemType";
 const char kLastItemIdentity[] = "playback/lastItemIdentity";
 const char kSearchLimit[] = "search/limit";
@@ -291,6 +292,18 @@ int playbackMode()
 void setPlaybackMode(int mode)
 {
     settings().setValue(QLatin1String(kMode), qBound(0, mode, 2));
+}
+
+/// @brief 播放影视时是否阻止 Windows 空闲熄屏/睡眠。
+/// @return 默认开启；旧配置没有该键时保持原有系统省电行为之外的新默认。
+bool preventDisplaySleepDuringVideo()
+{
+    return settings().value(QLatin1String(kPreventDisplaySleep), true).toBool();
+}
+
+void setPreventDisplaySleepDuringVideo(bool enabled)
+{
+    settings().setValue(QLatin1String(kPreventDisplaySleep), enabled);
 }
 
 /// @brief 上次退出时正在播放的条目类型。
