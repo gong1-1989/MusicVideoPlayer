@@ -66,7 +66,7 @@ $env:PATH = 'D:\Qt\6.10.1\mingw_64\bin;' + $env:PATH
 
 ## 下载
 
-- 下载队列最多同时运行 2 个任务，其余暂停排队；程序退出时活动任务转为暂停，下次启动自动续传。
+- 下载队列默认使用智能并发：按 CPU 核数与当前网络推荐路数，智能上限 4 路；用户可在设置中固定为 1–10 路。其余任务暂停排队，程序退出时活动任务转为暂停，下次启动自动续传。
 - 半成品使用 `.mvpdownload`；同名最终文件、半成品或 HLS `.ts` 中间文件被占用时，自动改用 `(1)`、`(2)` 等后缀，避免互相覆盖。
 - 默认下载目录是系统“下载”下的 `MusicVideoPlayer`，音乐、影视分别落到 `音乐`、`影视` 子目录，可在系统设置里修改根目录。
 - 单个下载任务默认超过 8 GB 停止，可在设置里改为 2/4/8/16 GB；配置键允许 512 MB–64 GB。
@@ -81,14 +81,14 @@ $env:PATH = 'D:\Qt\6.10.1\mingw_64\bin;' + $env:PATH
 - 也可以用 `resources/ui-icons.json` 精确指定文件，相对路径按 exe 目录解析，例如 `{"play":"resources/icons/custom/play.png","pause":"resources/icons/custom/pause.png"}`。
 - 主题支持用户自定义：`resources/themes/` 下每对 `xxx.json + xxx.qss` 就是一个主题，JSON 写明 id、显示名、QSS 文件名和自绘控件颜色；新增主题重开设置页即可在下拉框里看到，改 `dark.qss`/`light.qss` 可直接覆盖内置主题。字段格式、颜色写法与 QSS 注意点在 `resources/README.md`。
 - 系统设置里的“字体大小”是真实像素字号：10/11/12/13/14/15/16/18/20 px，默认 13 px；配置文件允许 9–20 px。列表、设置页和音乐动感视图会一起调整。
-- 系统设置已改为分页：`基本设置`（外观、窗口）、`播放与布局`（布局、播放与搜索、下载目录、缓存清理、快捷键）、`搜索源管理`、`更新`（预留占位）、`系统信息`。设置页不再使用双列自适应排版。
+- 系统设置已改为分页：`基本设置`（外观、窗口）、`播放与布局`（布局、播放与搜索、下载目录、缓存清理、快捷键）、`搜索源管理`、`更新`（检查更新、下载进度、更新说明、缓存清理）、`系统信息`。设置页不再使用双列自适应排版。
 - 全屏窗口拥有自己的窗口级快捷键，和主窗共用同一套用户绑定；全屏时 `Space` 播放/暂停等快捷键仍可用，退出全屏后自动释放。
 
 ## 搜索源
 
 `Data/sources.json` 是配置驱动的源列表：
 
-- 内置源只保留网易云音乐、大米星球、Audius 音乐三个长期可用源；旧版 `itunes`、`radio_browser`、`ccmixter`、`web_studioslob`、`movie_example` 会在加载时自动清理。
+- 预置源以 `Data/sources.json` 中的实际列表为准，包含网易云音乐、大米星球、Audius 音乐，以及 360、百度、豪华、红牛、最大、无尽、金鹰备用、量子备用等网页影视源；`itunes`、`ccmixter`、`radio_browser`、`radio_browser_bytag` 作为默认关闭的音乐候选源保留。旧版 `web_studioslob`、`movie_example` 会在加载时自动清理。
 - `kind=config`：HTTP 接口，按 `itemsPath` / `fields` 取字段，可选 `detailUrl` 做二次解析
 - `kind=builtin`：内置解析器（当前为 maccms 网页源）
 - `kind=external`：调用本机外部程序，默认关闭，需要显式开启

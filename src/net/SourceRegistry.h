@@ -6,8 +6,8 @@
 #include <QObject>
 #include <QVector>
 
-/// 搜索源仓库：优先使用 Data/sources.json，安装目录不可写时退回用户数据目录。
-/// 首次运行写入预置源，之后完全由用户增删改。
+/// 搜索源仓库：固定读写程序目录 Data/sources.json；目录不可写时 load/save
+/// 直接失败，不回退用户 AppData。首次运行写入预置源，之后完全由用户增删改。
 class SourceRegistry : public QObject
 {
     Q_OBJECT

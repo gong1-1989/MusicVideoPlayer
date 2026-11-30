@@ -208,7 +208,13 @@ bool DownloadManager::isPathOwnedByAnyJob(const QString &path) const
 /// @brief 新建下载任务并入队。
 /// @param item 媒体条目。
 /// @param url 下载地址。
-/// @param kind 下载类型（直链/HLS 等）。
+/// @param headers 下载请求头；Cookie/Referer 等由调用方按源配置补齐。
+/// @param filePath 最终文件路径；同名冲突由队列统一分配序号。
+/// @param hls 是否按 HLS 分片链路处理。
+/// @param maxBytes 单任务体积上限；0 表示使用 NetLimits::kDownloadBytes。
+/// @param queuedPath 输出实际排队路径，可为空。
+/// @param alreadyQueued 输出是否命中已有任务，可为空。
+/// @param seed 可选的播放缓存前缀，用于从已完成分片继续。
 /// @return 新任务 id；重复任务或路径冲突时返回空。
 QString DownloadManager::enqueue(const MediaItem &item, const QUrl &url,
                                  const QHash<QString, QString> &headers,
