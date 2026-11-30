@@ -673,10 +673,22 @@ void SearchPanelController::setupDiscoveryFeatures()
             m_contentFilter->setItemData(2, tr("只显示试听片段"), Qt::ToolTipRole);
             m_contentFilter->setItemData(3, tr("只显示电台节目"), Qt::ToolTipRole);
 
+            // 影视搜索经常把同一部剧的多集拆成多条；合集/单条筛选让用户
+            // 可以只看能整组加入列表的合集，或只看零散单条。
+            m_collectionFilter = makeCombo(QStringLiteral("combo_searchCollection"));
+            m_collectionFilter->addItem(tr("结果:全部"), QString());
+            m_collectionFilter->addItem(tr("合集"), QStringLiteral("collection"));
+            m_collectionFilter->addItem(tr("单条"), QStringLiteral("single"));
+            m_collectionFilter->setItemData(1, tr("只显示多集合集，单集仍保留在合集内"),
+                                            Qt::ToolTipRole);
+            m_collectionFilter->setItemData(2, tr("只显示不属于多集合集的单条结果"),
+                                            Qt::ToolTipRole);
+
             filterLayout->addWidget(m_typeFilter, 0, 0);
             filterLayout->addWidget(m_qualityFilter, 0, 1);
             filterLayout->addWidget(m_sourceFilter, 1, 0, 1, 2);
-            filterLayout->addWidget(m_contentFilter, 2, 0, 1, 2);
+            filterLayout->addWidget(m_contentFilter, 2, 0);
+            filterLayout->addWidget(m_collectionFilter, 2, 1);
             filterLayout->setColumnStretch(0, 1);
             filterLayout->setColumnStretch(1, 1);
             if (m_ui.filterHost != nullptr) {
@@ -695,6 +707,8 @@ void SearchPanelController::setupDiscoveryFeatures()
             connect(m_qualityFilter, &QComboBox::currentIndexChanged, this,
                     [this] { applyFilters(); });
             connect(m_contentFilter, &QComboBox::currentIndexChanged, this,
+                    [this] { applyFilters(); });
+            connect(m_collectionFilter, &QComboBox::currentIndexChanged, this,
                     [this] { applyFilters(); });
         }
     }
@@ -862,8 +876,14 @@ void SearchPanelController::applyFilters(bool resetPage)
     const QString quality = m_qualityFilter->currentData().toString();
     const QString content =
         m_contentFilter != nullptr ? m_contentFilter->currentData().toString() : QString();
+    const QString collection =
+        m_collectionFilter != nullptr ? m_collectionFilter->currentData().toString()
+                                      : QString();
 
-    m_filteredResults.clear();
+    // 先做无形态筛选，再统计每个合集键在当前筛选下还剩多少集。
+    // 否则用户再按品质筛掉大部分集数后，只剩 1 集的合集会被误判成“单条”。
+    QVector<MediaItem> base;
+    base.reserve(m_results.size());
     for (const MediaItem &item : std::as_const(m_results)) {
         if (typeValue >= 0 && int(item.type) != typeValue)
             continue;
@@ -879,7 +899,25 @@ void SearchPanelController::applyFilters(bool resetPage)
         } else if (!content.isEmpty() && item.streamScope != content) {
             continue;
         }
-        m_filteredResults.append(item);
+        base.append(item);
+    }
+
+    m_filteredResults.clear();
+    if (collection.isEmpty()) {
+        m_filteredResults = base;
+    } else {
+        QHash<QString, int> countByKey;
+        for (const MediaItem &item : std::as_const(base)) {
+            if (!item.collectionKey.isEmpty())
+                ++countByKey[item.collectionKey];
+        }
+        const bool wantCollection = collection == QLatin1String("collection");
+        for (const MediaItem &item : std::as_const(base)) {
+            const bool isCollection =
+                !item.collectionKey.isEmpty() && countByKey.value(item.collectionKey) > 1;
+            if (isCollection == wantCollection)
+                m_filteredResults.append(item);
+        }
     }
     // 分页按折叠后的展示行计算，否则一部 129 集的剧仍会占满十几页；
     // 展开用的原始条目留在 m_filteredResults/m_results 里。

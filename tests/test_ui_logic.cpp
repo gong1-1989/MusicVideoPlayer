@@ -327,6 +327,10 @@ void UiLogicTest::searchResultsKeepPageAcrossIncrementalUpdate()
     radio.url = QUrl(QStringLiteral("https://example.com/radio.mp3"));
 
     QVector<MediaItem> mixed = more;
+    // 两集同属一个合集，用来验证“合集/单条”筛选和折叠后的行数。
+    mixed[0].collectionKey = QStringLiteral("pack");
+    mixed[0].collectionTitle = QStringLiteral("测试合集");
+    mixed[1].collectionKey = QStringLiteral("pack");
     mixed.append(preview);
     mixed.append(radio);
     emit coordinator.searchSucceeded(mixed, 0, QStringList());
@@ -341,6 +345,21 @@ void UiLogicTest::searchResultsKeepPageAcrossIncrementalUpdate()
 
     contentFilter->setCurrentIndex(contentFilter->findData(QStringLiteral("complete")));
     QTRY_VERIFY_WITH_TIMEOUT(list.model()->rowCount() > 1, 1000);
+
+    // 合集筛选只留折叠后的合集行；单条筛选则把合集两集全部排除。
+    contentFilter->setCurrentIndex(0);
+    QComboBox *collectionFilter =
+        host.findChild<QComboBox *>(QStringLiteral("combo_searchCollection"));
+    QVERIFY(collectionFilter != nullptr);
+    QCOMPARE(collectionFilter->count(), 3);
+
+    collectionFilter->setCurrentIndex(collectionFilter->findData(QStringLiteral("collection")));
+    QTRY_COMPARE_WITH_TIMEOUT(list.model()->rowCount(), 1, 1000);
+    QVERIFY(title.text().contains(QStringLiteral("1 项")));
+
+    collectionFilter->setCurrentIndex(collectionFilter->findData(QStringLiteral("single")));
+    QTRY_VERIFY_WITH_TIMEOUT(list.model()->rowCount() > 1, 1000);
+    QVERIFY(title.text().contains(QStringLiteral("显示 16")));
 }
 
 void UiLogicTest::statusPresenterPrioritizesProgressAndError()
