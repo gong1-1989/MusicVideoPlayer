@@ -2,8 +2,10 @@
 #define DOWNLOADMANAGER_H
 
 #include "download/DownloadJob.h"
+#include "download/DownloadRateLimiter.h"
 #include "util/TransferRate.h"
 
+#include <QDateTime>
 #include <QHash>
 #include <QObject>
 #include <QPointer>
@@ -71,6 +73,21 @@ public:
     /// 设置同时下载上限；范围 1..10，已在运行的任务不会被打断，
     /// 调高后立即补拉排队任务，调低后等活跃数自然回落。
     void setMaxConcurrentDownloads(int max);
+
+    /// 全局下载限速（字节/秒）；0 表示不限速。所有 DownloadTask 共用。
+    void setSpeedLimitBytesPerSecond(qint64 bytesPerSecond);
+    qint64 speedLimitBytesPerSecond() const { return m_rateLimiter.bytesPerSecond(); }
+    /// 按 id 把队列任务移动到 beforeId 之前；beforeId 为空时放到未完成队列末尾。
+    /// 只调整排队顺序，不打断正在下载的任务。
+    bool moveJobs(const QStringList &ids, const QString &beforeId);
+    /// 批量暂停/继续/移除；返回实际生效数量。
+    int pauseJobs(const QStringList &ids);
+    int resumeJobs(const QStringList &ids);
+    int removeJobs(const QStringList &ids);
+    /// 给选中任务设置最早开始时间；已完成的忽略，正在下载的先暂停。
+    int scheduleJobs(const QStringList &ids, const QDateTime &startAt);
+    /// 清除计划时间，任务回到普通暂停队列，由并发槽位决定何时启动。
+    int clearSchedules(const QStringList &ids);
     bool isEmpty() const { return m_jobs.isEmpty(); }
 
     void resumePending();
@@ -147,6 +164,8 @@ private:
     /// 下载目录里还在持续产生缓存。
     void cleanLegacyDownloadCaches();
     void pumpQueue();
+    /// 重新计算最近一条计划任务的到期时间，并启动一次性定时器。
+    void armScheduleTimer();
     void startJob(const QString &id);
     bool startCacheCopy(const QString &id, const QString &sourcePath);
     void startRemux(const QString &id);
@@ -189,6 +208,8 @@ private:
     QHash<QString, TransferRate> m_speedStates;
     QTimer *m_chunkCopyTimer = nullptr;
     QTimer *m_cacheCleanupTimer = nullptr;
+    QTimer *m_scheduleTimer = nullptr;
+    DownloadRateLimiter m_rateLimiter;
     QString m_statePath;
     /// 同时下载路数；默认保持旧的 2 路，启动后由下载控制器按设置覆盖。
     int m_maxConcurrentDownloads = 2;

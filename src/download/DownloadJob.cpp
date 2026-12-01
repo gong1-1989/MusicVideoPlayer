@@ -67,6 +67,9 @@ QString DownloadJob::statusText() const
     case Status::Downloading:
         return message.isEmpty() ? QStringLiteral("正在下载") : message;
     case Status::Paused:
+        if (scheduledAt.isValid() && scheduledAt > QDateTime::currentDateTime())
+            return QObject::tr("等待计划下载 %1")
+                .arg(scheduledAt.toString(QStringLiteral("MM-dd HH:mm")));
         return message.isEmpty() ? QStringLiteral("已暂停，等待续传") : message;
     case Status::Completed:
         return message.isEmpty() ? QStringLiteral("下载完成") : message;
@@ -154,6 +157,8 @@ QJsonObject DownloadJob::toJson() const
     object.insert(QStringLiteral("message"), storedMessage);
     object.insert(QStringLiteral("createdAt"), createdAt.toString(Qt::ISODate));
     object.insert(QStringLiteral("completedAt"), completedAt.toString(Qt::ISODate));
+    if (scheduledAt.isValid())
+        object.insert(QStringLiteral("scheduledAt"), scheduledAt.toString(Qt::ISODate));
 
     if (!headers.isEmpty()) {
         QJsonObject headersObject;
@@ -243,6 +248,9 @@ bool DownloadJob::fromJson(const QJsonObject &object, DownloadJob *job, QString 
                               Qt::ISODate);
     parsed.completedAt =
         QDateTime::fromString(object.value(QStringLiteral("completedAt")).toString(),
+                              Qt::ISODate);
+    parsed.scheduledAt =
+        QDateTime::fromString(object.value(QStringLiteral("scheduledAt")).toString(),
                               Qt::ISODate);
 
     const QJsonObject headers = object.value(QStringLiteral("headers")).toObject();

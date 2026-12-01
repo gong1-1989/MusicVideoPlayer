@@ -1606,9 +1606,11 @@ void PlaylistController::removeRowsBatch(MediaType type, QVector<int> rows)
 }
 
 /// @brief 把当前选中条目提交下载。
+/// @param type 列表类型。
+/// @param missingOnly 只提交还没有本地副本的条目；本地条目始终跳过，
+///        该参数用于区分“只下缺失集”入口与普通批量下载的文案。
 /// @note 视频分组按剧提交给整组下载队列，保持同一目录；未分组条目逐条提交。
-///       本地条目没有再次下载的意义，只统计跳过数量。
-void PlaylistController::downloadSelectedItems(MediaType type)
+void PlaylistController::downloadSelectedItems(MediaType type, bool missingOnly)
 {
     PlaylistModel *model = modelFor(type);
     const QVector<int> rows = selectedSourceRows(type);
@@ -1652,15 +1654,19 @@ void PlaylistController::downloadSelectedItems(MediaType type)
         emit downloadRequested(item);
 
     if (submitted == 0) {
-        emit statusMessage(tr("选中的 %1 个条目都已是本地文件，无需下载").arg(localSkipped));
+        emit statusMessage(localSkipped > 0
+                               ? tr("选中的 %1 个条目都已有本地副本，没有缺失集需要下载")
+                                     .arg(localSkipped)
+                               : tr("选中的条目没有可下载的在线地址"));
         return;
     }
     if (localSkipped > 0) {
-        emit statusMessage(tr("已提交 %1 个下载任务；%2 个本地条目已跳过")
+        emit statusMessage(tr("已提交 %1 个下载任务；%2 个已有本地副本的条目已跳过")
                                .arg(submitted)
                                .arg(localSkipped));
     } else {
-        emit statusMessage(tr("已提交 %1 个下载任务").arg(submitted));
+        emit statusMessage(missingOnly ? tr("已提交 %1 个缺失集下载任务").arg(submitted)
+                                       : tr("已提交 %1 个下载任务").arg(submitted));
     }
 }
 
@@ -1738,6 +1744,18 @@ void PlaylistController::showContextMenu(MediaType type, QAbstractItemView *view
             ++onlineSelected;
     }
 
+    int missingGroup = 0;
+    if (isVideoGroup) {
+        const QVector<int> groupRows =
+            m_videoTreeModel->sourceRowsForGroup(selectedGroupKey);
+        for (int row : groupRows) {
+            if (row < 0 || row >= model->rowCount())
+                continue;
+            if (model->itemAt(row).online)
+                ++missingGroup;
+        }
+    }
+
     QMenu menu(view);
     if (m_dirty) {
         // 保存失败后修改还在，这里给一个明确的恢复入口，而不是让用户重做操作。
@@ -1748,6 +1766,7 @@ void PlaylistController::showContextMenu(MediaType type, QAbstractItemView *view
     QAction *playAction = nullptr;
     QAction *downloadAction = nullptr;
     QAction *downloadCollectionAction = nullptr;
+    QAction *downloadMissingCollectionAction = nullptr;
     QAction *downloadSelectionAction = nullptr;
     QAction *savePreviewAction = nullptr;
     QAction *removeAction = nullptr;
@@ -1756,8 +1775,10 @@ void PlaylistController::showContextMenu(MediaType type, QAbstractItemView *view
     const int selectedRow = sourceRowForIndex(type, index);
     if (massSelection) {
         if (onlineSelected > 0) {
-            downloadSelectionAction =
-                menu.addAction(tr("下载选中（%1 个在线条目）").arg(onlineSelected));
+            downloadSelectionAction = menu.addAction(
+                type == MediaType::Video
+                    ? tr("只下缺失集（%1 集）").arg(onlineSelected)
+                    : tr("仅下未下载条目（%1 首）").arg(onlineSelected));
         }
         removeSelectionAction = menu.addAction(tr("移除选中（%1 个条目）").arg(selectedRows.size()));
         menu.addSeparator();
@@ -1771,6 +1792,13 @@ void PlaylistController::showContextMenu(MediaType type, QAbstractItemView *view
         // 网络直链和试听条目出现。
         if (isVideoGroup) {
             downloadCollectionAction = menu.addAction(tr("下载全集到本地"));
+            if (missingGroup > 0) {
+                // 只提交 online 的剧集，已下载到本地的不再重复入队。
+                downloadMissingCollectionAction =
+                    menu.addAction(tr("只下缺失集（%1 / %2 集）")
+                                       .arg(missingGroup)
+                                       .arg(selectedGroupSize));
+            }
         } else if (selectedItem.online) {
             downloadAction = menu.addAction(tr("下载到本地…"));
             menu.addSeparator();
@@ -1830,9 +1858,25 @@ void PlaylistController::showContextMenu(MediaType type, QAbstractItemView *view
     };
 
     if (chosen == downloadSelectionAction) {
-        downloadSelectedItems(type);
+        downloadSelectedItems(type, true);
     } else if (chosen == removeSelectionAction) {
         removeSelectedRows(type);
+    } else if (chosen == downloadMissingCollectionAction) {
+        // 菜单打开期间下载可能已完成；按分组 key 重新取当前剧集，只保留在线条目。
+        const QVector<int> rows = m_videoTreeModel->sourceRowsForGroup(selectedGroupKey);
+        QVector<MediaItem> items;
+        items.reserve(rows.size());
+        for (int row : rows) {
+            if (row >= 0 && row < model->rowCount()) {
+                const MediaItem item = model->itemAt(row);
+                if (item.online)
+                    items.append(item);
+            }
+        }
+        if (items.isEmpty())
+            emit statusMessage(tr("该剧集没有缺失集需要下载"));
+        else
+            emit downloadCollectionRequested(items);
     } else if (chosen == downloadCollectionAction) {
         // 树在菜单打开期间可能因下载完成而重建，按分组 key 重新取一次当前剧集，
         // 不能沿用点击时的行号快照。

@@ -4,6 +4,7 @@
 #include "util/Logging.h"
 
 #include "core/FileNameUtils.h"
+#include "download/DownloadRateLimiter.h"
 #include "media/MediaItem.h"
 #include "net/HttpClient.h"
 #include "net/NetLimits.h"
@@ -64,6 +65,17 @@ DownloadTask::DownloadTask(HttpClient *http,
     , m_filePath(filePath)
     , m_headers(headers)
 {
+    m_rateTimer = new QTimer(this);
+    m_rateTimer->setSingleShot(true);
+    connect(m_rateTimer, &QTimer::timeout, this, [this] {
+        if (m_done)
+            return;
+        QNetworkReply *reply = m_rateReply.data();
+        m_rateReply = nullptr;
+        if (reply == nullptr || reply != m_reply.data())
+            return;
+        writeReplyData(reply);
+    });
 }
 
 /// @brief 无自定义头的便捷启动入口。
@@ -683,8 +695,12 @@ void DownloadTask::beginDirectMediaReply(QNetworkReply *reply,
     // 不能拿它当文件头；否则无媒体后缀的合法续传会被误判成网页。
     m_verifyMediaMagic = m_bytesWritten == 0 && verifyByContentType;
 
+    // 限速时只读 64KB/次；限制 Qt 自身缓冲，避免网络继续把整段塞进内存。
+    reply->setReadBufferSize(256 * 1024);
     connect(reply, &QNetworkReply::readyRead, this, [this, reply] {
-        if (!m_done)
+        // 只接受当前直链响应的数据；换线/重试后旧响应的排队信号不能
+        // 继续写进新文件。
+        if (!m_done && reply == m_reply.data())
             writeReplyData(reply);
     });
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
@@ -1119,6 +1135,7 @@ void DownloadTask::startSegmentRequest(const HlsDownloadSession::Segment &segmen
         }
 
         self->m_reply = reply;
+        reply->setReadBufferSize(256 * 1024);
         if (!HttpClient::isHttpSuccess(reply)) {
             const QString error = HttpClient::describeError(reply);
             // 上游 CDN 偶发 502/503/429 或连接超时，后台整段缓存不应因此
@@ -1361,7 +1378,7 @@ void DownloadTask::onSegmentFinished(QNetworkReply *reply)
         return;
     }
 
-    writeReplyData(reply);
+    writeReplyData(reply, true);
     m_reply = nullptr;
     reply->deleteLater();
 
@@ -1408,7 +1425,7 @@ void DownloadTask::onDirectFinished(QNetworkReply *reply)
         return;
     }
 
-    writeReplyData(reply);
+    writeReplyData(reply, true);
     m_reply = nullptr;
     reply->deleteLater();
 
@@ -1486,12 +1503,25 @@ bool DownloadTask::writeDecryptedSegment(const HlsDownloadSession::Segment &segm
 /// @brief 把当前可读字节写入临时文件并上报进度。
 /// @note 超过上限时只写入剩余额度再失败，使临时文件停在真实上限而非丢掉整块；
 ///       HLS 只在完整分片边界发 checkpoint，普通下载的检查点最多每秒一次。
-void DownloadTask::writeReplyData(QNetworkReply *reply)
+void DownloadTask::writeReplyData(QNetworkReply *reply, bool drain)
 {
     if (reply == nullptr || m_file == nullptr)
         return;
 
-    const QByteArray chunk = reply->readAll();
+    qint64 allowance = 64 * 1024;
+    int retryAfterMs = 0;
+    if (!drain && m_rateLimiter != nullptr)
+        allowance = m_rateLimiter->take(allowance, &retryAfterMs);
+    if (!drain && m_rateLimiter != nullptr && allowance <= 0) {
+        scheduleRateRetry(reply, retryAfterMs);
+        return;
+    }
+    // 首次落盘要做文件头魔数判断；极低速档下不能让 1 字节配额把魔数截断。
+    if (m_verifyMediaMagic && allowance < 512)
+        allowance = 512;
+
+    const QByteArray chunk =
+        (drain || m_rateLimiter == nullptr) ? reply->readAll() : reply->read(allowance);
     if (chunk.isEmpty())
         return;
 
@@ -1528,6 +1558,8 @@ void DownloadTask::writeReplyData(QNetworkReply *reply)
         m_hls.segmentCipher.append(chunk);
         m_hls.segmentBytes += chunk.size();
         emit progress(m_hls.segmentIndex, m_hls.segments.size());
+        if (!drain && m_rateLimiter != nullptr && reply->bytesAvailable() > 0)
+            scheduleRateRetry(reply, retryAfterMs);
         return;
     }
 
@@ -1565,7 +1597,22 @@ void DownloadTask::writeReplyData(QNetworkReply *reply)
 
     if (chunk.size() > remaining) {
         fail(tr("文件超过 %1 MB 上限，已停止下载").arg(m_maxBytes / (1024 * 1024)));
+        return;
     }
+    // 限速读法每次只取 64KB；缓冲区仍有数据时必须继续排空，
+    // 否则 QNetworkReply 不会再发 readyRead，下载会卡在半途。
+    if (!drain && m_rateLimiter != nullptr && reply->bytesAvailable() > 0)
+        scheduleRateRetry(reply, retryAfterMs);
+}
+
+/// @brief 没有限速令牌时延迟再读，避免把整个响应一次性读进内存。
+void DownloadTask::scheduleRateRetry(QNetworkReply *reply, int delayMs)
+{
+    if (m_done || reply == nullptr || m_rateTimer == nullptr)
+        return;
+    m_rateReply = reply;
+    if (!m_rateTimer->isActive())
+        m_rateTimer->start(qMax(1, delayMs));
 }
 
 /// @brief 确认 HLS 后把目标后缀改为对应容器（fMP4→mp4，TS→ts）。
@@ -1691,6 +1738,9 @@ void DownloadTask::fail(const QString &message, bool removePartial)
     // 两条 failed（集成测试已复现：字节超限时先报 Operation canceled）。
     m_done = true;
 
+    if (m_rateTimer != nullptr)
+        m_rateTimer->stop();
+    m_rateReply = nullptr;
     if (!m_reply.isNull()) {
         QNetworkReply *reply = m_reply.data();
         m_reply = nullptr;
@@ -1727,6 +1777,9 @@ void DownloadTask::stopForExit()
         return;
     m_done = true;
 
+    if (m_rateTimer != nullptr)
+        m_rateTimer->stop();
+    m_rateReply = nullptr;
     if (!m_reply.isNull()) {
         QNetworkReply *reply = m_reply.data();
         m_reply = nullptr;
@@ -1763,6 +1816,9 @@ void DownloadTask::cancel()
     // 与 fail() 同理：先置 done，避免 abort 同步触发的 finished 再报一次失败。
     m_done = true;
 
+    if (m_rateTimer != nullptr)
+        m_rateTimer->stop();
+    m_rateReply = nullptr;
     if (!m_reply.isNull()) {
         QNetworkReply *reply = m_reply.data();
         m_reply = nullptr;
@@ -1811,12 +1867,20 @@ void DownloadTask::setMaxBytes(qint64 bytes)
         m_maxBytes = bytes;
 }
 
+void DownloadTask::setRateLimiter(DownloadRateLimiter *limiter)
+{
+    m_rateLimiter = limiter;
+}
+
 /// @brief 正常收尾：置完成标记、发 finished 并延迟删除自身。
 void DownloadTask::finish()
 {
     if (m_done)
         return;
     m_done = true;
+    if (m_rateTimer != nullptr)
+        m_rateTimer->stop();
+    m_rateReply = nullptr;
     clearKeyMaterial();
     emit finished();
     deleteLater();

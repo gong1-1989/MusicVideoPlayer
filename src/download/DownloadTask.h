@@ -16,7 +16,9 @@
 #include <functional>
 
 class HttpClient;
+class DownloadRateLimiter;
 class QNetworkReply;
+class QTimer;
 
 /// 单个下载任务：先写 `.mvpdownload` 临时文件，完成后改名到最终路径。
 /// 普通地址支持 HTTP Range 续传；m3u8 会解析播放列表、顺序拉取分片并合并，
@@ -83,6 +85,8 @@ public:
     /// 单个文件允许落盘的最大字节数；默认 NetLimits::kDownloadBytes，
     /// 由调用方按设置页里的“单文件下载上限”覆盖。
     void setMaxBytes(qint64 bytes);
+    /// 全局限速器；为空表示不限速。任务只在实际写盘前取令牌。
+    void setRateLimiter(DownloadRateLimiter *limiter);
 
 signals:
     /// 普通下载是总字节数；HLS 合并是“已完成分片数 / 总分片数”
@@ -200,7 +204,9 @@ private:
     /// 只有可恢复的服务端/网络错误才重试；4xx、范围错误和内容错误直接失败。
     static bool isTransientSegmentError(QNetworkReply *reply);
     void onDirectFinished(QNetworkReply *reply);
-    void writeReplyData(QNetworkReply *reply);
+    void writeReplyData(QNetworkReply *reply, bool drain = false);
+    /// 当前没有限速令牌时，延迟重试读取；不读取会让 Qt 缓冲并回压 TCP。
+    void scheduleRateRetry(QNetworkReply *reply, int delayMs);
     bool writeDecryptedSegment(const HlsDownloadSession::Segment &segment);
     void fetchSegmentKey(const HlsDownloadSession::Segment &segment,
                          const std::function<void()> &ready);
@@ -234,6 +240,9 @@ private:
     bool switchToHlsFile();
 
     HttpClient *m_http;
+    DownloadRateLimiter *m_rateLimiter = nullptr;
+    QTimer *m_rateTimer = nullptr;
+    QPointer<QNetworkReply> m_rateReply;
     SegmentUrlMapper m_segmentUrlMapper;
     QUrl m_url;
     QUrl m_originUrl;

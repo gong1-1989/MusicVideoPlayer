@@ -74,6 +74,8 @@ struct DownloadJob
     QString message;
     QDateTime createdAt;
     QDateTime completedAt;
+    /// 用户指定的最早开始时间；空表示不限制。到期前 pumpQueue 不会拉起任务。
+    QDateTime scheduledAt;
 
     int percent() const;
     QString statusText() const;

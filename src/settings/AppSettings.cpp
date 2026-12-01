@@ -38,6 +38,7 @@ const char kSearchLimit[] = "search/limit";
 const char kSearchHistory[] = "search/history";
 const char kDownloadLimitMb[] = "download/limitMb";
 const char kDownloadConcurrency[] = "download/concurrency";
+const char kDownloadSpeedLimitKBps[] = "download/speedLimitKBps";
 const char kDownloadDir[] = "download/dir";
 const char kRemovePlaybackCacheAfterDownload[] = "download/removePlaybackCache";
 const char kSourceParserCommand[] = "search/sourceParser/command";
@@ -425,6 +426,21 @@ int downloadLimitMb()
 void setDownloadLimitMb(int limitMb)
 {
     settings().setValue(QLatin1String(kDownloadLimitMb), qBound(512, limitMb, 65536));
+}
+
+/// @brief 读取全局下载限速（KB/s）。
+/// @return 0 表示不限速；上限 1 GB/s，避免手工写入异常值。
+int downloadSpeedLimitKBps()
+{
+    const int value =
+        settings().value(QLatin1String(kDownloadSpeedLimitKBps), 0).toInt();
+    return qBound(0, value, 1024 * 1024);
+}
+
+void setDownloadSpeedLimitKBps(int limitKBps)
+{
+    settings().setValue(QLatin1String(kDownloadSpeedLimitKBps),
+                        qBound(0, limitKBps, 1024 * 1024));
 }
 
 /// @brief 读取默认下载根目录。

@@ -126,6 +126,8 @@ qt_add_library(mvp_core STATIC
     src/download/DownloadPaths.cpp
     src/download/DownloadManager.h
     src/download/DownloadManager.cpp
+    src/download/DownloadRateLimiter.h
+    src/download/DownloadRateLimiter.cpp
     src/download/MediaRemux.h
     src/download/MediaRemux.cpp
     src/cache/MediaCache.h

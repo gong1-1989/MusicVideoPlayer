@@ -33,6 +33,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHostAddress>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
@@ -313,6 +314,7 @@ private slots:
     void videoPositionRestoredAfterSwitch();
     void pageResolutionDoesNotReviveStoppedOrSwitchedPlayback();
     void pageResolutionCacheInvalidatesOnDemand();
+    void downloadQueueReorderBatchAndSchedule();
 
 private:
     QTemporaryDir m_tempDir;
@@ -5251,6 +5253,69 @@ void IntegrationTest::videoPositionRestoredAfterSwitch()
                             .arg(playlist.itemAt(0).positionMs)
                             .arg(savedPosition)));
     player.stop();
+}
+
+/// @brief 下载队列的内核回归：多选批量暂停/移除、拖拽重排和计划时间。
+/// @note 直接写 downloads.json 后构造管理器，避免依赖真实网络；所有任务
+///       pausedByUser=true，pumpQueue 不会自动拉起，便于稳定断言队列顺序。
+void IntegrationTest::downloadQueueReorderBatchAndSchedule()
+{
+    auto makeJob = [this](const QString &id, const QString &title) {
+        DownloadJob job;
+        job.id = id;
+        job.item.type = MediaType::Music;
+        job.item.title = title;
+        job.item.url = QUrl(QStringLiteral("https://example.invalid/%1.mp3").arg(id));
+        job.url = job.item.url;
+        job.filePath = m_tempDir.filePath(id + QStringLiteral(".mp3"));
+        job.status = DownloadJob::Status::Paused;
+        job.pausedByUser = true;
+        job.message = QStringLiteral("测试暂停");
+        job.createdAt = QDateTime::currentDateTime();
+        return job;
+    };
+
+    QJsonArray jobs;
+    jobs.append(makeJob(QStringLiteral("job-a"), QStringLiteral("A")).toJson());
+    jobs.append(makeJob(QStringLiteral("job-b"), QStringLiteral("B")).toJson());
+    jobs.append(makeJob(QStringLiteral("job-c"), QStringLiteral("C")).toJson());
+    QJsonObject root;
+    root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("jobs"), jobs);
+
+    QFile state(StoragePaths::dataFile(QStringLiteral("downloads.json")));
+    QVERIFY(state.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    state.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    state.close();
+
+    HttpClient http;
+    DownloadManager manager(&http);
+    manager.setMaxConcurrentDownloads(1);
+    QCOMPARE(manager.jobs().size(), 3);
+    QCOMPARE(manager.jobs().at(0).id, QStringLiteral("job-a"));
+
+    // 把 C 拖到 B 之前；只重排队列顺序，不打断在下载任务。
+    QVERIFY(manager.moveJobs({QStringLiteral("job-c")}, QStringLiteral("job-b")));
+    QCOMPARE(manager.jobs().at(0).id, QStringLiteral("job-a"));
+    QCOMPARE(manager.jobs().at(1).id, QStringLiteral("job-c"));
+    QCOMPARE(manager.jobs().at(2).id, QStringLiteral("job-b"));
+
+    // 批量移除两条记录，剩余 A。
+    QCOMPARE(manager.removeJobs({QStringLiteral("job-b"), QStringLiteral("job-c")}), 2);
+    QCOMPARE(manager.jobs().size(), 1);
+    QCOMPARE(manager.jobs().first().id, QStringLiteral("job-a"));
+
+    // 计划时间必须写入内存状态，且未到期时 pumpQueue 不能启动。
+    const QDateTime planAt = QDateTime::currentDateTime().addSecs(3600);
+    QCOMPARE(manager.scheduleJobs({QStringLiteral("job-a")}, planAt), 1);
+    QVERIFY(manager.jobs().first().scheduledAt.isValid());
+    QCOMPARE(manager.jobs().first().scheduledAt.toSecsSinceEpoch(),
+             planAt.toSecsSinceEpoch());
+    QCOMPARE(manager.jobs().first().status, DownloadJob::Status::Paused);
+    QVERIFY(manager.jobs().first().statusText().contains(QStringLiteral("计划")));
+
+    manager.setSpeedLimitBytesPerSecond(1024 * 1024);
+    QCOMPARE(manager.speedLimitBytesPerSecond(), qint64(1024 * 1024));
 }
 
 QTEST_GUILESS_MAIN(IntegrationTest)

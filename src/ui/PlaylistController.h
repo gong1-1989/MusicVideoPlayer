@@ -89,8 +89,9 @@ public:
     /// 一次批量删除只落盘一次，并统一清理对应播放/歌词缓存。
     void removeSelectedRows(MediaType type);
     /// 把当前视图选中条目提交下载；视频按剧集分组交给整组下载队列，
-    /// 已是本地的条目跳过并汇总提示。
-    void downloadSelectedItems(MediaType type);
+    /// 已是本地的条目跳过并汇总提示。missingOnly 只用于文案和显式入口，
+    /// 两种模式都不会重复提交本地条目。
+    void downloadSelectedItems(MediaType type, bool missingOnly = false);
     /// 本地文件导入：自动找同名 .lrc
     void addLocalFiles(MediaType type, const QStringList &files);
     /// 下载完成后把列表里同一来源条目更新为本地文件；找不到则忽略

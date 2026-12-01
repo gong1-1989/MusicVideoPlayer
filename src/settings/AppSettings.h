@@ -93,6 +93,10 @@ void setDownloadConcurrency(int concurrency);
 int downloadLimitMb();
 void setDownloadLimitMb(int limitMb);
 
+/// 全局下载限速（KB/s）。0 表示不限速；非 0 时所有下载任务共享该带宽。
+int downloadSpeedLimitKBps();
+void setDownloadSpeedLimitKBps(int limitKBps);
+
 /// 默认下载根目录。默认是“下载/MusicVideoPlayer”；音乐、影视会分别落到
 /// 根目录下的“音乐”“影视”子目录，设置页可以改成其他根目录。
 QString downloadDir();

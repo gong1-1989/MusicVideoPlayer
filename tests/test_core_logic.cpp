@@ -14,6 +14,7 @@
 #include "core/PlaybackController.h"
 #include "core/PlaylistModel.h"
 #include "download/DownloadJob.h"
+#include "download/DownloadRateLimiter.h"
 #include "download/DownloadTask.h"
 #include "media/MediaItem.h"
 #include "net/ConfigMapper.h"
@@ -993,6 +994,8 @@ class CoreLogicTest : public QObject
 private slots:
     void timeFormat();
     void transferRateSmoothsAndIdles();
+    void downloadRateLimiterHonorsBurstAndRefills();
+    void downloadJobPersistsSchedule();
     void spectrumMathMapsToneToBand();
     void lrcParseWithOffsetAndMultipleTimestamps();
     void lrcIndexAt();
@@ -1134,6 +1137,51 @@ void CoreLogicTest::transferRateSmoothsAndIdles()
     // 字节回退（切换下载源/重置文件）重建基线，旧速度清零。
     QVERIFY(!rate.sample(0, 6000));
     QCOMPARE(rate.bytesPerSecond(), qint64(0));
+}
+
+/// @brief 全局限速器先给满 1 秒桶，再按时间补充；0 表示不限速。
+void CoreLogicTest::downloadRateLimiterHonorsBurstAndRefills()
+{
+    DownloadRateLimiter limiter;
+    limiter.setBytesPerSecond(10 * 1024);
+    QCOMPARE(limiter.bytesPerSecond(), qint64(10 * 1024));
+
+    const qint64 burst = limiter.take(64 * 1024);
+    QCOMPARE(burst, qint64(10 * 1024));
+    int retryAfter = 0;
+    QCOMPARE(limiter.take(64 * 1024, &retryAfter), qint64(0));
+    QVERIFY(retryAfter > 0);
+
+    QTest::qWait(500);
+    const qint64 refilled = limiter.take(64 * 1024);
+    QVERIFY(refilled > 0);
+    QVERIFY(refilled <= 10 * 1024);
+
+    limiter.setBytesPerSecond(0);
+    QCOMPARE(limiter.take(12345), qint64(12345));
+}
+
+/// @brief 计划开始时间必须随任务落盘，并在暂停状态显示等待计划文案。
+void CoreLogicTest::downloadJobPersistsSchedule()
+{
+    DownloadJob job;
+    job.id = QStringLiteral("schedule-job");
+    job.filePath = QStringLiteral("C:/tmp/schedule-job.mp4");
+    job.item.type = MediaType::Music;
+    job.item.title = QStringLiteral("计划任务");
+    job.item.url = QUrl(QStringLiteral("https://example.com/a.mp3"));
+    job.url = job.item.url;
+    job.status = DownloadJob::Status::Paused;
+    job.scheduledAt = QDateTime::currentDateTime().addSecs(3600);
+    job.message = QStringLiteral("等待计划下载");
+
+    DownloadJob parsed;
+    QString error;
+    QVERIFY2(DownloadJob::fromJson(job.toJson(), &parsed, &error), qPrintable(error));
+    QVERIFY(parsed.scheduledAt.isValid());
+    QCOMPARE(parsed.scheduledAt.toSecsSinceEpoch(),
+             job.scheduledAt.toSecsSinceEpoch());
+    QVERIFY(parsed.statusText().contains(QStringLiteral("计划")));
 }
 
 void CoreLogicTest::spectrumMathMapsToneToBand()
