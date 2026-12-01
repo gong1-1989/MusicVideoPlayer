@@ -3,6 +3,7 @@
 #include "ui/MainWindow.h"
 #include "ui/ThemeManager.h"
 
+#include "app/CrashReporter.h"
 #include "storage/StoragePaths.h"
 #include "update/UpdateCache.h"
 #include "util/Logging.h"
@@ -269,6 +270,9 @@ QPixmap splashPixmap(int phase)
 /// @return 进程退出码；数据目录创建失败返回 1，检测到已有实例返回 0。
 int main(int argc, char *argv[])
 {
+    // 原生崩溃不会经过 Qt 日志刷新；先装独立的异常记录器，
+    // 即使 QApplication 构造阶段崩溃也能留下异常码和转储。
+    CrashReporter::install();
     QApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QStringLiteral("MusicVideoPlayer"));
     QCoreApplication::setApplicationName(QStringLiteral("MusicVideoPlayer"));

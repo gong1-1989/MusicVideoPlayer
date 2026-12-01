@@ -211,6 +211,8 @@ endif()
 qt_add_executable(MusicVideoPlayer WIN32
     ${MVP_APP_RESOURCE}
     src/app/main.cpp
+    src/app/CrashReporter.h
+    src/app/CrashReporter.cpp
     src/ui/MainWindow.h
     src/ui/MainWindow.cpp
     src/ui/MainWindow.ui
@@ -280,6 +282,11 @@ target_link_libraries(MusicVideoPlayer PRIVATE
     mvp_core
     Qt6::MultimediaWidgets
 )
+if(WIN32)
+    # 原生崩溃记录器调用 MiniDumpWriteDump；dbghelp 只给主程序，
+    # 不污染核心库和测试目标。
+    target_link_libraries(MusicVideoPlayer PRIVATE dbghelp)
+endif()
 mvp_enable_warnings(MusicVideoPlayer)
 
 # ---------------------------------------------------------------- 外部解析器
