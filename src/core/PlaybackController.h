@@ -186,6 +186,10 @@ private:
     /// setSource() 可能同步触发 Loaded/Buffered；此时还没调用 play()，
     /// 提前 seek 会被随后的 play() 重置回 0，必须等播放请求真正发出。
     bool m_sourcePlayRequested = false;
+    /// 当前播放源是否已经是完整本地缓存。此时播放器直接读磁盘，
+    /// 不能再让流转代理按原 HLS 地址做后台预取，否则缓存播放仍在
+    /// 持续回源、写分片缓存，既浪费带宽也扩大代理/缓存线程的故障面。
+    bool m_playingCompleteCache = false;
     qint64 m_deferredSeekMs = -1;
     /// 当前条目的备用线路队列。只在启动阶段失败时消费；已经播出声后
     /// 网络抖动/解码失败不换线，避免用户看到“播到一半突然换片源”。

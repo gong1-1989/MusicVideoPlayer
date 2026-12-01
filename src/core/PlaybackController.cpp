@@ -101,6 +101,10 @@ PlaybackController::PlaybackController(QObject *parent)
 
         if (!m_proxyReady || m_proxy == nullptr || !hasCurrentItem())
             return;
+        // 完整本地缓存播放时播放器不开网络请求；此刻再按原 HLS 地址预取
+        // 只会额外占用代理线程、网络和分片缓存，必须直接跳过。
+        if (m_playingCompleteCache)
+            return;
         const MediaItem modelItem = currentItem();
         const MediaItem item = m_itemResolver ? m_itemResolver(modelItem) : modelItem;
         // 换过备用线路后，预取必须跟随正在播放的那条；继续拿主线路地址
@@ -552,10 +556,12 @@ void PlaybackController::playRowInternal(int row, bool autoAdvance)
             : QString();
     // 记录本轮真实会读的缓存正文，供下载完成后的后台清理避让；网络直连时为空。
     QString activeCachePath;
+    m_playingCompleteCache = false;
     if (!completeCache.isEmpty()) {
         source = QUrl::fromLocalFile(completeCache);
         sourceKind = QStringLiteral("本地缓存");
         activeCachePath = completeCache;
+        m_playingCompleteCache = true;
     } else if (playbackItem.online && m_proxyReady && m_proxyThread->isRunning()) {
         const QString partial =
             cacheable ? MediaCache::partialFileForItem(playbackItem, item.url)
@@ -634,6 +640,7 @@ void PlaybackController::stop()
     m_forcedNextUrl = QUrl();
     m_activeUpstreamUrl = QUrl();
     m_player->stop();
+    m_playingCompleteCache = false;
     // 停止后播放器不再读取缓存正文；清除保护，让下载完成后的后台清理
     // 能在下次重试时正常回收。若 Windows 上句柄尚未释放，删除会失败并重试。
     MediaCache::setActivePlaybackPath(QString());
@@ -719,7 +726,8 @@ void PlaybackController::seek(qint64 ms)
     // 和 positionChanged 的预取共用同一判定：换过备用线路后必须跟随正在
     // 播放的上游地址，否则拖动会去预取已经 403/HTML 的主线路。
     const QUrl playbackUrl = activePlaybackUrl(item);
-    if (m_proxyReady && m_proxy != nullptr && item.online && isHlsUrl(playbackUrl)) {
+    if (m_proxyReady && m_proxy != nullptr && item.online && !m_playingCompleteCache
+        && isHlsUrl(playbackUrl)) {
         QMetaObject::invokeMethod(
             m_proxy,
             [proxy = m_proxy, playbackUrl, headers = item.headers, ms] {
