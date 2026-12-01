@@ -6,6 +6,7 @@
 
 #include <QFont>
 #include <QIcon>
+#include <QMimeData>
 #include <QPixmap>
 #include <QRegularExpression>
 #include <QStandardItem>
@@ -46,6 +47,15 @@ QIcon episodeIndentIcon()
     return icon;
 }
 
+/// 树节点允许拖动排序，但不接受把外部行直接插入树模型：
+/// 真正的重排由 PlaylistController 转换回扁平源行后统一执行。
+void makeDraggable(QStandardItem *item)
+{
+    if (item == nullptr)
+        return;
+    item->setFlags((item->flags() | Qt::ItemIsDragEnabled) & ~Qt::ItemIsDropEnabled);
+}
+
 } // namespace
 
 PlaylistTreeModel::PlaylistTreeModel(PlaylistModel *source, QObject *parent)
@@ -62,6 +72,55 @@ PlaylistTreeModel::PlaylistTreeModel(PlaylistModel *source, QObject *parent)
     connect(m_source, &QAbstractItemModel::dataChanged, this,
             &PlaylistTreeModel::onSourceDataChanged);
     rebuild();
+}
+
+/// @brief 影视树拖拽也使用私有 MIME；负载记录分组键/源行，便于同进程内
+/// 只在本视图内部接受，不会把影视行误投到音乐列表。
+QStringList PlaylistTreeModel::mimeTypes() const
+{
+    return {QString::fromLatin1(PlaylistMime::VideoRows)};
+}
+
+QMimeData *PlaylistTreeModel::mimeData(const QModelIndexList &indexes) const
+{
+    QStringList entries;
+    entries.reserve(indexes.size());
+    for (const QModelIndex &index : indexes) {
+        if (!index.isValid())
+            continue;
+        if (isGroup(index)) {
+            const QString key = groupKey(index);
+            if (!key.isEmpty())
+                entries.append(QStringLiteral("g:") + key);
+        } else {
+            const int row = sourceRow(index);
+            if (row >= 0)
+                entries.append(QStringLiteral("r:") + QString::number(row));
+        }
+    }
+    if (entries.isEmpty())
+        return nullptr;
+
+    auto *data = new QMimeData;
+    data->setData(QString::fromLatin1(PlaylistMime::VideoRows),
+                  entries.join(QLatin1Char('\n')).toUtf8());
+    return data;
+}
+
+bool PlaylistTreeModel::canDropMimeData(const QMimeData *data, Qt::DropAction, int, int,
+                                        const QModelIndex &) const
+{
+    return data != nullptr && data->hasFormat(QString::fromLatin1(PlaylistMime::VideoRows));
+}
+
+Qt::DropActions PlaylistTreeModel::supportedDropActions() const
+{
+    return Qt::MoveAction | Qt::CopyAction;
+}
+
+Qt::DropActions PlaylistTreeModel::supportedDragActions() const
+{
+    return Qt::MoveAction;
 }
 
 int PlaylistTreeModel::sourceRow(const QModelIndex &index) const
@@ -194,6 +253,7 @@ void PlaylistTreeModel::rebuild()
             }
             QStandardItem *leaf = new QStandardItem(leafText);
             leaf->setEditable(false);
+            makeDraggable(leaf);
             leaf->setData(row, SourceRowRole);
             leaf->setData(false, IsGroupRole);
             leaf->setData(sourceItem.type == MediaType::Video ? sourceItem.collectionKey
@@ -222,6 +282,7 @@ void PlaylistTreeModel::rebuild()
 
         QStandardItem *groupItem = new QStandardItem(groupTitle(rows));
         groupItem->setEditable(false);
+        makeDraggable(groupItem);
         groupItem->setData(rows.first(), SourceRowRole);
         groupItem->setData(true, IsGroupRole);
         groupItem->setData(key, GroupKeyRole);
@@ -243,6 +304,7 @@ void PlaylistTreeModel::rebuild()
             QStandardItem *child = new QStandardItem(episodeTitle(sourceRow));
             child->setIcon(episodeIndentIcon());
             child->setEditable(false);
+            makeDraggable(child);
             child->setData(sourceRow, SourceRowRole);
             child->setData(false, IsGroupRole);
             child->setData(key, GroupKeyRole);

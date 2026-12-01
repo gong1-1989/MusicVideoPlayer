@@ -803,6 +803,15 @@ void PlaybackController::onPlaylistRowRemoved(int row)
         --m_row;
 }
 
+/// @brief 拖拽排序只改变行号，当前播放源与进度都不变。
+/// @note 不触发 currentItemChanged：同一条内容不应重开播放器、也不应重置视频进度。
+void PlaybackController::onPlaylistRowsReordered(int row)
+{
+    if (m_playlist == nullptr || row < 0 || row >= m_playlist->size())
+        return;
+    m_row = row;
+}
+
 void PlaybackController::releaseStreamCacheForItem(const MediaItem &item)
 {
     if (!m_proxyReady || m_proxy == nullptr || m_proxyThread == nullptr

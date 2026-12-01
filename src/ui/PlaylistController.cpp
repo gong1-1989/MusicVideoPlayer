@@ -13,11 +13,15 @@
 
 #include <QAbstractItemView>
 #include <QAction>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHash>
 #include <QHeaderView>
+#include <QItemSelectionModel>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -28,17 +32,20 @@
 #include <QLoggingCategory>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QModelIndex>
 #include <QMouseEvent>
 #include <QPoint>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSet>
 #include <QShortcut>
 #include <QTabWidget>
 #include <QTimer>
 #include <QTreeView>
 #include <QVector>
 
+#include <algorithm>
 #include <utility>
 #include <QWidget>
 
@@ -176,10 +183,26 @@ PlaylistController::PlaylistController(PlaybackController *player, const Playlis
     // 在浅色主题下表现为白色占位块。缩进设为 0 后不再有分支区，
     // 折叠箭头由 VideoTreeView 改画在行内 padding-left 预留的空白里。
     m_ui.videoView->setIndentation(0);
-    m_ui.videoView->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_ui.videoView->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_ui.videoView->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_ui.musicView->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_ui.musicView->setSelectionBehavior(QAbstractItemView::SelectRows);
+    // 两个列表都启用内部拖拽；Drop 由本控制器接管并重排底层扁平模型。
+    // 使用 DragDrop 而不是 InternalMove：QAbstractItemView 在 InternalMove 下
+    // 会在拖拽结束后自行删除源行，和这里的“先重排、再统一保存”重复。
+    for (QAbstractItemView *view :
+         {static_cast<QAbstractItemView *>(m_ui.musicView),
+          static_cast<QAbstractItemView *>(m_ui.videoView)}) {
+        view->setDragEnabled(true);
+        view->setAcceptDrops(true);
+        view->setDragDropMode(QAbstractItemView::DragDrop);
+        view->setDefaultDropAction(Qt::MoveAction);
+        view->setDropIndicatorShown(true);
+        view->setDragDropOverwriteMode(false);
+    }
     // 剧头单击展开/收起需要看到整行点击位置；箭头点击仍由 QTreeView 原生处理。
     m_ui.videoView->viewport()->installEventFilter(this);
+    m_ui.musicView->viewport()->installEventFilter(this);
     m_musicTabTitle = m_ui.tabs->tabText(0);
     m_videoTabTitle = m_ui.tabs->tabText(1);
 
@@ -862,13 +885,12 @@ void PlaylistController::bindView(QAbstractItemView *view, PlaylistModel *model,
                 showContextMenu(type, view, model, pos);
             });
 
-    // 选中一行后按 Delete 直接移除；分组节点删除整部剧，单集删除单条。
+    // 选中一行后按 Delete 直接移除；Ctrl/Shift 多选时删除全部选中项，
+    // 视频分组节点会展开成整组。
     auto *shortcut = new QShortcut(QKeySequence::Delete, view);
     shortcut->setContext(Qt::WidgetWithChildrenShortcut);
-    connect(shortcut, &QShortcut::activated, this, [this, view, type] {
-        const QModelIndex index = view->currentIndex();
-        if (index.isValid())
-            removeIndex(type, index);
+    connect(shortcut, &QShortcut::activated, this, [this, type] {
+        removeSelectedRows(type);
     });
 }
 
@@ -891,11 +913,28 @@ bool PlaylistController::isGroupIndex(MediaType type, const QModelIndex &index) 
 /// @note 分支区已关闭，没有了原生箭头，剧头行的任意位置都由这里统一切换。
 bool PlaylistController::eventFilter(QObject *watched, QEvent *event)
 {
+    if (watched == m_ui.musicView->viewport()) {
+        switch (event->type()) {
+        case QEvent::DragEnter:
+        case QEvent::DragMove:
+        case QEvent::DragLeave:
+        case QEvent::Drop:
+            return handlePlaylistDragEvent(
+                MediaType::Music, static_cast<QAbstractItemView *>(m_ui.musicView), event);
+        default:
+            return QObject::eventFilter(watched, event);
+        }
+    }
     if (watched != m_ui.videoView->viewport())
         return QObject::eventFilter(watched, event);
 
     QTreeView *view = m_ui.videoView;
     switch (event->type()) {
+    case QEvent::DragEnter:
+    case QEvent::DragMove:
+    case QEvent::DragLeave:
+    case QEvent::Drop:
+        return handlePlaylistDragEvent(MediaType::Video, view, event);
     case QEvent::MouseButtonPress: {
         const QMouseEvent *mouse = static_cast<QMouseEvent *>(event);
         m_skipGroupRelease = false;
@@ -953,52 +992,424 @@ bool PlaylistController::eventFilter(QObject *watched, QEvent *event)
     return QObject::eventFilter(watched, event);
 }
 
-/// @brief 树/列表当前 index 的删除入口：视频分组节点删除整部剧。
-void PlaylistController::removeIndex(MediaType type, const QModelIndex &index)
+/// @brief 播放列表内部拖拽：DragEnter/Move 交给视图画插入线，Drop 在这里
+/// 统一换算成扁平模型新顺序，避免 Qt 默认拖拽直接改树模型而与播放行号脱节。
+bool PlaylistController::handlePlaylistDragEvent(MediaType type, QAbstractItemView *view,
+                                                QEvent *event)
 {
-    if (!index.isValid())
-        return;
-    if (type == MediaType::Video && m_videoTreeModel != nullptr
-        && m_videoTreeModel->isGroup(index)) {
-        removeCollection(type, m_videoTreeModel->groupKey(index));
-        return;
+    const QMimeData *mime = nullptr;
+    switch (event->type()) {
+    case QEvent::DragEnter:
+        mime = static_cast<QDragEnterEvent *>(event)->mimeData();
+        break;
+    case QEvent::DragMove:
+        mime = static_cast<QDragMoveEvent *>(event)->mimeData();
+        break;
+    case QEvent::Drop:
+        mime = static_cast<QDropEvent *>(event)->mimeData();
+        break;
+    case QEvent::DragLeave:
+        break;
+    default:
+        return false;
     }
-    removeRow(type, sourceRowForIndex(type, index));
+
+    const QString expectedMime =
+        QString::fromLatin1(type == MediaType::Music ? PlaylistMime::MusicRows
+                                                     : PlaylistMime::VideoRows);
+    const bool ownsMime = mime != nullptr && mime->hasFormat(expectedMime);
+
+    if (event->type() == QEvent::DragEnter) {
+        if (!ownsMime) {
+            // 播放列表只接受自己的行拖拽，不接受外部 URL/文件拖入模型。
+            event->ignore();
+            return true;
+        }
+        if (type == MediaType::Music) {
+            m_musicDragRows = selectedSourceRows(MediaType::Music);
+        } else {
+            QStringList selectedGroups;
+            const QVector<int> selected =
+                selectedSourceRows(MediaType::Video, &selectedGroups);
+            m_videoDragRows = videoRowsForDrag(selected, &m_videoDragGroupKeys);
+        }
+        // 让基类按 dropIndicatorPosition 画插入位置。
+        return false;
+    }
+
+    if (event->type() == QEvent::DragMove) {
+        if (!ownsMime) {
+            event->ignore();
+            return true;
+        }
+        return false;
+    }
+
+    if (event->type() == QEvent::DragLeave) {
+        m_musicDragRows.clear();
+        m_videoDragRows.clear();
+        m_videoDragGroupKeys.clear();
+        return false;
+    }
+
+    // Drop
+    if (!ownsMime) {
+        event->ignore();
+        return true;
+    }
+    const QPoint pos = static_cast<QDropEvent *>(event)->position().toPoint();
+    QDropEvent *drop = static_cast<QDropEvent *>(event);
+    if (type == MediaType::Music) {
+        QVector<int> rows = m_musicDragRows;
+        m_musicDragRows.clear();
+        if (rows.isEmpty())
+            rows = selectedSourceRows(MediaType::Music);
+
+        int insertBefore = m_musicModel->rowCount();
+        const QModelIndex index = view->indexAt(pos);
+        if (index.isValid()) {
+            const QRect rect = view->visualRect(index);
+            if (rect.isValid())
+                insertBefore = pos.y() < rect.center().y() ? index.row() : index.row() + 1;
+            else
+                insertBefore = index.row();
+        }
+        reorderMusicSelection(rows, insertBefore);
+        drop->setDropAction(Qt::MoveAction);
+        drop->accept();
+        return true;
+    }
+
+    QVector<int> rows = m_videoDragRows;
+    QStringList groups = m_videoDragGroupKeys;
+    m_videoDragRows.clear();
+    m_videoDragGroupKeys.clear();
+    if (rows.isEmpty()) {
+        QStringList selectedGroups;
+        rows = videoRowsForDrag(selectedSourceRows(MediaType::Video, &selectedGroups),
+                                &selectedGroups);
+        groups = selectedGroups;
+    }
+
+    int targetRow = -1;
+    bool after = false;
+    const QModelIndex index = view->indexAt(pos);
+    if (index.isValid()) {
+        // 拖到剧集子行时以所属剧头为一个实体；展开/收起状态不影响目标行。
+        const QModelIndex top = index.parent().isValid() ? index.parent() : index;
+        targetRow = top.data(PlaylistTreeModel::SourceRowRole).toInt();
+        const QRect rect = view->visualRect(top);
+        after = rect.isValid() && pos.y() >= rect.center().y();
+    }
+    reorderVideoSelection(rows, groups, targetRow, after);
+    drop->setDropAction(Qt::MoveAction);
+    drop->accept();
+    return true;
 }
 
-/// @brief 删除整部剧：逐集移除扁平模型行，最后统一保存一次。
-void PlaylistController::removeCollection(MediaType type, const QString &key)
+/// @brief 当前视图选中的源行集合。
+/// @param type 列表类型。
+/// @param groupKeys 视频分组键；分组节点展开为整组行，子节点只取自身。
+/// @return 去重后按源行升序返回。
+QVector<int> PlaylistController::selectedSourceRows(MediaType type,
+                                                    QStringList *groupKeys) const
 {
-    if (type != MediaType::Video || key.isEmpty())
-        return;
-    PlaylistModel *model = m_videoModel;
-    const QVector<int> rows = m_videoTreeModel->sourceRowsForGroup(key);
-    if (rows.isEmpty())
-        return;
+    QAbstractItemView *view = type == MediaType::Video
+                                  ? static_cast<QAbstractItemView *>(m_ui.videoView)
+                                  : static_cast<QAbstractItemView *>(m_ui.musicView);
+    QVector<int> rows;
+    QSet<int> seen;
+    QStringList groups;
+    QItemSelectionModel *selection = view != nullptr ? view->selectionModel() : nullptr;
+    if (selection == nullptr)
+        return rows;
 
-    const QString name = m_videoTreeModel->indexForGroup(key).data(Qt::DisplayRole).toString();
-    bool removedAny = false;
-    // 从后往前删，前面行号不会因后面的删除而移动。
-    for (int i = rows.size() - 1; i >= 0; --i) {
-        const int row = rows.at(i);
-        const MediaItem item = model->itemAt(row);
-        if (!item.isValid())
+    for (const QModelIndex &index : selection->selectedRows(0)) {
+        if (!index.isValid())
             continue;
-        const bool removingCurrent = m_player->playlist() == model
-                                     && m_player->currentRow() == row;
-        if (!model->removeRow(row))
+        if (type == MediaType::Video && m_videoTreeModel != nullptr
+            && m_videoTreeModel->isGroup(index)) {
+            const QString key = m_videoTreeModel->groupKey(index);
+            if (!key.isEmpty() && !groups.contains(key))
+                groups.append(key);
+            const QVector<int> groupRows = m_videoTreeModel->sourceRowsForGroup(key);
+            for (int row : groupRows) {
+                if (!seen.contains(row)) {
+                    seen.insert(row);
+                    rows.append(row);
+                }
+            }
             continue;
-        removedAny = true;
-        if (m_player->playlist() == model)
-            m_player->onPlaylistRowRemoved(row);
-        m_player->releaseStreamCacheForItem(item);
-        if (removingCurrent)
-            emit playbackInvalidated();
-        removeCacheAfterPlayback(item);
+        }
+        const int row = sourceRowForIndex(type, index);
+        if (row >= 0 && !seen.contains(row)) {
+            seen.insert(row);
+            rows.append(row);
+        }
     }
 
-    if (removedAny && save())
-        emit statusMessage(tr("已从列表移除整部剧：%1").arg(name));
+    std::sort(rows.begin(), rows.end());
+    if (groupKeys != nullptr)
+        *groupKeys = groups;
+    return rows;
+}
+
+/// @brief 把选中的影视行扩展为“整部剧”拖动集合。
+/// @note 影视列表以剧集分组展示，单集行不单独移动；选中任意一集即移动所属剧。
+QVector<int> PlaylistController::videoRowsForDrag(const QVector<int> &selectedRows,
+                                                  QStringList *groupKeys) const
+{
+    QVector<int> rows;
+    QSet<int> seen;
+    QStringList groups;
+    for (int row : selectedRows) {
+        const MediaItem item = m_videoModel->itemAt(row);
+        if (!item.isValid())
+            continue;
+        const QString key = item.collectionKey;
+        const QModelIndex group = key.isEmpty() ? QModelIndex()
+                                               : m_videoTreeModel->indexForGroup(key);
+        if (!key.isEmpty() && group.isValid()) {
+            if (!groups.contains(key))
+                groups.append(key);
+            for (int groupRow : m_videoTreeModel->sourceRowsForGroup(key)) {
+                if (!seen.contains(groupRow)) {
+                    seen.insert(groupRow);
+                    rows.append(groupRow);
+                }
+            }
+        } else if (!seen.contains(row)) {
+            seen.insert(row);
+            rows.append(row);
+        }
+    }
+    std::sort(rows.begin(), rows.end());
+    if (groupKeys != nullptr)
+        *groupKeys = groups;
+    return rows;
+}
+
+/// @brief 音乐列表拖拽：把选中行整体移动到 insertBefore 之前。
+/// @param rows 选中源行，可多选且不要求连续。
+/// @param insertBefore 移动前模型坐标；等于 rowCount() 表示追加到末尾。
+/// @return 顺序确实改变返回 true；越界、空选择或原顺序不变返回 false。
+bool PlaylistController::reorderMusicSelection(const QVector<int> &rows, int insertBefore)
+{
+    PlaylistModel *model = m_musicModel;
+    if (rows.isEmpty() || insertBefore < 0 || insertBefore > model->rowCount())
+        return false;
+
+    QVector<int> selected = rows;
+    std::sort(selected.begin(), selected.end());
+    selected.erase(std::unique(selected.begin(), selected.end()), selected.end());
+    QSet<int> selectedSet;
+    for (int row : std::as_const(selected)) {
+        if (row < 0 || row >= model->rowCount())
+            return false;
+        selectedSet.insert(row);
+    }
+
+    // insertBefore 落在选中块内部时，按“未选中行”坐标折算插入点；
+    // 这样拖到自身附近不会把块拆开，也不会产生越界。
+    int destination = 0;
+    for (int row = 0; row < insertBefore; ++row) {
+        if (!selectedSet.contains(row))
+            ++destination;
+    }
+
+    QVector<int> order;
+    order.reserve(model->rowCount());
+    for (int row = 0; row < model->rowCount(); ++row) {
+        if (!selectedSet.contains(row))
+            order.append(row);
+    }
+    for (int i = 0; i < selected.size(); ++i)
+        order.insert(destination + i, selected.at(i));
+
+    const bool playingThis = m_player->playlist() == model && m_player->hasCurrentItem();
+    const MediaItem playing = playingThis ? m_player->currentItem() : MediaItem();
+    QVector<MediaItem> selectedItems;
+    for (int row : std::as_const(selected))
+        selectedItems.append(model->itemAt(row));
+
+    if (!model->reorderRows(order))
+        return false;
+
+    if (playingThis) {
+        const int newRow = model->indexOf(playing);
+        if (newRow >= 0)
+            m_player->onPlaylistRowsReordered(newRow);
+    }
+    restoreSelection(MediaType::Music, selectedItems, QStringList());
+    if (save())
+        emit statusMessage(tr("已调整音乐列表顺序"));
+    return true;
+}
+
+/// @brief 影视列表拖拽：以整部剧/未分组条目为实体重排。
+/// @param rows 选中的全部源行（已按整组展开）。
+/// @param groupKeys 选中的分组键。
+/// @param targetRow 目标实体中的任一行；-1 表示追加到末尾。
+/// @param after true 插到目标实体之后，false 插到之前。
+bool PlaylistController::reorderVideoSelection(const QVector<int> &rows,
+                                               const QStringList &groupKeys, int targetRow,
+                                               bool after)
+{
+    struct Entity {
+        QString key;
+        QVector<int> rows;
+    };
+
+    PlaylistModel *model = m_videoModel;
+    if (rows.isEmpty())
+        return false;
+
+    // 按树模型同样的规则生成顶层实体：同一 collectionKey 且至少 2 集折叠成
+    // 一个实体，其余是独立条目。分组行内部顺序保持源顺序。
+    QHash<QString, int> counts;
+    for (int row = 0; row < model->rowCount(); ++row) {
+        const MediaItem item = model->itemAt(row);
+        if (item.type == MediaType::Video && !item.collectionKey.isEmpty())
+            ++counts[item.collectionKey];
+    }
+
+    QVector<Entity> entities;
+    QSet<QString> built;
+    for (int row = 0; row < model->rowCount(); ++row) {
+        const MediaItem item = model->itemAt(row);
+        const QString key = item.type == MediaType::Video ? item.collectionKey : QString();
+        if (!key.isEmpty() && counts.value(key) >= 2) {
+            if (built.contains(key))
+                continue;
+            built.insert(key);
+            Entity entity;
+            entity.key = key;
+            for (int candidate = 0; candidate < model->rowCount(); ++candidate) {
+                if (model->itemAt(candidate).collectionKey == key)
+                    entity.rows.append(candidate);
+            }
+            entities.append(entity);
+        } else {
+            Entity entity;
+            entity.rows.append(row);
+            entities.append(entity);
+        }
+    }
+
+    QSet<int> selectedRows;
+    for (int row : rows)
+        selectedRows.insert(row);
+    QSet<QString> selectedKeys;
+    for (const QString &key : groupKeys)
+        selectedKeys.insert(key);
+
+    QVector<Entity> moving;
+    QVector<Entity> remaining;
+    for (const Entity &entity : std::as_const(entities)) {
+        const bool selected =
+            (!entity.key.isEmpty() && selectedKeys.contains(entity.key))
+            || (entity.key.isEmpty() && !entity.rows.isEmpty()
+                && selectedRows.contains(entity.rows.first()));
+        if (selected)
+            moving.append(entity);
+        else
+            remaining.append(entity);
+    }
+    if (moving.isEmpty())
+        return false;
+
+    // 目标就是被拖动实体时不产生变化，避免拖到自身旁边导致整组跳动。
+    for (const Entity &entity : std::as_const(moving)) {
+        if (targetRow >= 0 && entity.rows.contains(targetRow))
+            return false;
+    }
+
+    int insertAt = remaining.size();
+    if (targetRow >= 0) {
+        for (int i = 0; i < remaining.size(); ++i) {
+            if (remaining.at(i).rows.contains(targetRow)) {
+                insertAt = after ? i + 1 : i;
+                break;
+            }
+        }
+    }
+    for (int i = 0; i < moving.size(); ++i)
+        remaining.insert(insertAt + i, moving.at(i));
+
+    QVector<int> order;
+    order.reserve(model->rowCount());
+    for (const Entity &entity : std::as_const(remaining)) {
+        for (int row : entity.rows)
+            order.append(row);
+    }
+
+    // 保存选中描述：分组用 key 恢复剧头，未分组条目用身份恢复。
+    QSet<int> movingGroupRows;
+    for (int row : std::as_const(rows)) {
+        const MediaItem item = model->itemAt(row);
+        if (!item.collectionKey.isEmpty() && selectedKeys.contains(item.collectionKey))
+            movingGroupRows.insert(row);
+    }
+    QVector<MediaItem> selectedLeaves;
+    for (int row : std::as_const(rows)) {
+        if (!movingGroupRows.contains(row))
+            selectedLeaves.append(model->itemAt(row));
+    }
+
+    const bool playingThis = m_player->playlist() == model && m_player->hasCurrentItem();
+    const MediaItem playing = playingThis ? m_player->currentItem() : MediaItem();
+
+    if (!model->reorderRows(order))
+        return false;
+
+    if (playingThis) {
+        const int newRow = model->indexOf(playing);
+        if (newRow >= 0)
+            m_player->onPlaylistRowsReordered(newRow);
+    }
+    restoreSelection(MediaType::Video, selectedLeaves, groupKeys);
+    if (save())
+        emit statusMessage(tr("已调整影视列表顺序"));
+    return true;
+}
+
+/// @brief 重排后按身份恢复选中；模型 reset 后 QModelIndex 已全部失效。
+void PlaylistController::restoreSelection(MediaType type, const QVector<MediaItem> &items,
+                                          const QStringList &groupKeys)
+{
+    QAbstractItemView *view = type == MediaType::Video
+                                  ? static_cast<QAbstractItemView *>(m_ui.videoView)
+                                  : static_cast<QAbstractItemView *>(m_ui.musicView);
+    PlaylistModel *model = modelFor(type);
+    QItemSelectionModel *selection = view != nullptr ? view->selectionModel() : nullptr;
+    if (selection == nullptr)
+        return;
+
+    view->clearSelection();
+    QModelIndex first;
+    for (const MediaItem &item : items) {
+        const int row = model->indexOf(item);
+        if (row < 0)
+            continue;
+        const QModelIndex index = type == MediaType::Video
+                                      ? m_videoTreeModel->indexForSourceRow(row)
+                                      : model->index(row);
+        if (!index.isValid())
+            continue;
+        selection->select(index, QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        if (!first.isValid())
+            first = index;
+    }
+    for (const QString &key : groupKeys) {
+        const QModelIndex index = m_videoTreeModel->indexForGroup(key);
+        if (!index.isValid())
+            continue;
+        selection->select(index, QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        if (!first.isValid())
+            first = index;
+    }
+    if (first.isValid())
+        selection->setCurrentIndex(first, QItemSelectionModel::NoUpdate);
 }
 
 /// @brief 退出前清理所有临时条目的播放缓存与歌词缓存。
@@ -1059,40 +1470,169 @@ void PlaylistController::removeCacheAfterPlayback(const MediaItem &item, int att
     });
 }
 
-/// @brief 移除指定行：先释放播放器与缓存句柄，再删条目和缓存并落盘。
+/// @brief 批量删除选中条目：先释放播放器与缓存句柄，从后往前删，
+/// 最后只落盘一次。
+void PlaylistController::removeSelectedRows(MediaType type)
+{
+    const QVector<int> rows = selectedSourceRows(type);
+    if (rows.isEmpty()) {
+        emit statusMessage(tr("请先选择要移除的条目"));
+        return;
+    }
+    removeRowsBatch(type, rows);
+}
+
+/// @brief 批量移除一组源行。
 /// @param type 列表类型。
-/// @param row 行号；越界时直接返回。
-void PlaylistController::removeRow(MediaType type, int row)
+/// @param rows 源行集合；内部会去重并从后往前删除。
+void PlaylistController::removeRowsBatch(MediaType type, QVector<int> rows)
 {
     PlaylistModel *model = modelFor(type);
-    // 越界 row 不能先取 item，否则公开入口会把默认空条目当真实名字。
-    if (row < 0 || row >= model->rowCount())
+    if (model == nullptr || rows.isEmpty())
         return;
 
-    const MediaItem removedItem = model->itemAt(row);
-    const QString name = removedItem.displayName();
-    const bool removingCurrent = m_player->playlist() == model && m_player->currentRow() == row;
+    std::sort(rows.begin(), rows.end());
+    rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
 
-    if (!model->removeRow(row))
+    QVector<MediaItem> removedItems;
+    removedItems.reserve(rows.size());
+    bool removingCurrent = false;
+    const int currentRow =
+        m_player->playlist() == model ? m_player->currentRow() : -1;
+    int firstRemoved = rows.first();
+    for (int row : std::as_const(rows)) {
+        if (row < 0 || row >= model->rowCount())
+            continue;
+        const MediaItem item = model->itemAt(row);
+        if (!item.isValid())
+            continue;
+        removedItems.append(item);
+        if (row == currentRow)
+            removingCurrent = true;
+    }
+    if (removedItems.isEmpty())
         return;
 
-    if (m_player->playlist() == model)
-        m_player->onPlaylistRowRemoved(row);
+    // 分组大小必须在删除前取：删到只剩 1 集时树模型会散组，
+    // 删除后再查就无法判断这次是不是删掉了整部剧。
+    const QString removedCollectionKey = removedItems.first().collectionKey;
+    const int removedCollectionSize =
+        type == MediaType::Video && !removedCollectionKey.isEmpty() && m_videoTreeModel != nullptr
+            ? m_videoTreeModel->sourceRowsForGroup(removedCollectionKey).size()
+            : 0;
 
-    // 播放器停止/清源后，代理线程可能仍为拖动保留缓存文件句柄；
-    // 先请求释放，后面的删除重试才能真正删掉 Windows 上被占用的文件。
-    m_player->releaseStreamCacheForItem(removedItem);
+    // 从后往前删，前面行号不会因后面的删除而移动。
+    for (int i = rows.size() - 1; i >= 0; --i) {
+        const int row = rows.at(i);
+        const MediaItem item = model->itemAt(row);
+        if (!item.isValid())
+            continue;
+        if (!model->removeRow(row))
+            continue;
+        if (m_player->playlist() == model)
+            m_player->onPlaylistRowRemoved(row);
+        // 播放器停止/清源后，代理线程可能仍为拖动保留缓存文件句柄；
+        // 先请求释放，后面的删除重试才能真正删掉 Windows 上被占用的文件。
+        m_player->releaseStreamCacheForItem(item);
+        removeCacheAfterPlayback(item);
+    }
 
     if (removingCurrent)
         emit playbackInvalidated();
 
-    // 缓存和播放列表条目一一对应：条目删除后缓存没有重新命中的可能，
-    // 必须同步清理，否则会长期留下用户看不见的孤儿缓存。
-    removeCacheAfterPlayback(removedItem);
+    // 删完把选中落到原位置附近的剩余行，避免列表看起来“没有选中任何东西”。
+    if (!model->isEmpty()) {
+        const int next = qBound(0, firstRemoved, model->size() - 1);
+        selectSourceRow(type, next);
+    }
 
-    if (save()) {
-        emit statusMessage(removingCurrent ? tr("已移除当前播放项：%1").arg(name)
-                                           : tr("已从列表移除：%1").arg(name));
+    if (!save())
+        return;
+
+    const int count = removedItems.size();
+    if (count == 1) {
+        emit statusMessage(removingCurrent
+                               ? tr("已移除当前播放项：%1").arg(removedItems.first().displayName())
+                               : tr("已从列表移除：%1").arg(removedItems.first().displayName()));
+        return;
+    }
+
+    // 整组删除时优先说“整部剧”，比单纯“移除了 N 个条目”更符合用户操作。
+    const QString key = removedItems.first().collectionKey;
+    const bool sameCollection =
+        type == MediaType::Video && !key.isEmpty()
+        && std::all_of(removedItems.cbegin(), removedItems.cend(),
+                       [&key](const MediaItem &item) { return item.collectionKey == key; });
+    if (sameCollection) {
+        const QString name = removedItems.first().collectionTitle.trimmed().isEmpty()
+                                 ? removedItems.first().title
+                                 : removedItems.first().collectionTitle.trimmed();
+        if (removedCollectionSize > 0 && removedCollectionSize == count) {
+            emit statusMessage(tr("已从列表移除整部剧：%1（%2 集）").arg(name).arg(count));
+        } else {
+            emit statusMessage(tr("已从列表移除《%1》的 %2 集").arg(name).arg(count));
+        }
+        return;
+    }
+    emit statusMessage(tr("已从列表移除 %1 个条目").arg(count));
+}
+
+/// @brief 把当前选中条目提交下载。
+/// @note 视频分组按剧提交给整组下载队列，保持同一目录；未分组条目逐条提交。
+///       本地条目没有再次下载的意义，只统计跳过数量。
+void PlaylistController::downloadSelectedItems(MediaType type)
+{
+    PlaylistModel *model = modelFor(type);
+    const QVector<int> rows = selectedSourceRows(type);
+    if (model == nullptr || rows.isEmpty()) {
+        emit statusMessage(tr("请先选择要下载的条目"));
+        return;
+    }
+
+    int submitted = 0;
+    int localSkipped = 0;
+    QSet<QString> seen;
+    QHash<QString, QVector<MediaItem>> collections;
+    QStringList collectionOrder;
+    QVector<MediaItem> singles;
+
+    for (int row : std::as_const(rows)) {
+        const MediaItem item = model->itemAt(row);
+        if (!item.isValid())
+            continue;
+        const QString identity = mediaIdentity(item);
+        if (seen.contains(identity))
+            continue;
+        seen.insert(identity);
+        if (!item.online) {
+            ++localSkipped;
+            continue;
+        }
+        ++submitted;
+        if (type == MediaType::Video && !item.collectionKey.isEmpty()) {
+            if (!collections.contains(item.collectionKey))
+                collectionOrder.append(item.collectionKey);
+            collections[item.collectionKey].append(item);
+        } else {
+            singles.append(item);
+        }
+    }
+
+    for (const QString &key : std::as_const(collectionOrder))
+        emit downloadCollectionRequested(collections.value(key));
+    for (const MediaItem &item : std::as_const(singles))
+        emit downloadRequested(item);
+
+    if (submitted == 0) {
+        emit statusMessage(tr("选中的 %1 个条目都已是本地文件，无需下载").arg(localSkipped));
+        return;
+    }
+    if (localSkipped > 0) {
+        emit statusMessage(tr("已提交 %1 个下载任务；%2 个本地条目已跳过")
+                               .arg(submitted)
+                               .arg(localSkipped));
+    } else {
+        emit statusMessage(tr("已提交 %1 个下载任务").arg(submitted));
     }
 }
 
@@ -1144,12 +1684,31 @@ void PlaylistController::showContextMenu(MediaType type, QAbstractItemView *view
                                          PlaylistModel *model, const QPoint &pos)
 {
     const QModelIndex index = view->indexAt(pos);
+
+    // 右键未选中行时先把它设为唯一选中；右键已在多选中的行则保留整组选择，
+    // 否则“移除选中”会只删当前行，和用户看到的蓝底多选不一致。
+    if (index.isValid() && view->selectionModel() != nullptr
+        && !view->selectionModel()->isSelected(index)) {
+        view->selectionModel()->select(index, QItemSelectionModel::ClearAndSelect
+                                                  | QItemSelectionModel::Rows);
+        view->setCurrentIndex(index);
+    }
+
     const bool isVideoGroup =
         type == MediaType::Video && m_videoTreeModel != nullptr
         && m_videoTreeModel->isGroup(index);
     const QString selectedGroupKey =
         isVideoGroup ? m_videoTreeModel->groupKey(index) : QString();
     const int selectedGroupSize = isVideoGroup ? m_videoTreeModel->groupSize(index) : 0;
+    const QVector<int> selectedRows = selectedSourceRows(type);
+    const bool massSelection = view->selectionModel() != nullptr
+                               && view->selectionModel()->selectedRows(0).size() > 1;
+    int onlineSelected = 0;
+    for (int row : selectedRows) {
+        const MediaItem item = model->itemAt(row);
+        if (item.isValid() && item.online)
+            ++onlineSelected;
+    }
 
     QMenu menu(view);
     if (m_dirty) {
@@ -1161,11 +1720,20 @@ void PlaylistController::showContextMenu(MediaType type, QAbstractItemView *view
     QAction *playAction = nullptr;
     QAction *downloadAction = nullptr;
     QAction *downloadCollectionAction = nullptr;
+    QAction *downloadSelectionAction = nullptr;
     QAction *savePreviewAction = nullptr;
     QAction *removeAction = nullptr;
+    QAction *removeSelectionAction = nullptr;
     MediaItem selectedItem;
     const int selectedRow = sourceRowForIndex(type, index);
-    if (index.isValid()) {
+    if (massSelection) {
+        if (onlineSelected > 0) {
+            downloadSelectionAction =
+                menu.addAction(tr("下载选中（%1 个在线条目）").arg(onlineSelected));
+        }
+        removeSelectionAction = menu.addAction(tr("移除选中（%1 个条目）").arg(selectedRows.size()));
+        menu.addSeparator();
+    } else if (index.isValid()) {
         selectedItem = model->itemAt(selectedRow);
         if (!isVideoGroup && selectedItem.previewOnly) {
             savePreviewAction = menu.addAction(tr("保存到播放列表（临时条目）"));
@@ -1233,7 +1801,11 @@ void PlaylistController::showContextMenu(MediaType type, QAbstractItemView *view
         return candidate;
     };
 
-    if (chosen == downloadCollectionAction) {
+    if (chosen == downloadSelectionAction) {
+        downloadSelectedItems(type);
+    } else if (chosen == removeSelectionAction) {
+        removeSelectedRows(type);
+    } else if (chosen == downloadCollectionAction) {
         // 树在菜单打开期间可能因下载完成而重建，按分组 key 重新取一次当前剧集，
         // 不能沿用点击时的行号快照。
         const QVector<int> rows = m_videoTreeModel->sourceRowsForGroup(selectedGroupKey);
@@ -1276,12 +1848,16 @@ void PlaylistController::showContextMenu(MediaType type, QAbstractItemView *view
     } else if (chosen == removeAction) {
         if (isVideoGroup) {
             // 分组节点删除整部剧；key 在菜单打开期间保持稳定，树重建后仍能定位。
-            removeCollection(type, selectedGroupKey);
+            const QVector<int> rows = m_videoTreeModel->sourceRowsForGroup(selectedGroupKey);
+            if (rows.isEmpty())
+                emit statusMessage(tr("该剧集已从列表移除"));
+            else
+                removeRowsBatch(type, rows);
             return;
         }
         const int row = rowForSelection();
         if (row >= 0)
-            removeRow(type, row);
+            removeRowsBatch(type, {row});
         else
             emit statusMessage(tr("该条目已从列表移除"));
     } else if (chosen == clearAction) {

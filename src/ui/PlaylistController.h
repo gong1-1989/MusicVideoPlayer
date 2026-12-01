@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QPoint>
 #include <QStringList>
+#include <QVector>
 
 class PlaybackController;
 class PlaylistModel;
@@ -80,6 +81,12 @@ public:
     void addSearchItem(const MediaItem &item, MediaType type);
     /// 整组加入：多集剧只写盘一次，最后汇总新增/更新/重复的集数。
     void addSearchItems(const QVector<MediaItem> &items, MediaType type);
+    /// 删除当前视图全部选中条目；视频分组节点会展开成整组。
+    /// 一次批量删除只落盘一次，并统一清理对应播放/歌词缓存。
+    void removeSelectedRows(MediaType type);
+    /// 把当前视图选中条目提交下载；视频按剧集分组交给整组下载队列，
+    /// 已是本地的条目跳过并汇总提示。
+    void downloadSelectedItems(MediaType type);
     /// 本地文件导入：自动找同名 .lrc
     void addLocalFiles(MediaType type, const QStringList &files);
     /// 下载完成后把列表里同一来源条目更新为本地文件；找不到则忽略
@@ -106,9 +113,24 @@ protected:
 
 private:
     void bindView(QAbstractItemView *view, PlaylistModel *model, MediaType type);
-    void removeIndex(MediaType type, const QModelIndex &index);
-    void removeCollection(MediaType type, const QString &key);
-    void removeRow(MediaType type, int row);
+    /// 播放列表拖拽：只接受本列表的私有 MIME，按投影后的目标行算新顺序。
+    bool handlePlaylistDragEvent(MediaType type, QAbstractItemView *view, QEvent *event);
+    /// 当前视图选中的真实源行；视频分组节点展开为整组，子节点只取自身。
+    QVector<int> selectedSourceRows(MediaType type, QStringList *groupKeys = nullptr) const;
+    /// 拖拽影视条目时以“整部剧”为单位：选中任意一集即移动所属分组，
+    /// 防止只移动一集后分组在树里拆开或整组跳到别处。
+    QVector<int> videoRowsForDrag(const QVector<int> &selectedRows,
+                                  QStringList *groupKeys) const;
+    /// 把音乐选中行移动到 insertBefore（移动前模型坐标）之前。
+    bool reorderMusicSelection(const QVector<int> &rows, int insertBefore);
+    /// 把视频选中分组/散条目移动到目标分组之前或之后。
+    bool reorderVideoSelection(const QVector<int> &rows, const QStringList &groupKeys,
+                               int targetRow, bool after);
+    /// 重排后按条目身份恢复选中；影视分组按 key 重新定位。
+    void restoreSelection(MediaType type, const QVector<MediaItem> &items,
+                          const QStringList &groupKeys);
+    /// 批量删除一组源行，只落盘一次。
+    void removeRowsBatch(MediaType type, QVector<int> rows);
     void clearPlaylist(MediaType type);
     void showContextMenu(MediaType type, QAbstractItemView *view, PlaylistModel *model,
                          const QPoint &pos);
@@ -142,6 +164,11 @@ private:
     QPoint m_pressedGroupPos;
     /// 双击时第一次单击已经切换过；忽略双击产生的第二次释放，避免来回抵消。
     bool m_skipGroupRelease = false;
+    /// 拖拽进入时保存的源行：Drop 发生在同一视图内，但菜单/下载回调
+    /// 可能已在拖拽过程中改动模型，使用进入时快照并在重排前重新校验。
+    QVector<int> m_musicDragRows;
+    QVector<int> m_videoDragRows;
+    QStringList m_videoDragGroupKeys;
 };
 
 #endif // PLAYLISTCONTROLLER_H

@@ -4,7 +4,17 @@
 #include "media/MediaItem.h"
 
 #include <QAbstractListModel>
+#include <QStringList>
 #include <QVector>
+
+class QMimeData;
+
+/// 播放列表内部拖拽使用的私有 MIME 类型。音乐和影视分开，
+/// 避免把一个列表的行拖进另一张列表后按错误行号重排。
+namespace PlaylistMime {
+inline constexpr const char *MusicRows = "application/x-mvp-playlist-music-rows";
+inline constexpr const char *VideoRows = "application/x-mvp-playlist-video-rows";
+} // namespace PlaylistMime
 
 /// 播放列表数据模型：唯一数据源，播放行号和持久化都以这里为准。
 /// 音乐页由 QListView 直接绑定；视频页通过 PlaylistTreeModel 折叠展示，
@@ -39,6 +49,13 @@ public:
 
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
+    Qt::ItemFlags flags(const QModelIndex &index) const override;
+    QStringList mimeTypes() const override;
+    QMimeData *mimeData(const QModelIndexList &indexes) const override;
+    bool canDropMimeData(const QMimeData *data, Qt::DropAction action, int row, int column,
+                         const QModelIndex &parent) const override;
+    Qt::DropActions supportedDropActions() const override;
+    Qt::DropActions supportedDragActions() const override;
 
     /// 按 mediaIdentity 去重后追加；重复返回 false。
     bool addItem(const MediaItem &item);
@@ -51,6 +68,10 @@ public:
 
     /// 整体替换（恢复上次会话的列表用），会重置模型并顺手去掉重复条目
     void setItems(const QVector<MediaItem> &items);
+    /// 按给定行序列重排整个模型；序列必须是完整、无重复、无越界的排列。
+    /// 返回是否真的改变了顺序。拖拽排序会先算好新序列再一次性重置，
+    /// 避免多选拖拽产生多次 beginMoveRows 和错位的选中状态。
+    bool reorderRows(const QVector<int> &newOrder);
     QVector<MediaItem> items() const { return m_items; }
 
     MediaItem itemAt(int row) const;

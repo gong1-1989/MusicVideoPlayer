@@ -7,6 +7,7 @@
 #include <QStringList>
 #include <QVector>
 
+class QMimeData;
 class PlaylistModel;
 
 /// 视频播放列表的展示层：把扁平 PlaylistModel 里同一部剧的多集折叠成
@@ -28,6 +29,13 @@ public:
     explicit PlaylistTreeModel(PlaylistModel *source, QObject *parent = nullptr);
 
     PlaylistModel *sourceModel() const { return m_source; }
+
+    QStringList mimeTypes() const override;
+    QMimeData *mimeData(const QModelIndexList &indexes) const override;
+    bool canDropMimeData(const QMimeData *data, Qt::DropAction action, int row, int column,
+                         const QModelIndex &parent) const override;
+    Qt::DropActions supportedDropActions() const override;
+    Qt::DropActions supportedDragActions() const override;
 
     /// 展示节点对应的源行；分组节点返回第一集，非法节点返回 -1。
     int sourceRow(const QModelIndex &index) const;

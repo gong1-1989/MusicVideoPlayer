@@ -2,6 +2,11 @@
 /// @brief 播放列表模型的行数据、判重与局部刷新实现。
 #include "core/PlaylistModel.h"
 
+#include <QBitArray>
+#include <QMimeData>
+
+#include <utility>
+
 /// @brief 构造空列表模型。
 PlaylistModel::PlaylistModel(QObject *parent)
     : QAbstractListModel(parent)
@@ -80,6 +85,63 @@ QVariant PlaylistModel::data(const QModelIndex &index, int role) const
     default:
         return QVariant();
     }
+}
+
+/// @brief 顶层行默认可选中但不可拖动；显式补 ItemIsDragEnabled，
+/// 否则 QListView 不会为播放列表生成拖拽。
+Qt::ItemFlags PlaylistModel::flags(const QModelIndex &index) const
+{
+    Qt::ItemFlags result = QAbstractListModel::flags(index);
+    if (index.isValid())
+        result |= Qt::ItemIsDragEnabled;
+    return result;
+}
+
+QStringList PlaylistModel::mimeTypes() const
+{
+    return {QString::fromLatin1(PlaylistMime::MusicRows)};
+}
+
+/// @brief 拖拽负载只记录源行号；接收端在 Drop 时按当前模型重新校验行号，
+///        避免菜单/下载回调在拖拽期间改动列表后按旧行号乱序。
+QMimeData *PlaylistModel::mimeData(const QModelIndexList &indexes) const
+{
+    QVector<int> rows;
+    rows.reserve(indexes.size());
+    for (const QModelIndex &index : indexes) {
+        if (index.isValid() && index.row() >= 0 && index.row() < m_items.size()
+            && !rows.contains(index.row())) {
+            rows.append(index.row());
+        }
+    }
+    if (rows.isEmpty())
+        return nullptr;
+
+    QByteArray payload;
+    for (int row : std::as_const(rows)) {
+        payload += QByteArray::number(row);
+        payload += '\n';
+    }
+
+    auto *data = new QMimeData;
+    data->setData(QString::fromLatin1(PlaylistMime::MusicRows), payload);
+    return data;
+}
+
+bool PlaylistModel::canDropMimeData(const QMimeData *data, Qt::DropAction, int, int,
+                                    const QModelIndex &) const
+{
+    return data != nullptr && data->hasFormat(QString::fromLatin1(PlaylistMime::MusicRows));
+}
+
+Qt::DropActions PlaylistModel::supportedDropActions() const
+{
+    return Qt::MoveAction | Qt::CopyAction;
+}
+
+Qt::DropActions PlaylistModel::supportedDragActions() const
+{
+    return Qt::MoveAction;
 }
 
 /// @brief 追加一条有效且未重复的条目。
@@ -268,6 +330,43 @@ void PlaylistModel::setItems(const QVector<MediaItem> &items)
     // 旧版本存下来的列表里可能已经有重复条目，恢复时一并清理
     m_items = dedupeMediaItems(items);
     endResetModel();
+}
+
+/// @brief 按给定行序列重排整个模型。
+/// @return 序列非法或顺序未变化返回 false。
+/// @note 使用一次 modelReset，而不是逐行 moveRows：多选拖拽可能包含多个不连续
+///       区间，逐段移动会让行号在每次移动后变化，难以保证选中与当前播放行正确。
+bool PlaylistModel::reorderRows(const QVector<int> &newOrder)
+{
+    if (newOrder.size() != m_items.size())
+        return false;
+
+    QBitArray seen(m_items.size(), false);
+    for (int row : newOrder) {
+        if (row < 0 || row >= m_items.size() || seen.testBit(row))
+            return false;
+        seen.setBit(row, true);
+    }
+
+    bool changed = false;
+    for (int i = 0; i < newOrder.size(); ++i) {
+        if (newOrder.at(i) != i) {
+            changed = true;
+            break;
+        }
+    }
+    if (!changed)
+        return false;
+
+    QVector<MediaItem> ordered;
+    ordered.reserve(newOrder.size());
+    for (int row : newOrder)
+        ordered.append(m_items.at(row));
+
+    beginResetModel();
+    m_items = std::move(ordered);
+    endResetModel();
+    return true;
 }
 
 /// @brief 返回指定行的条目副本；越界返回空条目。

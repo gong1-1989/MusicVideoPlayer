@@ -62,6 +62,10 @@ public:
     /// 列表里删掉了一行后调用：正在播的那首被删则停下，删的是前面的行则下标前移
     void onPlaylistRowRemoved(int row);
 
+    /// 播放列表拖拽重排后调用：当前条目内容没变，只同步新的行号，
+    /// 否则上一首/下一首仍按旧行号取到相邻的另一条。
+    void onPlaylistRowsReordered(int row);
+
     /// 删除条目前释放代理线程对该条目磁盘缓存的句柄。
     /// 代理为支持拖动会长期保留打开的文件；不先释放，
     /// MediaCache::removeForItem 在 Windows 上会因占用而删不掉。

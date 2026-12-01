@@ -2,7 +2,9 @@
 /// @brief 界面层纯逻辑测试：列表度量、播放列表/设置控制器、主题、歌词与
 ///        本地文件过滤器（含播放器专用格式拦截）。
 #include "core/PlaybackController.h"
+#include "core/PlaylistModel.h"
 #include "core/PlaylistStore.h"
+#include "core/PlaylistTreeModel.h"
 #include "cache/MediaCache.h"
 #include "cache/LyricsCache.h"
 #include "media/MediaItem.h"
@@ -38,6 +40,7 @@
 #include <QFileInfo>
 #include <QFrame>
 #include <QImage>
+#include <QItemSelectionModel>
 #include <QLineEdit>
 #include <QListView>
 #include <QLabel>
@@ -137,6 +140,8 @@ private slots:
     void settingsDialogMovesLayoutShortcutsAndConcurrency();
     void previewItemNeverPersistsUnlessPromoted();
     void addSearchItemsAddsWholeCollectionInOneBatch();
+    void playlistReordersRowsAndBatchRemovesSelection();
+    void playlistBatchDownloadExpandsVideoSeries();
     void downloadedItemSwitchesPlaylistToLocalSource();
     void proprietaryVideoFilesAreRejectedWithHint();
     void settingsVolumePersistsPlaybackValue();
@@ -926,6 +931,143 @@ void UiLogicTest::addSearchItemsAddsWholeCollectionInOneBatch()
     QCOMPARE(controller.videoModel()->size(), 3);
     QCOMPARE(PlaylistStore::load(MediaType::Video).size(), 3);
 
+    if (oldDataDir.isEmpty())
+        qunsetenv("MVP_DATA_DIR");
+    else
+        qputenv("MVP_DATA_DIR", oldDataDir);
+}
+
+/// @brief 播放列表必须支持多选、内部拖拽，并能按完整排列重排。
+/// @note 拖拽事件本身由远端界面验收；这里覆盖模型重排与批量删除两条
+///       最容易破坏行号/持久化一致性的路径。
+void UiLogicTest::playlistReordersRowsAndBatchRemovesSelection()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QByteArray oldDataDir = qgetenv("MVP_DATA_DIR");
+    qputenv("MVP_DATA_DIR", temp.path().toUtf8());
+
+    PlaybackController player;
+    QTabWidget tabs;
+    QListView *musicView = new QListView;
+    QTreeView *videoView = new QTreeView;
+    tabs.addTab(musicView, QStringLiteral("音乐"));
+    tabs.addTab(videoView, QStringLiteral("视频"));
+    PlaylistController controller(&player, PlaylistUi{musicView, videoView, &tabs});
+
+    QVector<MediaItem> songs;
+    for (int i = 0; i < 4; ++i) {
+        MediaItem song;
+        song.type = MediaType::Music;
+        song.title = QStringLiteral("歌曲%1").arg(i);
+        song.url = QUrl(QStringLiteral("https://example.com/song-%1.mp3").arg(i));
+        song.online = true;
+        songs.append(song);
+    }
+    controller.addSearchItems(songs, MediaType::Music);
+    QCOMPARE(controller.musicModel()->size(), 4);
+
+    // Ctrl/Shift 多选与拖拽开关必须在控制器构造后立即生效。
+    QCOMPARE(musicView->selectionMode(), QAbstractItemView::ExtendedSelection);
+    QCOMPARE(videoView->selectionMode(), QAbstractItemView::ExtendedSelection);
+    QCOMPARE(musicView->dragDropMode(), QAbstractItemView::DragDrop);
+    QVERIFY(musicView->dragEnabled());
+    QVERIFY(musicView->acceptDrops());
+    QVERIFY(controller.musicModel()->mimeTypes().contains(
+        QString::fromLatin1(PlaylistMime::MusicRows)));
+
+    // 完整排列重排：2,0,1,3；非法序列必须原样拒绝，不能丢行或重复。
+    QVERIFY(controller.musicModel()->reorderRows({2, 0, 1, 3}));
+    QCOMPARE(controller.musicModel()->itemAt(0).title, QStringLiteral("歌曲2"));
+    QCOMPARE(controller.musicModel()->itemAt(1).title, QStringLiteral("歌曲0"));
+    QCOMPARE(controller.musicModel()->itemAt(2).title, QStringLiteral("歌曲1"));
+    QCOMPARE(controller.musicModel()->itemAt(3).title, QStringLiteral("歌曲3"));
+    QVERIFY(!controller.musicModel()->reorderRows({0, 0, 1, 2}));
+    QVERIFY(!controller.musicModel()->reorderRows({0, 1, 2}));
+
+    // 多选两行后批量删除，只落盘一次；剩余顺序必须仍是模型顺序。
+    QItemSelectionModel *selection = musicView->selectionModel();
+    QVERIFY(selection != nullptr);
+    selection->select(controller.musicModel()->index(0),
+                      QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    selection->select(controller.musicModel()->index(2),
+                      QItemSelectionModel::Select | QItemSelectionModel::Rows);
+    controller.removeSelectedRows(MediaType::Music);
+
+    QCOMPARE(controller.musicModel()->size(), 2);
+    QCOMPARE(controller.musicModel()->itemAt(0).title, QStringLiteral("歌曲0"));
+    QCOMPARE(controller.musicModel()->itemAt(1).title, QStringLiteral("歌曲3"));
+    const QVector<MediaItem> saved = PlaylistStore::load(MediaType::Music);
+    QCOMPARE(saved.size(), 2);
+    QCOMPARE(saved.at(0).title, QStringLiteral("歌曲0"));
+    QCOMPARE(saved.at(1).title, QStringLiteral("歌曲3"));
+
+    player.shutdownStreamProxy();
+    if (oldDataDir.isEmpty())
+        qunsetenv("MVP_DATA_DIR");
+    else
+        qputenv("MVP_DATA_DIR", oldDataDir);
+}
+
+/// @brief 影视列表选中剧头后批量下载应按剧分组，而不是把几十集逐个提交。
+void UiLogicTest::playlistBatchDownloadExpandsVideoSeries()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QByteArray oldDataDir = qgetenv("MVP_DATA_DIR");
+    qputenv("MVP_DATA_DIR", temp.path().toUtf8());
+
+    PlaybackController player;
+    QTabWidget tabs;
+    QListView *musicView = new QListView;
+    QTreeView *videoView = new QTreeView;
+    tabs.addTab(musicView, QStringLiteral("音乐"));
+    tabs.addTab(videoView, QStringLiteral("视频"));
+    PlaylistController controller(&player, PlaylistUi{musicView, videoView, &tabs});
+
+    QVector<MediaItem> episodes;
+    const auto appendCollection = [&episodes](const QString &key, const QString &name, int count) {
+        for (int i = 1; i <= count; ++i) {
+            MediaItem episode;
+            episode.type = MediaType::Video;
+            episode.title = QStringLiteral("%1 第 %2 集").arg(name).arg(i);
+            episode.url = QUrl(QStringLiteral("https://example.com/%1-%2.m3u8").arg(key).arg(i));
+            episode.webUrl = QUrl(QStringLiteral("https://example.com/%1").arg(key));
+            episode.online = true;
+            episode.collectionKey = key;
+            episode.collectionTitle = name;
+            episodes.append(episode);
+        }
+    };
+    appendCollection(QStringLiteral("alpha"), QStringLiteral("剧A"), 3);
+    appendCollection(QStringLiteral("beta"), QStringLiteral("剧B"), 2);
+    controller.addSearchItems(episodes, MediaType::Video);
+
+    PlaylistTreeModel *tree = qobject_cast<PlaylistTreeModel *>(controller.videoView()->model());
+    QVERIFY(tree != nullptr);
+    QCOMPARE(tree->rowCount(), 2);
+    QItemSelectionModel *selection = controller.videoView()->selectionModel();
+    QVERIFY(selection != nullptr);
+    selection->select(tree->index(0, 0),
+                      QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    selection->select(tree->index(1, 0),
+                      QItemSelectionModel::Select | QItemSelectionModel::Rows);
+
+    int collectionsSubmitted = 0;
+    int singlesSubmitted = 0;
+    QObject::connect(&controller, &PlaylistController::downloadCollectionRequested,
+                     [&collectionsSubmitted](const QVector<MediaItem> &items) {
+                         if (!items.isEmpty())
+                             ++collectionsSubmitted;
+                     });
+    QObject::connect(&controller, &PlaylistController::downloadRequested,
+                     [&singlesSubmitted](const MediaItem &) { ++singlesSubmitted; });
+
+    controller.downloadSelectedItems(MediaType::Video);
+    QCOMPARE(collectionsSubmitted, 2);
+    QCOMPARE(singlesSubmitted, 0);
+
+    player.shutdownStreamProxy();
     if (oldDataDir.isEmpty())
         qunsetenv("MVP_DATA_DIR");
     else
