@@ -13,6 +13,7 @@
 #include "net/SourceRegistry.h"
 #include "settings/AppShortcuts.h"
 #include "settings/AppSettings.h"
+#include "ui/DiagnosticsDialog.h"
 #include "ui/DownloadController.h"
 #include "ui/FullscreenController.h"
 #include "ui/LyricsController.h"
@@ -426,6 +427,8 @@ MainWindow::MainWindow(QWidget *parent)
                    tr("全屏 / 退出全屏"), 20);
     UiIcons::apply(ui->btn_downloads, QStringLiteral("downloads"),
                    tr("下载任务"), 20);
+    UiIcons::apply(ui->btn_diagnostics, QStringLiteral("diagnostics"),
+                   tr("诊断与日志"), 20);
     UiIcons::apply(ui->btn_volume, QStringLiteral("volume"), tr("音量"), 20);
     setupVolumePopup();
     connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this,
@@ -439,6 +442,8 @@ MainWindow::MainWindow(QWidget *parent)
                                tr("全屏 / 退出全屏"), 20);
                 UiIcons::apply(ui->btn_downloads, QStringLiteral("downloads"),
                                tr("下载任务"), 20);
+                UiIcons::apply(ui->btn_diagnostics, QStringLiteral("diagnostics"),
+                               tr("诊断与日志"), 20);
                 UiIcons::apply(ui->btn_volume, QStringLiteral("volume"), tr("音量"), 20);
                 QTimer::singleShot(0, this, &MainWindow::updateControlBarCentering);
                 QTimer::singleShot(0, this, &MainWindow::updateAdaptiveMetrics);
@@ -528,6 +533,8 @@ void MainWindow::setupConnections()
 {
     connect(ui->btn_openSearch, &QPushButton::clicked,
             this, &MainWindow::showSearchWindow);
+    connect(ui->btn_diagnostics, &QPushButton::clicked,
+            this, &MainWindow::openDiagnostics);
 
     // 播放列表目前是自动保存；显式保存入口（Ctrl+S）由动态快捷键统一创建，
     // 这样用户可以把它改成别的组合键。
@@ -656,6 +663,8 @@ void MainWindow::executeShortcutAction(const QString &actionId)
     } else if (actionId == QLatin1String("downloads")) {
         if (m_downloads != nullptr)
             m_downloads->openManager();
+    } else if (actionId == QLatin1String("diagnostics")) {
+        openDiagnostics();
     } else if (actionId == QLatin1String("volumeUp")
                || actionId == QLatin1String("volumeDown")) {
         const int step = actionId == QLatin1String("volumeUp") ? 5 : -5;
@@ -685,6 +694,9 @@ void MainWindow::updateShortcutTooltips()
     if (ui->btn_downloads != nullptr)
         ui->btn_downloads->setToolTip(
             withKey(tr("下载任务"), QStringLiteral("downloads")));
+    if (ui->btn_diagnostics != nullptr)
+        ui->btn_diagnostics->setToolTip(
+            withKey(tr("诊断与日志"), QStringLiteral("diagnostics")));
 }
 
 void MainWindow::showSearchWindow(){
@@ -708,6 +720,27 @@ void MainWindow::showSearchWindow(){
         m_searchWindow->setProperty("placed", true);
     }
     m_searchWindow->focusSearch();
+}
+
+/// @brief 打开诊断与日志面板。
+/// @note 面板是非模态的：用户可以在播放中查看日志、导出诊断包，不需要先停播。
+///       重复点击只前置已打开的窗口，避免堆出多个定时读取同一日志的实例。
+void MainWindow::openDiagnostics()
+{
+    if (auto *existing =
+            findChild<DiagnosticsDialog *>(QString(), Qt::FindDirectChildrenOnly)) {
+        existing->show();
+        existing->raise();
+        existing->activateWindow();
+        return;
+    }
+
+    auto *dialog = new DiagnosticsDialog(m_player, this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setModal(false);
+    dialog->show();
+    dialog->raise();
+    dialog->activateWindow();
 }
 
 void MainWindow::on_btn_settings_clicked()

@@ -1,0 +1,57 @@
+/// @file DiagnosticsDialog.h
+/// @brief 播放与日志诊断面板：只读实时日志、过滤、打开日志目录与导出诊断包。
+/// @note 第一版不把日志写入内存环形缓冲；只按偏移读取当前日志文件，
+///       避免诊断功能反过来改变日志系统的 flush 和线程行为。
+#ifndef DIAGNOSTICSDIALOG_H
+#define DIAGNOSTICSDIALOG_H
+
+#include <QDialog>
+#include <QJsonObject>
+#include <QStringList>
+
+class PlaybackController;
+class QCheckBox;
+class QComboBox;
+class QLabel;
+class QLineEdit;
+class QPlainTextEdit;
+class QTimer;
+
+class DiagnosticsDialog : public QDialog
+{
+    Q_OBJECT
+
+public:
+    explicit DiagnosticsDialog(PlaybackController *player, QWidget *parent = nullptr);
+
+private:
+    void buildUi();
+    void reloadLog();
+    void rebuildView();
+    void followLog();
+    void updateModuleChoices();
+    void updateStatus(const QString &message = QString());
+    void exportPackage();
+    void openLogDirectory();
+
+    QJsonObject buildSummary() const;
+    QJsonObject buildSettingsSnapshot() const;
+    QJsonObject buildPlaybackSnapshot() const;
+    QJsonObject buildCacheSnapshot() const;
+
+    PlaybackController *m_player = nullptr;
+    QString m_logPath;
+    qint64 m_offset = 0;
+    QStringList m_lines;
+
+    QPlainTextEdit *m_view = nullptr;
+    QComboBox *m_level = nullptr;
+    QComboBox *m_module = nullptr;
+    QLineEdit *m_keyword = nullptr;
+    QCheckBox *m_follow = nullptr;
+    QLabel *m_path = nullptr;
+    QLabel *m_status = nullptr;
+    QTimer *m_timer = nullptr;
+};
+
+#endif // DIAGNOSTICSDIALOG_H

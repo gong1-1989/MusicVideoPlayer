@@ -408,6 +408,28 @@
               </widget>
              </item>
              <item>
+              <widget class="QPushButton" name="btn_diagnostics">
+               <property name="minimumSize">
+                <size>
+                 <width>38</width>
+                 <height>38</height>
+                </size>
+               </property>
+               <property name="maximumSize">
+                <size>
+                 <width>38</width>
+                 <height>38</height>
+                </size>
+               </property>
+               <property name="toolTip">
+                <string>诊断与日志 (Ctrl+Shift+D)</string>
+               </property>
+               <property name="text">
+                <string></string>
+               </property>
+              </widget>
+             </item>
+             <item>
               <spacer name="spacer_controlLeftTrailing">
                <property name="orientation">
                 <enum>Qt::Horizontal</enum>

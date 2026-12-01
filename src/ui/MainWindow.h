@@ -87,6 +87,8 @@ private:
     void setupConnections();
     /// @brief 打开（或前置）独立搜索窗口。
     void showSearchWindow();
+    /// @brief 打开诊断与日志面板；不阻塞播放，关闭后自动释放。
+    void openDiagnostics();
     /// 依据 AppSettings/AppShortcuts 重建全部动态快捷键；设置变化后立即生效
     void rebuildShortcuts();
     /// @brief 按动作 ID 执行一次快捷键动作。

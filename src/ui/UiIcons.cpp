@@ -226,6 +226,21 @@ QPixmap builtinPixmap(const QString &name, const QColor &color, int pixelSize)
             const QPointF to(32 + std::cos(angle) * 23, 32 + std::sin(angle) * 23);
             painter->drawLine(from, to);
         }
+    } else if (name == QLatin1String("diagnostics")) {
+        // 显示器 + 心电折线：表示“看播放状态/日志”，与齿轮设置区分。
+        painter->setBrush(Qt::NoBrush);
+        painter->drawRoundedRect(QRectF(10, 12, 44, 31), 4, 4);
+        painter->drawLine(QPointF(32, 43), QPointF(32, 52));
+        painter->drawLine(QPointF(22, 52), QPointF(42, 52));
+        QPainterPath pulse;
+        pulse.moveTo(16, 28);
+        pulse.lineTo(23, 28);
+        pulse.lineTo(27, 22);
+        pulse.lineTo(33, 34);
+        pulse.lineTo(38, 25);
+        pulse.lineTo(41, 28);
+        pulse.lineTo(48, 28);
+        painter->drawPath(pulse);
     } else if (name == QLatin1String("volume")) {
         QPolygonF speaker;
         speaker << QPointF(12, 26) << QPointF(21, 26) << QPointF(32, 16)

@@ -32,6 +32,8 @@ const AppShortcuts::Action kActions[] = {
      QStringLiteral("Ctrl+F"), false},
     {QStringLiteral("downloads"), QStringLiteral("打开下载任务"),
      QStringLiteral("Ctrl+J"), false},
+    {QStringLiteral("diagnostics"), QStringLiteral("打开诊断与日志"),
+     QStringLiteral("Ctrl+Shift+D"), false},
     {QStringLiteral("volumeUp"), QStringLiteral("音量 +"),
      QStringLiteral("Ctrl+Up"), false},
     {QStringLiteral("volumeDown"), QStringLiteral("音量 -"),

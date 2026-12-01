@@ -62,6 +62,12 @@ qt_add_library(mvp_core STATIC
     src/util/MediaExtensions.cpp
     src/util/Logging.h
     src/util/Logging.cpp
+    src/util/LogTail.h
+    src/util/LogTail.cpp
+    src/util/ZipWriter.h
+    src/util/ZipWriter.cpp
+    src/util/DiagnosticPackage.h
+    src/util/DiagnosticPackage.cpp
     src/util/NetworkAddressPolicy.h
     src/util/NetworkAddressPolicy.cpp
     src/util/PageMediaExtractor.h
@@ -240,6 +246,8 @@ qt_add_executable(MusicVideoPlayer WIN32
     src/ui/DownloadManagerDialog.h
     src/ui/DownloadManagerDialog.cpp
     src/ui/DownloadManagerDialog.ui
+    src/ui/DiagnosticsDialog.h
+    src/ui/DiagnosticsDialog.cpp
     src/ui/PlaybackUiController.h
     src/ui/PlaybackUiController.cpp
     src/ui/SeekSlider.h
@@ -323,6 +331,15 @@ target_link_libraries(mvp_logging_tests PRIVATE
 )
 mvp_enable_warnings(mvp_logging_tests)
 add_test(NAME mvp_logging COMMAND mvp_logging_tests)
+
+# 诊断面板：日志尾读/过滤、只消费完整行、诊断包 ZIP 结构。
+add_executable(mvp_diagnostics_tests tests/test_diagnostics.cpp)
+target_link_libraries(mvp_diagnostics_tests PRIVATE
+    mvp_core
+    Qt6::Test
+)
+mvp_enable_warnings(mvp_diagnostics_tests)
+add_test(NAME mvp_diagnostics COMMAND mvp_diagnostics_tests)
 
 # 日志覆盖审计：零日志文件必须进入豁免清单，禁止裸 q* 和未知模块分类。
 find_package(Python3 COMPONENTS Interpreter QUIET)
