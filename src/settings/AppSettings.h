@@ -49,6 +49,11 @@ void setPlaybackVolume(int percent);
 int playbackMode();                ///< 对应 PlaybackController::Mode
 void setPlaybackMode(int mode);
 
+/// 按音乐/影视分别记住用户选择的常驻播放倍速，范围 0.5..3.0。
+/// 长按快进使用的临时 2× 不写入这里，切歌后不会被带成默认速度。
+qreal playbackRate(MediaType type);
+void setPlaybackRate(MediaType type, qreal rate);
+
 /// 播放影视时向 Windows 申请阻止空闲熄屏/睡眠；默认开启。
 /// 只影响本进程，不改系统电源计划；暂停、最小化和退出时自动释放。
 bool preventDisplaySleepDuringVideo();

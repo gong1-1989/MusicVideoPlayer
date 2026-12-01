@@ -29,6 +29,8 @@ const char kWindowPreset[] = "ui/windowPreset";
 const char kGeometry[] = "ui/geometry";
 const char kVolume[] = "playback/volume";
 const char kMode[] = "playback/mode";
+const char kMusicRate[] = "playback/musicRate";
+const char kVideoRate[] = "playback/videoRate";
 const char kPreventDisplaySleep[] = "playback/preventDisplaySleep";
 const char kLastItemType[] = "playback/lastItemType";
 const char kLastItemIdentity[] = "playback/lastItemIdentity";
@@ -292,6 +294,22 @@ int playbackMode()
 void setPlaybackMode(int mode)
 {
     settings().setValue(QLatin1String(kMode), qBound(0, mode, 2));
+}
+
+/// @brief 读取音乐或影视的常驻播放倍速。
+/// @return 0.5..3.0 之间的倍速；旧配置没有该键时默认为 1.0。
+/// @note 只保存用户在倍速菜单里选定的值，长按快进的临时 2× 不写入。
+qreal playbackRate(MediaType type)
+{
+    const char *key = type == MediaType::Music ? kMusicRate : kVideoRate;
+    const double value = settings().value(QLatin1String(key), 1.0).toDouble();
+    return qBound(0.5, value, 3.0);
+}
+
+void setPlaybackRate(MediaType type, qreal rate)
+{
+    const char *key = type == MediaType::Music ? kMusicRate : kVideoRate;
+    settings().setValue(QLatin1String(key), qBound(0.5, static_cast<double>(rate), 3.0));
 }
 
 /// @brief 播放影视时是否阻止 Windows 空闲熄屏/睡眠。

@@ -3,6 +3,7 @@
 #include "ui/PlaybackUiController.h"
 
 #include "core/PlaylistModel.h"
+#include "settings/AppSettings.h"
 #include "ui/LyricsController.h"
 #include "ui/PlaylistController.h"
 #include "ui/ThemeManager.h"
@@ -12,11 +13,13 @@
 #include "util/TimeFormat.h"
 
 #include <QApplication>
+#include <QAction>
 #include <QEvent>
 #include <QLabel>
 #include <QListView>
 #include <QLoggingCategory>
 #include <QMediaPlayer>
+#include <QMenu>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -37,6 +40,22 @@ QString modeName(PlaybackController::Mode mode)
         return QStringLiteral("随机");
     }
     return QStringLiteral("未知");
+}
+
+/// 倍速按钮文字：整数保留 1 位小数，0.75/1.25 这类值保留 2 位，
+/// 避免把用户选择的 0.75× 显示成 0.8×。
+QString rateText(qreal rate)
+{
+    const qreal roundedTenth = qRound(rate * 10) / 10.0;
+    const int digits = qAbs(rate - roundedTenth) < 0.001 ? 1 : 2;
+    return QStringLiteral("%1×").arg(rate, 0, 'f', digits);
+}
+
+/// 常驻倍速的固定档位；菜单和快捷键共用，保证两条入口不会出现不同档位。
+const QVector<qreal> &speedSteps()
+{
+    static const QVector<qreal> steps = {0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0};
+    return steps;
 }
 } // namespace
 
@@ -72,8 +91,19 @@ PlaybackUiController::PlaybackUiController(PlaybackController *player,
     Q_ASSERT(m_ui.seekBack != nullptr);
     Q_ASSERT(m_ui.seekForward != nullptr);
     Q_ASSERT(m_ui.mode != nullptr);
+    Q_ASSERT(m_ui.speed != nullptr);
 
     MVP_LOG_INFO(lcPlaybackUi) << "初始化播放控制条";
+    // 常驻倍速只提供有限档位：QMediaPlayer 对非标准倍率的音频重采样不稳定，
+    // 档位越少越不容易出现变调或爆音；临时长按 2× 仍走独立路径。
+    m_speedMenu = new QMenu(m_ui.speed);
+    for (qreal rate : speedSteps()) {
+        QAction *action = m_speedMenu->addAction(rateText(rate));
+        connect(action, &QAction::triggered, this, [this, rate] {
+            choosePlaybackRate(rate);
+        });
+    }
+    m_ui.speed->setMenu(m_speedMenu);
     // 连续点击进度条时先把目标攒一下：每次点击都立刻 seek 会反复取消
     // StreamProxy 的预取，FFmpeg 正在读的连接被中断后容易整条播放链崩溃。
     m_seekTimer = new QTimer(this);
@@ -233,6 +263,9 @@ PlaybackUiController::PlaybackUiController(PlaybackController *player,
                 m_userSeeking = false;
                 // 视频切歌/切回音乐时先清掉上一帧，等新视频首帧到达再显示
                 m_surface->clearFrame();
+                // 新条目按音乐/影视各自的记忆恢复常驻倍速；PlaybackController
+                // 换源时先回 1×，这里必须紧跟信号补上用户选择。
+                applyPreferredRate(item);
                 emit baseStatusMessage(tr("正在播放：%1").arg(item.displayName()));
                 m_lyrics->setCurrentItem(item);
                 emit currentItemChanged(item, row);
@@ -254,6 +287,7 @@ PlaybackUiController::PlaybackUiController(PlaybackController *player,
             });
 
     refreshIcons();
+    refreshSpeedButton();
     refreshPlayButton(m_player->mediaPlayer()->playbackState());
 }
 
@@ -604,6 +638,79 @@ void PlaybackUiController::modePressed()
     }
     m_player->setMode(nextMode);
     MVP_LOG_INFO(lcPlaybackUi) << "切换播放模式" << modeName(nextMode);
+}
+
+/// @brief 切歌或重新开始播放时按条目类型恢复常驻倍速。
+/// @note 必须在 PlaybackController 把换源速率重置为 1× 之后调用；本方法
+///       只覆盖当前播放速率，不写设置，长按快进的临时 2× 仍由长按逻辑恢复。
+void PlaybackUiController::applyPreferredRate(const MediaItem &item)
+{
+    m_preferredRate = AppSettings::playbackRate(item.type);
+    m_player->setPlaybackRate(m_preferredRate);
+    refreshSpeedButton();
+    MVP_LOG_INFO(lcPlaybackUi) << "恢复常驻倍速" << rateText(m_preferredRate)
+                               << "类型" << (item.type == MediaType::Music ? "音乐" : "影视");
+}
+
+/// @brief 倍速菜单选中后立即应用并写入当前列表类型。
+/// @param rate 菜单档位，范围 0.5..3.0。
+void PlaybackUiController::choosePlaybackRate(qreal rate)
+{
+    if (rate < 0.5 || rate > 3.0)
+        return;
+
+    // 没有正在播放的条目时，按当前页签决定保存到音乐还是影视；
+    // 这样用户在空列表里预选倍速，下一次点播也能直接生效。
+    const MediaType type = m_player->hasCurrentItem()
+                               ? m_player->currentItem().type
+                               : (m_playlists->activeModel() == m_playlists->musicModel()
+                                      ? MediaType::Music
+                                      : MediaType::Video);
+    m_preferredRate = rate;
+    AppSettings::setPlaybackRate(type, rate);
+    m_player->setPlaybackRate(rate);
+    refreshSpeedButton();
+    MVP_LOG_INFO(lcPlaybackUi) << "设置常驻倍速" << rateText(rate)
+                               << "类型" << (type == MediaType::Music ? "音乐" : "影视");
+    emit statusMessage(tr("播放速度：%1").arg(rateText(rate)));
+}
+
+/// @brief 刷新倍速按钮文字与悬停说明。
+/// @note 显示用户选定的常驻速度，不显示长按快进的临时 2×，避免按钮
+///       在按住/松开时闪烁；实际播放速率仍由播放器单独管理。
+void PlaybackUiController::refreshSpeedButton()
+{
+    const QString text = rateText(m_preferredRate);
+    m_ui.speed->setText(text);
+    m_ui.speed->setToolTip(tr("播放速度 %1（点击调整）").arg(text));
+}
+
+/// @brief 快捷键按档位调节常驻倍速。
+/// @param steps 正数升档、负数降档；绝对值大于 1 时一次跨多档。
+/// @return 速率确实发生变化返回 true；已在端点返回 false。
+/// @note 用当前记住的常驻速度定位档位，而不是读取播放器的临时速率，
+///       所以长按快进后按快捷键不会从 2× 误跳到 3×。
+bool PlaybackUiController::stepPlaybackRate(int steps)
+{
+    if (steps == 0)
+        return false;
+
+    const QVector<qreal> &rates = speedSteps();
+    int index = 0;
+    qreal nearest = qAbs(rates.first() - m_preferredRate);
+    for (int i = 1; i < rates.size(); ++i) {
+        const qreal distance = qAbs(rates.at(i) - m_preferredRate);
+        if (distance < nearest) {
+            nearest = distance;
+            index = i;
+        }
+    }
+    const int targetIndex = qBound(0, index + steps, rates.size() - 1);
+    if (targetIndex == index)
+        return false;
+
+    choosePlaybackRate(rates.at(targetIndex));
+    return true;
 }
 
 /// @brief 按当前播放模式刷新模式按钮图标与悬停文案。

@@ -334,6 +334,7 @@ MainWindow::MainWindow(QWidget *parent)
     playbackUi.seekBack = ui->btn_seekBack;
     playbackUi.seekForward = ui->btn_seekForward;
     playbackUi.mode = ui->btn_mode;
+    playbackUi.speed = ui->btn_speed;
     m_transport = new PlaybackUiController(m_player, m_playlists, ui->videoWidget,
                                            m_lyrics, playbackUi, this);
 
@@ -671,6 +672,16 @@ void MainWindow::executeShortcutAction(const QString &actionId)
         const int volume = qBound(0, m_player->volumePercent() + step, 100);
         m_player->setVolumePercent(volume);
         m_status->showNotice(tr("音量 %1%").arg(volume), 2500);
+    } else if (actionId == QLatin1String("speedUp")
+               || actionId == QLatin1String("speedDown")) {
+        if (m_transport != nullptr) {
+            const int step = actionId == QLatin1String("speedUp") ? 1 : -1;
+            if (!m_transport->stepPlaybackRate(step)) {
+                m_status->showNotice(step > 0 ? tr("已到最高倍速 3.0×")
+                                              : tr("已到最低倍速 0.5×"),
+                                      2500);
+            }
+        }
     }
 }
 

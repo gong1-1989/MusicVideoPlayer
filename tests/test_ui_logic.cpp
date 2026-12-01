@@ -140,6 +140,7 @@ private slots:
     void downloadedItemSwitchesPlaylistToLocalSource();
     void proprietaryVideoFilesAreRejectedWithHint();
     void settingsVolumePersistsPlaybackValue();
+    void settingsPlaybackRatePersistsPerType();
     void settingsRemoveCacheCheckboxReflectsSetting();
     void settingsDialogUsesPagedTabs();
     void settingsUpdatePageSharesSession();
@@ -1086,6 +1087,29 @@ void UiLogicTest::settingsVolumePersistsPlaybackValue()
         qunsetenv("MVP_DATA_DIR");
     else
         qputenv("MVP_DATA_DIR", oldDataDir);
+}
+
+void UiLogicTest::settingsPlaybackRatePersistsPerType()
+{
+    QCoreApplication::setOrganizationName(QStringLiteral("MusicVideoPlayerTest"));
+    QCoreApplication::setApplicationName(QStringLiteral("MusicVideoPlayerTestUi"));
+
+    const qreal originalMusic = AppSettings::playbackRate(MediaType::Music);
+    const qreal originalVideo = AppSettings::playbackRate(MediaType::Video);
+
+    AppSettings::setPlaybackRate(MediaType::Music, 1.5);
+    AppSettings::setPlaybackRate(MediaType::Video, 2.0);
+    QVERIFY(qAbs(AppSettings::playbackRate(MediaType::Music) - 1.5) < 0.001);
+    QVERIFY(qAbs(AppSettings::playbackRate(MediaType::Video) - 2.0) < 0.001);
+
+    // 两端越界值必须夹到 0.5..3.0；否则 QMediaPlayer 会收到不可用倍率。
+    AppSettings::setPlaybackRate(MediaType::Music, 0.2);
+    AppSettings::setPlaybackRate(MediaType::Video, 4.0);
+    QVERIFY(qAbs(AppSettings::playbackRate(MediaType::Music) - 0.5) < 0.001);
+    QVERIFY(qAbs(AppSettings::playbackRate(MediaType::Video) - 3.0) < 0.001);
+
+    AppSettings::setPlaybackRate(MediaType::Music, originalMusic);
+    AppSettings::setPlaybackRate(MediaType::Video, originalVideo);
 }
 
 void UiLogicTest::settingsRemoveCacheCheckboxReflectsSetting()

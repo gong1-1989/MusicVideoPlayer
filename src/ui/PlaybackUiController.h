@@ -10,6 +10,7 @@ class LyricsController;
 class PlaylistController;
 class VideoSurface;
 class QLabel;
+class QMenu;
 class QPushButton;
 class QSlider;
 class QTimer;
@@ -27,6 +28,7 @@ struct PlaybackUi
     QPushButton *seekBack = nullptr;
     QPushButton *seekForward = nullptr;
     QPushButton *mode = nullptr;
+    QPushButton *speed = nullptr;
 };
 
 class PlaybackUiController : public QObject
@@ -58,6 +60,10 @@ public:
     /// 主题切换后重绘内置图标；外部自定义图标会重新按当前目录加载。
     void refreshIcons();
 
+    /// 快捷键调节常驻倍速：steps 为 +1/+2 时升档，-1/-2 时降档。
+    /// 到端点后保持端点值并返回 false，供调用方决定是否提示“已到上限/下限”。
+    bool stepPlaybackRate(int steps);
+
 signals:
     /// 一次性播放操作提示（快进、定位、倍速等），由主窗按通知级别显示。
     void statusMessage(const QString &message);
@@ -76,6 +82,12 @@ private:
     void stopPressed();
     void modePressed();
     void refreshModeButton();
+    /// 按当前条目类型恢复记住的常驻倍速；切歌/重新播放都走这里。
+    void applyPreferredRate(const MediaItem &item);
+    /// 倍速菜单选定后立即生效并写回当前类型，供下次播放恢复。
+    void choosePlaybackRate(qreal rate);
+    /// 刷新倍速按钮文字；只显示用户选定的常驻速度，长按 2× 不覆盖。
+    void refreshSpeedButton();
     void refreshPlayButton(QMediaPlayer::PlaybackState state);
     /// HLS 深拖动时 FFmpeg 要从目标前若干分片顺序读起，这里只负责把“正在定位”说清楚
     void beginSeek(qint64 target);
@@ -98,6 +110,9 @@ private:
     PlaylistController *m_playlists;
     VideoSurface *m_surface;
     LyricsController *m_lyrics;
+    /// 倍速下拉菜单与当前记住的速度；菜单项用 double 存在 action data 里。
+    QMenu *m_speedMenu = nullptr;
+    qreal m_preferredRate = 1.0;
     bool m_userSeeking = false;
     /// 正在等待画面追上的 seek 目标；小于 0 表示没有待确认的定位
     qint64 m_seekTarget = -1;

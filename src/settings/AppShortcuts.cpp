@@ -38,6 +38,10 @@ const AppShortcuts::Action kActions[] = {
      QStringLiteral("Ctrl+Up"), false},
     {QStringLiteral("volumeDown"), QStringLiteral("音量 -"),
      QStringLiteral("Ctrl+Down"), false},
+    {QStringLiteral("speedUp"), QStringLiteral("播放倍速 +"),
+     QStringLiteral("Ctrl+Shift+Up"), false},
+    {QStringLiteral("speedDown"), QStringLiteral("播放倍速 -"),
+     QStringLiteral("Ctrl+Shift+Down"), false},
 };
 
 const QVector<AppShortcuts::Action> kActionList = [] {
