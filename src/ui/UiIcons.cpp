@@ -249,6 +249,16 @@ QPixmap builtinPixmap(const QString &name, const QColor &color, int pixelSize)
         painter->drawRoundedRect(QRectF(12, 43, 40, 7), 3, 3);
         painter->drawLine(QPointF(22, 20.5), QPointF(42, 20.5));
         painter->drawLine(QPointF(22, 34.5), QPointF(42, 34.5));
+    } else if (name == QLatin1String("lines")) {
+        // 一个源节点连向三条线路：表达“多源线路中心”，区别于缓存抽屉。
+        painter->setBrush(Qt::NoBrush);
+        painter->drawEllipse(QPointF(14, 32), 7, 7);
+        painter->drawEllipse(QPointF(48, 16), 6, 6);
+        painter->drawEllipse(QPointF(48, 32), 6, 6);
+        painter->drawEllipse(QPointF(48, 48), 6, 6);
+        painter->drawLine(QPointF(21, 30), QPointF(42, 18));
+        painter->drawLine(QPointF(21, 32), QPointF(42, 32));
+        painter->drawLine(QPointF(21, 34), QPointF(42, 46));
     } else if (name == QLatin1String("volume")) {
         QPolygonF speaker;
         speaker << QPointF(12, 26) << QPointF(21, 26) << QPointF(32, 16)

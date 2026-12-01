@@ -46,6 +46,10 @@ public:
     QAbstractItemView *activeView() const;
     /// 当前活动列表选中的真实源行；视频分组节点取第一集，未选中返回 -1。
     int activeSourceRow() const;
+    /// 当前活动列表第一个选中条目；视频分组节点取第一集。
+    /// @param sourceRow 非空时返回对应的扁平模型源行。
+    /// @return 有选中项且行号有效时返回 true。
+    bool selectedItem(MediaItem *item, int *sourceRow = nullptr) const;
     /// 按源行定位并选中：视频会展开所属剧集分组，保证当前播放项可见。
     void selectSourceRow(MediaType type, int row);
     /// 视图 index 到扁平模型源行的映射；视频分组节点返回第一集行号。

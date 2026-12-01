@@ -70,6 +70,9 @@ public:
 
     static bool isHttpSuccess(QNetworkReply *reply);
     static QString describeError(QNetworkReply *reply);
+    /// 统一 UA：线路测速等直接发请求的模块必须与播放代理使用同一个标识，
+    /// 否则 CDN 可能对测速返回 403，误判成线路不可用。
+    static QString userAgent();
     /// 读取整个响应体；超过 limit 时不读取并置 exceeded，避免把超大响应
     /// 整段复制进内存。调用方需自行把 exceeded 转成用户可见错误。
     static QByteArray readAllLimited(QNetworkReply *reply, qint64 limit,

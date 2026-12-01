@@ -35,6 +35,7 @@
 - `mvp.store` / `mvp.playlist`：媒体库与列表模型
 - `mvp.storage`：存储路径与目录
 - `mvp.cache.*`：媒体缓存、歌词缓存、HLS 预加载迁移
+- `mvp.linecenter.*`：多源线路状态存储与线路中心面板
 - `mvp.stream`：流代理与 Range 服务
 - `mvp.download.*`：下载调度、转封装、下载界面
 - `mvp.net.*`：网络请求、页面解析、外部解析器

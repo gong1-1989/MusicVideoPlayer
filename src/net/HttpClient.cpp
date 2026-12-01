@@ -100,10 +100,7 @@ QNetworkRequest buildRequest(const QUrl &url, const QHash<QString, QString> &ext
     QNetworkRequest request(url);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, redirectPolicy);
     // 头名必须是 "User-Agent"，写成 User_Agent 会被服务端忽略
-    request.setHeader(QNetworkRequest::UserAgentHeader,
-                      QStringLiteral("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                                     "AppleWebKit/537.36 (KHTML, like Gecko) "
-                                     "Chrome/120.0.0.0 Safari/537.36"));
+    request.setHeader(QNetworkRequest::UserAgentHeader, HttpClient::userAgent());
     request.setRawHeader("Accept", "*/*");
 
     const QString host = url.host();
@@ -439,6 +436,14 @@ QByteArray HttpClient::readAllLimited(QNetworkReply *reply, qint64 limit, bool *
         return {};
     }
     return reply->readAll();
+}
+
+/// @brief 全局统一 UA；搜索、播放代理与线路测速必须一致。
+QString HttpClient::userAgent()
+{
+    return QStringLiteral("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                          "AppleWebKit/537.36 (KHTML, like Gecko) "
+                          "Chrome/120.0.0.0 Safari/537.36");
 }
 
 /// @brief 生成可读错误描述，有状态码时带上 HTTP 码。

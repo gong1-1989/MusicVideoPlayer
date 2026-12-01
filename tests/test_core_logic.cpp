@@ -25,6 +25,7 @@
 #include "net/SearchCoordinator.h"
 #include "net/SearchQuery.h"
 #include "net/SearchRanker.h"
+#include "core/LineCenterStore.h"
 #include "settings/AppShortcuts.h"
 #include "stream/StreamProxy.h"
 #include "stream/HlsPlaylist.h"
@@ -999,6 +1000,7 @@ private slots:
     void audioStreamScopeLabelsAndRoundTrip();
     void preferredPlaybackUrlSelectsProgressive();
     void playbackCandidateUrlsKeepOriginalAsFallback();
+    void lineCenterStorePersistsProbeAndLock();
     void mediaItemValidity();
     void mediaIdentityUsesStableWebUrl();
     void dedupeItemsKeepsFirstOccurrence();
@@ -1355,6 +1357,81 @@ void CoreLogicTest::playbackCandidateUrlsKeepOriginalAsFallback()
     QCOMPARE(candidates.at(0), QUrl(QStringLiteral("https://example.com/video.mp4")));
     QCOMPARE(candidates.at(1), QUrl(QStringLiteral("https://example.com/video.flv")));
     QCOMPARE(candidates.at(2), item.url);
+}
+
+void CoreLogicTest::lineCenterStorePersistsProbeAndLock()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    struct RestoreDataDir
+    {
+        QByteArray old;
+        ~RestoreDataDir()
+        {
+            if (old.isEmpty())
+                qunsetenv("MVP_DATA_DIR");
+            else
+                qputenv("MVP_DATA_DIR", old);
+        }
+    } restore{qgetenv("MVP_DATA_DIR")};
+    qputenv("MVP_DATA_DIR", temp.path().toUtf8());
+
+    MediaItem item;
+    item.type = MediaType::Video;
+    item.title = QStringLiteral("线路测试");
+    item.online = true;
+    item.url = QUrl(QStringLiteral(
+        "https://alice:pw@cdn.example.com/media/movie.m3u8?token=secret#frag"));
+    item.alternateUrls = {
+        QStringLiteral("https://cdn.example.com/media/movie.m3u8?token=another"),
+        QStringLiteral("https://backup.example.com/media/movie.mp4?sign=abc"),
+    };
+
+    // 同一 host+path 的签名变体算一条线路；候选里不能因为 query 不同重复。
+    const QVector<QUrl> candidates = LineCenterStore::candidateLines(item);
+    QCOMPARE(candidates.size(), 2);
+    const QString primaryKey = LineCenterStore::lineKey(item.url);
+    QVERIFY(!primaryKey.contains(QStringLiteral("token")));
+    QVERIFY(!primaryKey.contains(QStringLiteral("secret")));
+    QVERIFY(!primaryKey.contains(QStringLiteral("alice")));
+    QVERIFY(!primaryKey.contains(QStringLiteral("frag")));
+    // 显式默认端口与省略端口是同一线路，避免同一地址在表格里出现两次。
+    QCOMPARE(LineCenterStore::lineKey(QUrl(QStringLiteral("https://cdn.example.com/a.mp4"))),
+             LineCenterStore::lineKey(
+                 QUrl(QStringLiteral("https://cdn.example.com:443/a.mp4"))));
+    QVERIFY(LineCenterStore::lineKey(QUrl()).isEmpty());
+
+    QVERIFY(LineCenterStore::recordProbe(item.url, true, 123));
+    LineCenterStore::LineState state = LineCenterStore::stateFor(item.url);
+    QCOMPARE(state.latencyMs, qint64(123));
+    QVERIFY(state.lastSuccessAtMs > 0);
+    QVERIFY(state.lastError.isEmpty());
+
+    // 失败要覆盖最近结果，但成功时间保留，界面才能显示“成功过、后来失败”。
+    QVERIFY(LineCenterStore::recordProbe(item.url, false, -1,
+                                        QStringLiteral("HTTP 403")));
+    state = LineCenterStore::stateFor(item.url);
+    QCOMPARE(state.latencyMs, qint64(-1));
+    QVERIFY(state.lastFailureAtMs > 0);
+    QVERIFY(state.lastSuccessAtMs > 0);
+    QCOMPARE(state.lastError, QStringLiteral("HTTP 403"));
+
+    // 落盘只能有稳定地址，签名令牌和 userInfo 绝不能写进 JSON。
+    QFile saved(temp.filePath(QStringLiteral("line-center.json")));
+    QVERIFY(saved.open(QIODevice::ReadOnly));
+    const QByteArray json = saved.readAll();
+    saved.close();
+    QVERIFY(!json.contains("secret"));
+    QVERIFY(!json.contains("token"));
+    QVERIFY(!json.contains("alice"));
+    QVERIFY(!json.contains("sign=abc"));
+
+    const QUrl backup(QStringLiteral("https://backup.example.com/media/movie.mp4?sign=abc"));
+    const QString backupKey = LineCenterStore::lineKey(backup);
+    QVERIFY(LineCenterStore::setLockedLineKeyForItem(item, backupKey));
+    QCOMPARE(LineCenterStore::lockedLineKeyForItem(item), backupKey);
+    QVERIFY(LineCenterStore::setLockedLineKeyForItem(item, QString()));
+    QVERIFY(LineCenterStore::lockedLineKeyForItem(item).isEmpty());
 }
 
 void CoreLogicTest::mediaItemValidity()

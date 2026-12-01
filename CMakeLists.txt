@@ -159,6 +159,8 @@ qt_add_library(mvp_core STATIC
     src/core/PlaylistTreeModel.cpp
     src/core/PlaylistStore.h
     src/core/PlaylistStore.cpp
+    src/core/LineCenterStore.h
+    src/core/LineCenterStore.cpp
     src/core/PlaybackController.h
     src/core/PlaybackController.cpp
     src/settings/WindowPreset.h
@@ -250,6 +252,8 @@ qt_add_executable(MusicVideoPlayer WIN32
     src/ui/DiagnosticsDialog.cpp
     src/ui/CacheCenterDialog.h
     src/ui/CacheCenterDialog.cpp
+    src/ui/LineCenterDialog.h
+    src/ui/LineCenterDialog.cpp
     src/ui/PlaybackUiController.h
     src/ui/PlaybackUiController.cpp
     src/ui/SeekSlider.h

@@ -262,6 +262,34 @@ int PlaylistController::activeSourceRow() const
                              current);
 }
 
+bool PlaylistController::selectedItem(MediaItem *item, int *sourceRow) const
+{
+    if (item == nullptr)
+        return false;
+    QAbstractItemView *view = activeView();
+    if (view == nullptr || view->selectionModel() == nullptr)
+        return false;
+
+    const MediaType type =
+        m_ui.tabs->currentIndex() == 1 ? MediaType::Video : MediaType::Music;
+    const QModelIndexList selected = view->selectionModel()->selectedRows();
+    const QModelIndex index = selected.isEmpty() ? view->currentIndex() : selected.first();
+    if (!index.isValid())
+        return false;
+
+    const int row = sourceRowForIndex(type, index);
+    if (row < 0)
+        return false;
+    PlaylistModel *model = modelFor(type);
+    if (model == nullptr || row >= model->rowCount())
+        return false;
+
+    *item = model->itemAt(row);
+    if (sourceRow != nullptr)
+        *sourceRow = row;
+    return true;
+}
+
 void PlaylistController::selectSourceRow(MediaType type, int row)
 {
     if (type == MediaType::Music) {

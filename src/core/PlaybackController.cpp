@@ -2,6 +2,7 @@
 #include "util/Logging.h"
 
 #include "cache/MediaCache.h"
+#include "core/LineCenterStore.h"
 #include "net/HttpClient.h"
 #include "net/MediaPageResolver.h"
 #include "stream/StreamProxy.h"
@@ -148,7 +149,16 @@ PlaybackController::PlaybackController(QObject *parent)
                     m_pageResolver->invalidate(failedItem.url);
                 MVP_LOG_WARNING(lcPlayer) << "播放出错：" << text << "条目" << failedItem.displayName()
                                     << "源" << failedItem.sourceId << "地址"
-                                    << HttpClient::redactUrl(preferredPlaybackUrl(failedItem));
+                                    << HttpClient::redactUrl(m_activeUpstreamUrl.isValid()
+                                                                 ? m_activeUpstreamUrl
+                                                                 : preferredPlaybackUrl(failedItem));
+
+                // 记录真正失败的那条线路；完整本地缓存播放失败属于文件/解码问题，
+                // 不应把缓存文件的 file:// 地址算成上游线路故障。
+                if (failedItem.online && !m_playingCompleteCache
+                    && m_activeUpstreamUrl.isValid()) {
+                    LineCenterStore::recordProbe(m_activeUpstreamUrl, false, -1, text);
+                }
 
                 // 启动阶段失败先试备用线路。很多影视结果同时带 m3u8/mp4 多条
                 // 线路，旧逻辑只选一条，主线路 403/404 就直接跳下一首；这里
@@ -351,6 +361,38 @@ QUrl PlaybackController::activePlaybackUrl(const MediaItem &item) const
 
 void PlaybackController::playRow(int row)
 {
+    // 普通点播会取消线路中心尚未消费的一次性选线，避免异步网页解析期间
+    // 用户又点了同一行，却误用上一轮“用此线路播放”的选择。
+    m_forcedStartLine = QUrl();
+    m_forcedStartIdentity.clear();
+    startPlayback(row, false);
+}
+
+void PlaybackController::playRowWithLine(int row, const QUrl &line)
+{
+    if (m_playlist == nullptr || row < 0 || row >= m_playlist->size())
+        return;
+    // 只接受在线线路；本地文件没有“线路”概念，退回普通播放。
+    if (!line.isValid()
+        || (line.scheme().compare(QLatin1String("http"), Qt::CaseInsensitive) != 0
+            && line.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) != 0)) {
+        playRow(row);
+        return;
+    }
+
+    // 网页播放页本身不是媒体地址。用户选中的就是页面地址时不能强行送给代理，
+    // 否则只会拿到 HTML；退回正常流程，先解析页面再播放。
+    const MediaItem item = m_playlist->itemAt(row);
+    if (MediaPageResolver::needsResolution(item)
+        && LineCenterStore::lineKey(line) == LineCenterStore::lineKey(item.url)) {
+        playRow(row);
+        return;
+    }
+
+    // 网页播放页解析是异步的：选线意图必须先按身份挂起，
+    // 等 playRowInternal 真正启动时再消费，不能在这里立刻清空。
+    m_forcedStartLine = line;
+    m_forcedStartIdentity = mediaIdentity(m_playlist->itemAt(row));
     startPlayback(row, false);
 }
 
@@ -450,6 +492,8 @@ void PlaybackController::playRowInternal(int row, bool autoAdvance)
     m_playAttemptStarted = false;
     m_lastKnownPosition = 0;
     m_earlyEndRecoveries = 0;
+    m_attemptStatsRecorded = false;
+    m_attemptClock.invalidate();
 
     // 用户主动点歌视为重新开始一轮；自动跳过则保留连续失败计数，
     // 否则每个坏源都“加载一下再报错”会无限循环。
@@ -469,6 +513,17 @@ void PlaybackController::playRowInternal(int row, bool autoAdvance)
             m_player->stop();
         return;
     }
+
+    // 线路中心“用此线路播放”的一次性选线：异步网页解析可能跨事件循环，
+    // 必须按条目身份消费；换了条目就丢弃，不能让上一条的选线影响新条目。
+    QUrl forcedLine;
+    if (!m_forcedStartLine.isEmpty()) {
+        if (mediaIdentity(item) == m_forcedStartIdentity)
+            forcedLine = std::exchange(m_forcedStartLine, QUrl());
+        m_forcedStartLine = QUrl();
+        m_forcedStartIdentity.clear();
+    }
+    const bool forcedLineActive = forcedLine.isValid();
 
     // 播放列表落盘时不保存 Cookie；播放这一份副本按 sourceId 从源配置
     // 恢复内存态凭据，模型本身仍保持脱敏内容。
@@ -492,15 +547,44 @@ void PlaybackController::playRowInternal(int row, bool autoAdvance)
     const bool fallbackRetry = !m_forcedNextUrl.isEmpty() && row == m_row
                                && playbackIdentity == m_fallbackIdentity;
     QUrl playbackUrl;
+    bool lockedLine = false;
     if (fallbackRetry) {
         playbackUrl = std::exchange(m_forcedNextUrl, QUrl());
     } else {
         m_forcedNextUrl = QUrl();
         m_fallbackIdentity = playbackIdentity;
         QVector<QUrl> candidates = playbackCandidateUrls(playbackItem);
-        playbackUrl = candidates.isEmpty() ? preferredPlaybackUrl(playbackItem)
-                                           : candidates.takeFirst();
-        m_fallbackUrls = candidates;
+        // 锁定按播放列表原始条目身份保存；网页解析会把副本 URL 换成直链，
+        // 不能再拿副本身份去查锁，否则 URL-only 影视条目永远找不到锁定记录。
+        const QString lockedKey = LineCenterStore::lockedLineKeyForItem(item);
+        if (forcedLineActive) {
+            // 一次性选线同样不自动换线：用户点的是“这条”，失败就明确报错。
+            playbackUrl = forcedLine;
+            m_fallbackUrls.clear();
+        } else if (!lockedKey.isEmpty()) {
+            for (const QUrl &candidate : std::as_const(candidates)) {
+                if (LineCenterStore::lineKey(candidate) == lockedKey) {
+                    playbackUrl = candidate;
+                    lockedLine = true;
+                    break;
+                }
+            }
+            if (!lockedLine) {
+                MVP_LOG_WARNING(lcPlayer) << "手动锁定线路不在当前候选列表，按自动顺序播放"
+                                    << lockedKey << playbackItem.displayName();
+            }
+        }
+        if (lockedLine) {
+            // 手动锁定是明确选择：启动失败也不偷偷换到另一条线路。
+            m_fallbackUrls.clear();
+            MVP_LOG_INFO(lcPlayer) << "使用手动锁定线路"
+                             << HttpClient::redactUrl(playbackUrl)
+                             << playbackItem.displayName();
+        } else if (!forcedLineActive && playbackUrl.isEmpty()) {
+            playbackUrl = candidates.isEmpty() ? preferredPlaybackUrl(playbackItem)
+                                               : candidates.takeFirst();
+            m_fallbackUrls = candidates;
+        }
     }
 
     m_row = row;
@@ -546,12 +630,17 @@ void PlaybackController::playRowInternal(int row, bool autoAdvance)
                                              : QStringLiteral("本地文件");
     if (fallbackRetry)
         sourceKind = QStringLiteral("备用线路");
-    const bool cacheable = !fallbackRetry && MediaCache::isCacheable(playbackItem);
+    else if (forcedLineActive)
+        sourceKind = QStringLiteral("手动选线");
+    else if (lockedLine)
+        sourceKind = QStringLiteral("手动锁定线路");
+    const bool cacheable =
+        !fallbackRetry && !forcedLineActive && MediaCache::isCacheable(playbackItem);
     // 网页播放页解析会把 URL 换成真实 m3u8/MP4，而完整缓存是按解析前的
     // 条目身份写入的；必须同时按当前地址和原始地址查，否则缓存明明已完成
     // 仍会走网络。备用线路启动仍跳过缓存，避免把主线路内容当成本地素材。
     const QString completeCache =
-        (playbackItem.online && !fallbackRetry)
+        (playbackItem.online && !fallbackRetry && !forcedLineActive)
             ? MediaCache::completeFileForItem(playbackItem, item.url)
             : QString();
     // 记录本轮真实会读的缓存正文，供下载完成后的后台清理避让；网络直连时为空。
@@ -598,6 +687,8 @@ void PlaybackController::playRowInternal(int row, bool autoAdvance)
     m_mediaReady = false;
     m_sourcePlayRequested = false;
     m_deferredSeekMs = -1;
+    if (playbackItem.online && !m_playingCompleteCache)
+        m_attemptClock.start();
     MediaCache::setActivePlaybackPath(activeCachePath);
     m_player->setSource(source);
     m_player->play();
@@ -834,6 +925,12 @@ void PlaybackController::releaseStreamCacheForItem(const MediaItem &item)
 void PlaybackController::onMediaStatusChanged(QMediaPlayer::MediaStatus status)
 {
     if (status == QMediaPlayer::LoadedMedia || status == QMediaPlayer::BufferedMedia) {
+        if (!m_attemptStatsRecorded && !m_playingCompleteCache
+            && m_activeUpstreamUrl.isValid() && currentItem().online) {
+            m_attemptStatsRecorded = true;
+            const qint64 latency = m_attemptClock.isValid() ? m_attemptClock.elapsed() : -1;
+            LineCenterStore::recordProbe(m_activeUpstreamUrl, true, latency);
+        }
         m_mediaReady = true;
         applyPendingResume();
         // 加载期间用户点过的最后一次定位只在这里执行一次，

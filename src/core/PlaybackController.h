@@ -49,6 +49,9 @@ public:
     void setPageMediaResolver(MediaPageResolver *resolver);
 
     void playRow(int row);
+    /// 用指定线路播放一行：只对当前这一次启动生效，不写入锁定；
+    /// 用于线路中心“用此线路播放”，会绕过完整本地缓存以验证线路。
+    void playRowWithLine(int row, const QUrl &line);
     void togglePlayPause();
     void stop();
     void next();
@@ -168,6 +171,10 @@ private:
     /// 当前这一轮播放是否已经真正开始出声/出画面。
     /// 启动阶段的连续失败可以自动跳过；已经播到中途的错误不能偷偷切歌。
     bool m_playAttemptStarted = false;
+    /// 本轮从 setSource 到媒体加载完成的耗时；只用于线路中心的最近成功记录。
+    QElapsedTimer m_attemptClock;
+    /// 同一轮播放只记录一次线路成功，避免 Buffered/Loaded 重复写盘。
+    bool m_attemptStatsRecorded = false;
     /// 播放器最后一次上报的播放位置。EndOfMedia 时 position 可能已被清零，
     /// 需要靠它判断“真的播完”还是“源在中间被截断”。
     qint64 m_lastKnownPosition = 0;
@@ -201,6 +208,9 @@ private:
     QString m_fallbackIdentity;
     /// tryNextFallback() 选中的下一条地址，由紧接着的 playRowInternal() 消费。
     QUrl m_forcedNextUrl;
+    /// 线路中心“用此线路播放”的一次性选线；按条目身份匹配后消费。
+    QUrl m_forcedStartLine;
+    QString m_forcedStartIdentity;
     /// 当前实际送入播放/代理的上游地址；换备用线路时同步更新。
     QUrl m_activeUpstreamUrl;
 };

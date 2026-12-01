@@ -992,6 +992,12 @@ void UiLogicTest::playlistReordersRowsAndBatchRemovesSelection()
                       QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
     selection->select(controller.musicModel()->index(2),
                       QItemSelectionModel::Select | QItemSelectionModel::Rows);
+    // 线路中心入口依赖 selectedItem()：多选时取第一个选中行的真实条目。
+    MediaItem selectedItem;
+    int selectedRow = -1;
+    QVERIFY(controller.selectedItem(&selectedItem, &selectedRow));
+    QCOMPARE(selectedRow, 0);
+    QCOMPARE(selectedItem.title, QStringLiteral("歌曲2"));
     controller.removeSelectedRows(MediaType::Music);
 
     QCOMPARE(controller.musicModel()->size(), 2);

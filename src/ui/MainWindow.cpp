@@ -15,6 +15,7 @@
 #include "settings/AppSettings.h"
 #include "ui/CacheCenterDialog.h"
 #include "ui/DiagnosticsDialog.h"
+#include "ui/LineCenterDialog.h"
 #include "ui/DownloadController.h"
 #include "ui/FullscreenController.h"
 #include "ui/LyricsController.h"
@@ -431,6 +432,8 @@ MainWindow::MainWindow(QWidget *parent)
                    tr("下载任务"), 20);
     UiIcons::apply(ui->btn_cache, QStringLiteral("cache"),
                    tr("缓存与内容中心"), 20);
+    UiIcons::apply(ui->btn_lines, QStringLiteral("lines"),
+                   tr("线路中心（播放前选线）"), 20);
     UiIcons::apply(ui->btn_diagnostics, QStringLiteral("diagnostics"),
                    tr("诊断与日志"), 20);
     UiIcons::apply(ui->btn_volume, QStringLiteral("volume"), tr("音量"), 20);
@@ -448,6 +451,8 @@ MainWindow::MainWindow(QWidget *parent)
                                tr("下载任务"), 20);
                 UiIcons::apply(ui->btn_cache, QStringLiteral("cache"),
                                tr("缓存与内容中心"), 20);
+                UiIcons::apply(ui->btn_lines, QStringLiteral("lines"),
+                               tr("线路中心（播放前选线）"), 20);
                 UiIcons::apply(ui->btn_diagnostics, QStringLiteral("diagnostics"),
                                tr("诊断与日志"), 20);
                 UiIcons::apply(ui->btn_volume, QStringLiteral("volume"), tr("音量"), 20);
@@ -712,6 +717,8 @@ void MainWindow::updateShortcutTooltips()
             withKey(tr("下载任务"), QStringLiteral("downloads")));
     if (ui->btn_cache != nullptr)
         ui->btn_cache->setToolTip(tr("缓存与内容中心"));
+    if (ui->btn_lines != nullptr)
+        ui->btn_lines->setToolTip(tr("线路中心（播放前选线）"));
     if (ui->btn_diagnostics != nullptr)
         ui->btn_diagnostics->setToolTip(
             withKey(tr("诊断与日志"), QStringLiteral("diagnostics")));
@@ -780,6 +787,62 @@ void MainWindow::openCacheCenter()
     dialog->activateWindow();
 }
 
+/// @brief 打开线路中心；优先当前页签选中条目，没有选中则回退当前播放项。
+void MainWindow::openLineCenter()
+{
+    MediaItem item;
+    if (!m_playlists->selectedItem(&item) && !m_player->hasCurrentItem()) {
+        m_status->showNotice(tr("请先选择一条播放列表条目或开始播放。"));
+        return;
+    }
+    if (!item.isValid())
+        item = m_player->currentItem();
+    if (!item.isValid()) {
+        m_status->showNotice(tr("当前没有可查看线路的条目。"));
+        return;
+    }
+
+    // 同一个条目重复点击只前置；换了条目则关掉旧窗，避免线路列表和标题不一致。
+    if (auto *existing =
+            findChild<LineCenterDialog *>(QString(), Qt::FindDirectChildrenOnly)) {
+        if (mediaIdentity(existing->item()) == mediaIdentity(item)) {
+            existing->show();
+            existing->raise();
+            existing->activateWindow();
+            return;
+        }
+        existing->close();
+    }
+
+    auto *dialog = new LineCenterDialog(item, this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dialog, &LineCenterDialog::playLineRequested, this,
+            [this](const MediaItem &requested, const QUrl &line) {
+                int row = m_musicModel != nullptr ? m_musicModel->indexOf(requested) : -1;
+                PlaylistModel *model = row >= 0 ? m_musicModel : nullptr;
+                if (row < 0 && m_videoModel != nullptr) {
+                    row = m_videoModel->indexOf(requested);
+                    if (row >= 0)
+                        model = m_videoModel;
+                }
+                if (row < 0 && m_player->playlist() != nullptr) {
+                    row = m_player->playlist()->indexOf(requested);
+                    if (row >= 0)
+                        model = m_player->playlist();
+                }
+                if (model == nullptr || row < 0) {
+                    m_status->showError(tr("线路中心：找不到这条播放列表记录。"));
+                    return;
+                }
+                m_player->setPlaylist(model);
+                m_player->playRowWithLine(row, line);
+            });
+    dialog->setModal(false);
+    dialog->show();
+    dialog->raise();
+    dialog->activateWindow();
+}
+
 void MainWindow::on_btn_settings_clicked()
 {
     m_settings->openDialog();
@@ -794,6 +857,11 @@ void MainWindow::on_btn_downloads_clicked()
 void MainWindow::on_btn_cache_clicked()
 {
     openCacheCenter();
+}
+
+void MainWindow::on_btn_lines_clicked()
+{
+    openLineCenter();
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)
