@@ -1259,6 +1259,15 @@ void UiLogicTest::sourceManagerOnlyKeepsCoreControls()
     QVERIFY(video != nullptr);
     QCOMPARE(music->count(), 6);
     QCOMPARE(video->count(), 15);
+    // 内置源提示只展示 ID 与类型，不能把内部地址以明文暴露给用户。
+    for (QListWidget *list : {music, video}) {
+        for (int i = 0; i < list->count(); ++i) {
+            QListWidgetItem *item = list->item(i);
+            if (!item->text().contains(QStringLiteral("内置")))
+                continue;
+            QVERIFY(!item->toolTip().contains(QStringLiteral("http")));
+        }
+    }
     QVERIFY(dialog.findChild<QListWidget *>(QStringLiteral("list_sources")) == nullptr);
 
     QVERIFY(dialog.findChild<QPushButton *>(QStringLiteral("btn_add")) != nullptr);

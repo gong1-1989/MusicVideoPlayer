@@ -134,7 +134,8 @@ void SourceManagerDialog::reloadLists(const QString &selectId)
         item->setData(Qt::UserRole, config.id);
         QString tooltip = QStringLiteral("%1\n%2")
                               .arg(config.id, config.kindLabel());
-        if (!config.urlTemplate.isEmpty())
+        // 内置源由程序维护，提示只保留 ID 与类型；内部地址不以明文暴露在界面上。
+        if (!config.builtin && !config.urlTemplate.isEmpty())
             tooltip += QLatin1Char('\n') + config.urlTemplate;
         item->setToolTip(tooltip);
         if (!selectId.isEmpty() && config.id == selectId)
