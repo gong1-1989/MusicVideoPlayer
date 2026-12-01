@@ -185,7 +185,7 @@ void UpdateSettingsWidget::buildUi()
     mirrorLayout->addWidget(mirrorTitle);
 
     m_officialSources = new QLabel;
-    m_officialSources->setObjectName(QStringLiteral("label_hint"));
+    m_officialSources->setObjectName(QStringLiteral("label_officialSources"));
     m_officialSources->setWordWrap(true);
     m_officialSources->setTextFormat(Qt::PlainText);
     mirrorLayout->addWidget(m_officialSources);
@@ -252,7 +252,10 @@ void UpdateSettingsWidget::loadValues()
 
     QStringList official = AppSettings::updateOfficialManifestUrls();
     m_officialSources->setText(
-        tr("官方清单源（只读）：\n%1").arg(official.join(QStringLiteral("\n"))));
+        official.isEmpty()
+            ? tr("官方清单源（只读）：未配置。")
+            : tr("官方清单源（只读）：%1 个，地址由程序内部维护，不在界面展示。")
+                  .arg(official.size()));
 
     m_status->setText(tr("尚未检查更新。"));
     m_progress->setRange(0, 0);

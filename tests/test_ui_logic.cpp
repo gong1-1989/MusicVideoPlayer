@@ -1143,6 +1143,12 @@ void UiLogicTest::settingsDialogUsesPagedTabs()
     // 更新页必须已经装配成可用控件，而不是原来那个禁用占位按钮。
     UpdateSettingsWidget *updatePage = dialog.findChild<UpdateSettingsWidget *>();
     QVERIFY(updatePage != nullptr);
+    // 官方清单地址属于内部配置，界面只说明数量，不能直接展示 URL 明文。
+    QLabel *officialSources = updatePage->findChild<QLabel *>(
+        QStringLiteral("label_officialSources"));
+    QVERIFY(officialSources != nullptr);
+    QVERIFY(!officialSources->text().contains(QStringLiteral("http")));
+    QVERIFY(officialSources->text().contains(QStringLiteral("不在界面展示")));
     // 运行期自定义镜像入口已整体移除，只保留构建期固定的官方清单源。
     QVERIFY(updatePage->findChild<QWidget *>(QStringLiteral("list_updateMirrors"))
             == nullptr);
