@@ -15,6 +15,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLoggingCategory>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QSaveFile>
 #include <QStringList>
 #include <QUrlQuery>
@@ -23,6 +25,12 @@ Q_LOGGING_CATEGORY(lcMediaCache, "mvp.cache.media")
 
 namespace {
 constexpr int kMetaVersion = 2;
+
+/// 当前播放器正在读取的缓存正文。下载完成后的后台清理与播放并行时，
+/// 仅靠 Windows 共享占用判断不够：播放器可能刚好在两次读取之间关闭句柄，
+/// 删除成功后再次读取会走到已消失的文件。这里在删除入口直接拒绝。
+QMutex g_activePlaybackMutex;
+QString g_activePlaybackPath;
 
 /// @brief 从 URL 路径、查询串文件名或 Content-Type 推断安全扩展名。
 /// @param url 媒体地址。
@@ -513,6 +521,46 @@ bool removePartialIdentity(const QString &cachePath)
     return removed;
 }
 
+/// @brief 标记当前播放器正在读取的缓存正文；传空路径清除。
+void setActivePlaybackPath(const QString &cachePath)
+{
+    const QString cleaned = cachePath.trimmed().isEmpty()
+                                ? QString()
+                                : QDir::cleanPath(QFileInfo(cachePath).absoluteFilePath());
+    QMutexLocker locker(&g_activePlaybackMutex);
+    g_activePlaybackPath = cleaned;
+}
+
+/// @brief 判断候选路径是否正被当前播放器读取。
+/// @return 正文相同、候选目录包含正文，或影视条目同一缓存目录下返回 true。
+/// @note 音乐条目都直接位于缓存根，不能按父目录判断，否则会保护整片音乐缓存；
+///       只有影视条目各自的子目录才允许按父目录整体保护。
+bool isActivePlaybackPath(const QString &cachePath)
+{
+    if (cachePath.trimmed().isEmpty())
+        return false;
+    const QString candidate = QDir::cleanPath(QFileInfo(cachePath).absoluteFilePath());
+
+    QMutexLocker locker(&g_activePlaybackMutex);
+    if (g_activePlaybackPath.isEmpty())
+        return false;
+    if (sameCachePath(candidate, g_activePlaybackPath))
+        return true;
+    // 候选是影视条目目录、正文在目录内：删除整个目录同样会带走正在读的文件。
+    if (isBelowCacheRoot(g_activePlaybackPath, candidate))
+        return true;
+    // 正文无后缀但轨道旁车是 media.ts/.mp4；同一条目目录内要一起保护。
+    // 音乐正文直接位于缓存根，父目录相同不代表同一条目，不能用这个条件。
+    const QString root = QDir::cleanPath(rootDir());
+    const QString candidateDir = QFileInfo(candidate).absolutePath();
+    if (!sameCachePath(candidateDir, root)) {
+        const QString activeDir = QFileInfo(g_activePlaybackPath).absolutePath();
+        if (sameCachePath(activeDir, candidateDir))
+            return true;
+    }
+    return false;
+}
+
 /// @brief 删除单个条目的缓存，并清理旧版 `<hash>/` 布局。
 /// @param item 媒体条目。
 /// @return 全部删除成功返回 true；正文被占用或路径越界返回 false。
@@ -524,6 +572,10 @@ bool removeForItem(const MediaItem &item)
     const QString path = QDir::cleanPath(removalPathForItem(item));
     const QString meta = QDir::cleanPath(metaPathForFile(path));
     bool ok = true;
+    if (isActivePlaybackPath(path)) {
+        MVP_LOG_INFO(lcMediaCache) << "缓存正在播放，延后删除" << path;
+        return false;
+    }
     MVP_LOG_INFO(lcMediaCache) << "开始删除条目缓存"
                                << (item.type == MediaType::Video ? QStringLiteral("影视")
                                                                  : QStringLiteral("音乐"))
@@ -607,6 +659,10 @@ bool removeCachePath(const QString &cachePath)
 
     const QString meta = QDir::cleanPath(metaPathForFile(path));
     bool ok = true;
+    if (isActivePlaybackPath(path)) {
+        MVP_LOG_INFO(lcMediaCache) << "缓存正在播放，延后删除" << path;
+        return false;
+    }
 
     if (QFileInfo::exists(path))
         ok = QFile::remove(path) && ok;

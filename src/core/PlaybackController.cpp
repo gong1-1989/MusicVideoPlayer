@@ -202,6 +202,7 @@ PlaybackController::~PlaybackController()
 void PlaybackController::shutdownStreamProxy()
 {
     m_proxyReady = false;
+    MediaCache::setActivePlaybackPath(QString());
 
     QThread *proxyThread = m_proxyThread;
     StreamProxy *proxy = m_proxy;
@@ -549,9 +550,12 @@ void PlaybackController::playRowInternal(int row, bool autoAdvance)
         (playbackItem.online && !fallbackRetry)
             ? MediaCache::completeFileForItem(playbackItem, item.url)
             : QString();
+    // 记录本轮真实会读的缓存正文，供下载完成后的后台清理避让；网络直连时为空。
+    QString activeCachePath;
     if (!completeCache.isEmpty()) {
         source = QUrl::fromLocalFile(completeCache);
         sourceKind = QStringLiteral("本地缓存");
+        activeCachePath = completeCache;
     } else if (playbackItem.online && m_proxyReady && m_proxyThread->isRunning()) {
         const QString partial =
             cacheable ? MediaCache::partialFileForItem(playbackItem, item.url)
@@ -567,6 +571,8 @@ void PlaybackController::playRowInternal(int row, bool autoAdvance)
             identity = MediaCache::cacheIdentityForItem(playbackItem, item.url);
             sourceKind = QStringLiteral("本地缓存续传");
         }
+        if (cacheable)
+            activeCachePath = cachePath;
         QUrl proxied;
         const bool invoked = QMetaObject::invokeMethod(
             m_proxy,
@@ -586,6 +592,7 @@ void PlaybackController::playRowInternal(int row, bool autoAdvance)
     m_mediaReady = false;
     m_sourcePlayRequested = false;
     m_deferredSeekMs = -1;
+    MediaCache::setActivePlaybackPath(activeCachePath);
     m_player->setSource(source);
     m_player->play();
     m_sourcePlayRequested = true;
@@ -627,6 +634,9 @@ void PlaybackController::stop()
     m_forcedNextUrl = QUrl();
     m_activeUpstreamUrl = QUrl();
     m_player->stop();
+    // 停止后播放器不再读取缓存正文；清除保护，让下载完成后的后台清理
+    // 能在下次重试时正常回收。若 Windows 上句柄尚未释放，删除会失败并重试。
+    MediaCache::setActivePlaybackPath(QString());
 }
 
 void PlaybackController::persistCurrentPosition()
@@ -777,6 +787,7 @@ void PlaybackController::onPlaylistRowRemoved(int row)
         ++m_pageResolveSerial;
         m_player->stop();
         m_player->setSource(QUrl());
+        MediaCache::setActivePlaybackPath(QString());
         m_row = -1;
         return;
     }

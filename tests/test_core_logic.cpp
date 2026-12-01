@@ -3833,6 +3833,13 @@ void CoreLogicTest::mediaCacheLayoutForMusicAndVideo()
     QVERIFY(MediaCache::removeForItem(musicSameName));
     QVERIFY(!QFileInfo::exists(secondPath));
 
+    // 正在播放的缓存正文必须拒绝后台删除；清除保护后才允许回收。
+    QVERIFY(QFileInfo::exists(musicPath));
+    MediaCache::setActivePlaybackPath(musicPath);
+    QVERIFY(!MediaCache::removeForItem(music));
+    QVERIFY(QFileInfo::exists(musicPath));
+    MediaCache::setActivePlaybackPath(QString());
+
     QVERIFY(MediaCache::removeForItem(music));
     QVERIFY(!QFileInfo::exists(musicPath));
     QVERIFY(!QFileInfo::exists(MediaCache::metaPathForFile(musicPath)));

@@ -74,6 +74,11 @@ bool removePartialIdentity(const QString &cachePath);
 /// 删除条目自己的缓存（音乐删正文与 JSON，影视删整个文件夹）；
 /// 不存在视为成功。Windows 上文件被播放器占用时会失败，调用方可延迟重试。
 bool removeForItem(const MediaItem &item);
+/// 标记/清除当前播放器正在读取的缓存正文，空路径表示没有。
+/// @note 下载完成后的后台清理和播放并行发生时，不能删除正在播放的正文；
+///       删除入口先查这个标记，命中时返回 false 让调用方保留重试标记。
+void setActivePlaybackPath(const QString &cachePath);
+bool isActivePlaybackPath(const QString &cachePath);
 /// 按缓存正文路径精确删除该条缓存，不按条目身份重新扫描。
 /// 只允许 media-cache 根目录下的路径；影视条目删空父目录，但不会碰
 /// lyrics-cache 等其他旁车缓存。文件不存在视为成功。
