@@ -300,6 +300,76 @@ void DownloadController::downloadToDirectory(const MediaItem &item,
     }
 }
 
+/// @brief 把缓存中心的完整缓存导入下载目录。
+/// @note 复用 DownloadManager 的缓存复制队列，避免在界面线程直接同步复制
+///       几百 MB/几 GB 文件；未完成缓存不能转下载，避免把半截文件当成品。
+bool DownloadController::exportCacheEntry(const MediaCache::Entry &entry, QString *error)
+{
+    auto fail = [error](const QString &message) {
+        if (error != nullptr)
+            *error = message;
+        return false;
+    };
+    if (m_manager == nullptr)
+        return fail(tr("下载管理器尚未初始化"));
+    if (!entry.complete || !QFileInfo(entry.bodyPath).isFile()
+        || QFileInfo(entry.bodyPath).size() <= 0) {
+        return fail(tr("只有完整缓存才能转为下载"));
+    }
+    if (entry.active)
+        return fail(tr("该缓存正在播放，不能同时转下载"));
+
+    const QString root = AppSettings::downloadDir();
+    const QString directory =
+        DownloadPaths::mediaDirectory(root, entry.type == MediaType::Video);
+    if (directory.isEmpty() || !QDir().mkpath(directory))
+        return fail(tr("无法创建下载目录：%1").arg(directory));
+
+    QString suffix = entry.extension.trimmed();
+    if (suffix.isEmpty())
+        suffix = entry.type == MediaType::Video ? QStringLiteral(".mp4")
+                                                : QStringLiteral(".mp3");
+    if (!suffix.startsWith(QLatin1Char('.')))
+        suffix.prepend(QLatin1Char('.'));
+
+    QString fileName = entry.title.trimmed();
+    if (fileName.isEmpty())
+        fileName = entry.displayName.trimmed();
+    if (fileName.isEmpty())
+        fileName = tr("未命名");
+    fileName = DownloadTask::sanitizeFileName(fileName, suffix);
+    const QString target = m_manager->reserveFilePath(directory, fileName);
+    if (target.isEmpty())
+        return fail(tr("无法为下载分配唯一文件名：%1").arg(directory));
+
+    MediaItem item;
+    item.type = entry.type;
+    item.title = entry.title.isEmpty() ? entry.displayName : entry.title;
+    item.artist = entry.artist;
+    item.sourceId = entry.sourceId;
+    item.url = entry.url;
+    // 缓存条目来自在线播放；地址只用于判断 HLS 和队列身份，不代表重新回源。
+    item.online = true;
+
+    QString queuedPath;
+    bool alreadyQueued = false;
+    const qint64 limit = qint64(AppSettings::downloadLimitMb()) * 1024 * 1024;
+    const QString id = m_manager->importFromCache(item, entry.bodyPath, target, limit,
+                                                  &queuedPath, &alreadyQueued);
+    if (alreadyQueued) {
+        emit statusMessage(tr("该条目已在下载队列中：%1")
+                               .arg(QFileInfo(queuedPath).fileName()));
+        return true;
+    }
+    if (id.isEmpty())
+        return fail(tr("无法从播放缓存生成下载文件"));
+
+    emit statusMessage(tr("已从缓存转为下载：%1")
+                           .arg(QFileInfo(queuedPath.isEmpty() ? target : queuedPath)
+                                    .fileName()));
+    return true;
+}
+
 /// @brief 打开下载管理器窗口；已打开时置顶并激活。
 void DownloadController::openManager()
 {

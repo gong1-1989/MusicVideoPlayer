@@ -90,6 +90,7 @@ private slots:
     void downloadManagerDoesNotResumeSnapshot();
     void sourceRegistryRehydratesPlaylistCredentials();
     void mediaCacheRefusesAmbiguousLegacyQueryCache();
+    void mediaCacheCenterIndexesAndPins();
 
 private:
     QTemporaryDir m_tempDir;
@@ -1113,6 +1114,68 @@ void StorageTest::mediaCacheRefusesAmbiguousLegacyQueryCache()
     const QString migrated = MediaCache::completeFileForItem(item);
     QVERIFY(migrated.isEmpty());
     QVERIFY(QDir(oldDir).exists());
+}
+
+void StorageTest::mediaCacheCenterIndexesAndPins()
+{
+    MediaItem music = makeMusic(QStringLiteral("缓存中心歌曲"));
+    music.artist = QStringLiteral("测试歌手");
+    music.online = true;
+    const QString musicPath = MediaCache::filePathForItem(music);
+    QVERIFY(QDir().mkpath(QFileInfo(musicPath).absolutePath()));
+    {
+        QFile body(musicPath);
+        QVERIFY(body.open(QIODevice::WriteOnly));
+        QVERIFY(body.write(QByteArray(512, 'm')) == 512);
+    }
+    QVERIFY(MediaCache::writeState(musicPath, MediaCache::cacheIdentity(music),
+                                   music.url, "audio/mpeg", 512, true, ".mp3"));
+    QVERIFY(MediaCache::setPinned(musicPath, true));
+
+    MediaItem video = makeVideo(QStringLiteral("缓存中心影视"));
+    const QString videoPath = MediaCache::filePathForItem(video);
+    QVERIFY(QDir().mkpath(QFileInfo(videoPath).absolutePath()));
+    {
+        QFile body(videoPath);
+        QVERIFY(body.open(QIODevice::WriteOnly));
+        QVERIFY(body.write(QByteArray(128, 'v')) == 128);
+    }
+    QVERIFY(MediaCache::writePartialIdentity(videoPath, MediaCache::cacheIdentity(video)));
+
+    const QVector<MediaCache::Entry> entries = MediaCache::listEntries();
+    QCOMPARE(entries.size(), 2);
+
+    const MediaCache::Entry *musicEntry = nullptr;
+    const MediaCache::Entry *videoEntry = nullptr;
+    for (const MediaCache::Entry &entry : entries) {
+        if (entry.bodyPath == musicPath)
+            musicEntry = &entry;
+        else if (entry.bodyPath == videoPath)
+            videoEntry = &entry;
+    }
+    QVERIFY(musicEntry != nullptr);
+    QVERIFY(videoEntry != nullptr);
+    QVERIFY(musicEntry->complete);
+    QVERIFY(!musicEntry->partial);
+    QVERIFY(musicEntry->pinned);
+    QVERIFY(musicEntry->displayName.contains(QStringLiteral("缓存中心歌曲")));
+    QVERIFY(videoEntry->partial);
+    QVERIFY(!videoEntry->complete);
+    QVERIFY(videoEntry->metadataMissing);
+
+    // 播放中的正文必须拒绝删除，且保留标记不能因此被顺手清掉。
+    MediaCache::setActivePlaybackPath(musicPath);
+    QVERIFY(!MediaCache::removeCachePath(musicPath));
+    QVERIFY(QFileInfo::exists(musicPath));
+    QVERIFY(MediaCache::isPinned(musicPath));
+    MediaCache::setActivePlaybackPath(QString());
+
+    QVERIFY(MediaCache::removeCachePath(musicPath));
+    QVERIFY(!QFileInfo::exists(musicPath));
+    QVERIFY(!MediaCache::isPinned(musicPath));
+    QVERIFY(MediaCache::removeCachePath(videoPath));
+    QVERIFY(!QFileInfo::exists(QFileInfo(videoPath).absolutePath()));
+    QVERIFY(MediaCache::listEntries().isEmpty());
 }
 
 QTEST_GUILESS_MAIN(StorageTest)

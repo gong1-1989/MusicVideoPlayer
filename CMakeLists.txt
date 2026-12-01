@@ -248,6 +248,8 @@ qt_add_executable(MusicVideoPlayer WIN32
     src/ui/DownloadManagerDialog.ui
     src/ui/DiagnosticsDialog.h
     src/ui/DiagnosticsDialog.cpp
+    src/ui/CacheCenterDialog.h
+    src/ui/CacheCenterDialog.cpp
     src/ui/PlaybackUiController.h
     src/ui/PlaybackUiController.cpp
     src/ui/SeekSlider.h

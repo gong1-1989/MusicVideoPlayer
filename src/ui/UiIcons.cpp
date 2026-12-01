@@ -241,6 +241,14 @@ QPixmap builtinPixmap(const QString &name, const QColor &color, int pixelSize)
         pulse.lineTo(41, 28);
         pulse.lineTo(48, 28);
         painter->drawPath(pulse);
+    } else if (name == QLatin1String("cache")) {
+        // 三层抽屉/缓存堆叠：区别于“下载”的向下箭头，表示本地已存内容。
+        painter->setBrush(Qt::NoBrush);
+        painter->drawRoundedRect(QRectF(12, 15, 40, 11), 3, 3);
+        painter->drawRoundedRect(QRectF(12, 29, 40, 11), 3, 3);
+        painter->drawRoundedRect(QRectF(12, 43, 40, 7), 3, 3);
+        painter->drawLine(QPointF(22, 20.5), QPointF(42, 20.5));
+        painter->drawLine(QPointF(22, 34.5), QPointF(42, 34.5));
     } else if (name == QLatin1String("volume")) {
         QPolygonF speaker;
         speaker << QPointF(12, 26) << QPointF(21, 26) << QPointF(32, 16)

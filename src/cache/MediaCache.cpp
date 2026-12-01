@@ -10,6 +10,7 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -20,6 +21,8 @@
 #include <QSaveFile>
 #include <QStringList>
 #include <QUrlQuery>
+
+#include <algorithm>
 
 Q_LOGGING_CATEGORY(lcMediaCache, "mvp.cache.media")
 
@@ -521,6 +524,214 @@ bool removePartialIdentity(const QString &cachePath)
     return removed;
 }
 
+/// @brief 缓存中心的置顶标记路径；与正文、旁车 JSON 分开。
+QString pinPathForFile(const QString &cachePath)
+{
+    return cachePath + QStringLiteral(".pin");
+}
+
+/// @brief 读取置顶标记；标记存在即视为保留，不解析内容。
+bool isPinned(const QString &cachePath)
+{
+    return !cachePath.isEmpty() && QFileInfo::exists(pinPathForFile(cachePath));
+}
+
+/// @brief 写入/删除置顶标记。
+/// @note 只允许 media-cache 根内路径；标记写入失败返回 false，调用方必须提示。
+bool setPinned(const QString &cachePath, bool pinned)
+{
+    if (!isManagedCachePath(cachePath))
+        return false;
+    if (!pinned)
+        return !QFileInfo::exists(pinPathForFile(cachePath))
+               || QFile::remove(pinPathForFile(cachePath));
+    QSaveFile file(pinPathForFile(cachePath));
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    const QByteArray payload("pinned\n");
+    if (file.write(payload) != payload.size()) {
+        file.cancelWriting();
+        return false;
+    }
+    return file.commit();
+}
+
+namespace {
+
+/// @brief 统计一个条目目录的磁盘占用（影视条目可能还有分片/续传状态）。
+qint64 directorySize(const QString &path)
+{
+    qint64 total = 0;
+    QDirIterator it(path, QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        it.next();
+        total += it.fileInfo().size();
+    }
+    return total;
+}
+
+/// @brief 从缓存身份还原标题/作者/类型，避免缓存中心只显示清洗后的文件名。
+/// @note 只解析本应用写入的 `url:` / `web:` / `file:` 三种格式；格式不认识时
+///       保留目录名，不猜测内容。
+void applyIdentity(Entry *entry, const QString &identity)
+{
+    entry->identity = identity;
+    if (identity.startsWith(QLatin1String("url:"))) {
+        const QStringList parts = identity.split(QLatin1Char('#'));
+        if (parts.size() >= 6) {
+            const int type = parts.at(1).toInt();
+            if (type == static_cast<int>(MediaType::Video))
+                entry->type = MediaType::Video;
+            else if (type == static_cast<int>(MediaType::Music))
+                entry->type = MediaType::Music;
+            entry->title = parts.at(2);
+            entry->artist = parts.at(3);
+            entry->sourceId = parts.at(4);
+        }
+    } else if (identity.startsWith(QLatin1String("web:"))) {
+        const QString body = identity.mid(4);
+        const int separator = body.lastIndexOf(QLatin1Char('#'));
+        if (separator > 0)
+            entry->title = body.mid(separator + 1);
+    }
+
+    if (!entry->title.isEmpty()) {
+        entry->displayName = entry->artist.isEmpty()
+                                 ? entry->title
+                                 : QStringLiteral("%1 - %2").arg(entry->title, entry->artist);
+    }
+}
+
+} // namespace
+
+/// @brief 扫描缓存根并生成缓存中心快照。
+/// @note 只读：绝不调用 adoptLegacyCache()、不创建目录、不修正旁车。
+///       影视条目按目录聚合磁盘占用；音乐条目按单文件统计。
+QVector<Entry> listEntries()
+{
+    QVector<Entry> entries;
+    const QString root = QDir::cleanPath(rootDir());
+    QDir rootDir(root);
+    if (!rootDir.exists())
+        return entries;
+
+    auto makeEntry = [](const QString &bodyPath, MediaType type,
+                        const QString &fallbackName) {
+        Entry entry;
+        entry.bodyPath = QDir::cleanPath(bodyPath);
+        entry.type = type;
+        entry.title = fallbackName;
+        entry.displayName = fallbackName;
+
+        const QString metaPath = metaPathForFile(entry.bodyPath);
+        const QString partialPath = partialStatePathForFile(entry.bodyPath);
+        const bool hasMeta = QFileInfo::exists(metaPath);
+        const bool hasPartial = QFileInfo::exists(partialPath);
+        State state;
+        const bool hasState = readState(entry.bodyPath, &state);
+        if (hasState) {
+            entry.url = state.url;
+            entry.extension = state.extension;
+            entry.totalBytes = state.totalBytes;
+            entry.updatedAtMs = state.updatedAtMs;
+            applyIdentity(&entry, state.identity);
+        } else {
+            const QString partialIdentity = readPartialIdentity(entry.bodyPath);
+            if (!partialIdentity.isEmpty())
+                applyIdentity(&entry, partialIdentity);
+            entry.metadataMissing = hasMeta || hasPartial;
+        }
+
+        if (entry.type == MediaType::Video) {
+            entry.bytes = directorySize(QFileInfo(entry.bodyPath).absolutePath());
+            // 条目目录本身不存在时，目录统计为 0；仍保留旁车/标记让用户清理。
+            const QString dir = QFileInfo(entry.bodyPath).absolutePath();
+            if (QFileInfo::exists(dir)) {
+                const QFileInfo dirInfo(dir);
+                entry.updatedAtMs = qMax(entry.updatedAtMs,
+                                         dirInfo.lastModified().toMSecsSinceEpoch());
+            }
+        } else {
+            entry.bytes = fileSize(entry.bodyPath);
+        }
+        entry.bodyBytes = fileSize(entry.bodyPath);
+        const QFileInfo bodyInfo(entry.bodyPath);
+        if (bodyInfo.exists()) {
+            entry.updatedAtMs = qMax(entry.updatedAtMs,
+                                     bodyInfo.lastModified().toMSecsSinceEpoch());
+            // “最后使用”优先取最近读取时间；Windows 关闭 last access 更新时
+            // 该值与写入时间相同，仍能退回缓存最后写入时间。
+            const QDateTime lastRead = bodyInfo.lastRead();
+            if (lastRead.isValid()) {
+                entry.updatedAtMs = qMax(entry.updatedAtMs,
+                                         lastRead.toMSecsSinceEpoch());
+            }
+        }
+        if (entry.updatedAtMs <= 0 && QFileInfo::exists(metaPath)) {
+            entry.updatedAtMs = QFileInfo(metaPath).lastModified().toMSecsSinceEpoch();
+        }
+        if (entry.updatedAtMs <= 0 && QFileInfo::exists(partialPath)) {
+            entry.updatedAtMs = QFileInfo(partialPath).lastModified().toMSecsSinceEpoch();
+        }
+        if (entry.updatedAtMs <= 0) {
+            entry.updatedAtMs = QDateTime::currentMSecsSinceEpoch();
+        }
+
+        entry.hls = entry.extension.compare(QLatin1String(".mp4"), Qt::CaseInsensitive) == 0
+                    && (entry.url.path().endsWith(QLatin1String(".m3u8"),
+                                                 Qt::CaseInsensitive)
+                        || QFileInfo::exists(entry.bodyPath
+                                             + QStringLiteral(".video.resume.json")));
+        if (entry.totalBytes > 0 && entry.bodyBytes == entry.totalBytes)
+            entry.complete = true;
+        else if (hasState && state.complete && entry.bodyBytes > 0)
+            entry.complete = true; // 元数据已标记完成但大小字段缺失时按完成处理
+        if (hasState && entry.totalBytes > 0 && entry.bodyBytes != entry.totalBytes)
+            entry.damaged = true;
+        if (!entry.complete)
+            entry.partial = hasPartial || !hasMeta || entry.bodyBytes > 0;
+        entry.active = isActivePlaybackPath(entry.bodyPath);
+        entry.pinned = isPinned(entry.bodyPath);
+        return entry;
+    };
+
+    // 音乐：缓存根下的普通文件；跳过所有旁车 JSON 和置顶标记。
+    const QFileInfoList files = rootDir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot,
+                                                      QDir::Name);
+    for (const QFileInfo &info : files) {
+        const QString name = info.fileName();
+        if (name.endsWith(QLatin1String(".json"), Qt::CaseInsensitive)
+            || name.endsWith(QLatin1String(".pin"), Qt::CaseInsensitive)
+            || name.endsWith(QLatin1String(".mvpdownload"), Qt::CaseInsensitive)) {
+            continue;
+        }
+        entries.append(makeEntry(info.absoluteFilePath(), MediaType::Music, name));
+    }
+
+    // 影视：缓存根下一层条目目录，正文固定为 media；目录内还有分片/续传状态。
+    const QFileInfoList dirs = rootDir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot,
+                                                     QDir::Name);
+    for (const QFileInfo &info : dirs) {
+        const QString body = info.absoluteFilePath() + QStringLiteral("/media");
+        const QString meta = metaPathForFile(body);
+        const QString partial = partialStatePathForFile(body);
+        const QString resume = body + QStringLiteral(".video.resume.json");
+        const bool hasAny = QFileInfo::exists(body) || QFileInfo::exists(meta)
+                            || QFileInfo::exists(partial) || QFileInfo::exists(resume)
+                            || QFileInfo::exists(pinPathForFile(body));
+        if (!hasAny)
+            continue;
+        entries.append(makeEntry(body, MediaType::Video, info.fileName()));
+    }
+
+    std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+        if (a.pinned != b.pinned)
+            return a.pinned;
+        return a.updatedAtMs > b.updatedAtMs;
+    });
+    return entries;
+}
+
 /// @brief 标记当前播放器正在读取的缓存正文；传空路径清除。
 void setActivePlaybackPath(const QString &cachePath)
 {
@@ -600,6 +811,8 @@ bool removeForItem(const MediaItem &item)
         if (QFileInfo::exists(meta))
             ok = QFile::remove(meta) && ok;
         removePartialIdentity(path);
+        if (QFileInfo::exists(pinPathForFile(path)))
+            ok = QFile::remove(pinPathForFile(path)) && ok;
         if (QDir(dir).exists())
             ok = QDir(dir).removeRecursively() && ok;
     } else {
@@ -618,6 +831,10 @@ bool removeForItem(const MediaItem &item)
         if (QFileInfo::exists(meta))
             ok = QFile::remove(meta) && ok;
     }
+
+    // 置顶标记不是正文；正文删除成功后才清掉，删除失败时保留标记供下次重试。
+    if (!QFileInfo::exists(path) && QFileInfo::exists(pinPathForFile(path)))
+        ok = QFile::remove(pinPathForFile(path)) && ok;
 
     // 第一轮缓存是 `<32 位哈希>/media.<ext>`；删除条目时连旧布局一起清掉，
     // 避免用户升级后删了列表却留下看不见的孤儿目录。查询串稳定参数改造
@@ -673,6 +890,8 @@ bool removeCachePath(const QString &cachePath)
     if (QFileInfo::exists(meta))
         ok = QFile::remove(meta) && ok;
     removePartialIdentity(path);
+    if (QFileInfo::exists(pinPathForFile(path)))
+        ok = QFile::remove(pinPathForFile(path)) && ok;
 
     // 影视正文在 media-cache/<条目名>/media，正文删掉后整个条目目录都是
     // 本应用缓存（可能还有退出时保留的分片/续传状态），一并回收。

@@ -6,6 +6,7 @@
 #include <QByteArray>
 #include <QString>
 #include <QUrl>
+#include <QVector>
 
 /// 在线条目的整段磁盘缓存。
 ///
@@ -48,6 +49,33 @@ struct HlsTrackSeed
     bool completed = false;
 };
 
+/// 缓存中心展示用的只读条目快照。
+/// @note bodyPath 是删除、置顶和播放占用判断使用的精确正文路径；
+///       影视条目的目录总占用另记在 bytes 中，bodyBytes 只统计正文本身。
+struct Entry
+{
+    QString bodyPath;
+    QString displayName;
+    QString title;
+    QString artist;
+    QString sourceId;
+    QString identity;
+    QUrl url;
+    MediaType type = MediaType::Music;
+    QString extension;
+    qint64 bytes = 0;
+    qint64 bodyBytes = 0;
+    qint64 totalBytes = -1;
+    qint64 updatedAtMs = 0;
+    bool complete = false;
+    bool partial = false;
+    bool damaged = false;
+    bool active = false;
+    bool pinned = false;
+    bool hls = false;
+    bool metadataMissing = false;
+};
+
 QString rootDir();
 /// 条目在缓存目录里的安全基础名（不含 (2)/(3) 冲突后缀）。
 /// 歌词缓存等旁车缓存复用它，保证同一首歌在音乐缓存和歌词缓存里名字一致。
@@ -70,6 +98,16 @@ QString partialStatePathForFile(const QString &cachePath);
 bool writePartialIdentity(const QString &cachePath, const QString &identity);
 QString readPartialIdentity(const QString &cachePath);
 bool removePartialIdentity(const QString &cachePath);
+/// 缓存中心的置顶/保留标记文件：`<正文>.pin`。标记只影响展示和后续清理策略，
+/// 不改变缓存正文或旁车 JSON 的格式。
+QString pinPathForFile(const QString &cachePath);
+bool isPinned(const QString &cachePath);
+bool setPinned(const QString &cachePath, bool pinned);
+
+/// 扫描 media-cache 根目录，返回当前可展示的全部条目。
+/// @note 只读扫描，不触发旧缓存迁移，不修改任何缓存文件；按最后使用/写入时间倒序。
+///       正文缺失但旁车/未完成标记仍在的条目也会返回，便于缓存中心清理孤儿。
+QVector<Entry> listEntries();
 
 /// 删除条目自己的缓存（音乐删正文与 JSON，影视删整个文件夹）；
 /// 不存在视为成功。Windows 上文件被播放器占用时会失败，调用方可延迟重试。
