@@ -413,9 +413,9 @@ if (-not $SkipBuild) {
         "-DCMAKE_CXX_COMPILER=$cmakeMinGwBin/g++.exe",
         "-DCMAKE_RC_COMPILER=$cmakeMinGwBin/windres.exe",
         "-DCMAKE_MAKE_PROGRAM=$cmakeNinja",
-        # 便携包要求 exe、DLL、插件都在同一个根目录；默认 bin/ 会让 exe
-        # 与 Qt 插件分处两层，更新助手按程序目录替换时也会多一层。
-        '-DCMAKE_INSTALL_BINDIR=.',
+        # 便携包要求 exe、DLL、插件都在同一个根目录。Qt 部署脚本在 bin 安装时
+        # 会写出 Prefix=..，压平后必须改回根目录，否则运行时会到发布目录之外找插件。
+        '-DCMAKE_INSTALL_BINDIR=bin',
         '-DMVP_INSTALL_TESTS=OFF',
         '-DBUILD_TESTING=OFF'
     )
@@ -443,6 +443,17 @@ if ((Test-Path -LiteralPath $binDir) -and -not (Test-Path -LiteralPath (Join-Pat
     }
     Remove-Item -LiteralPath $binDir -Recurse -Force
 }
+
+# windeployqt 在 exe 位于 bin/ 时会生成 Prefix=..。压平后 exe、plugins、
+# translations 都在包根目录，仍用上一级前缀会让 Qt 找不到 qwindows.dll。
+# 这里统一改成以 exe 所在目录为根，兼容两种安装布局。
+$qtConfPath = Join-Path $staging 'qt.conf'
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText(
+    $qtConfPath,
+    "[Paths]`r`nPrefix = .`r`nBinaries = .`r`n",
+    $utf8NoBom
+)
 
 $required = @('MusicVideoPlayer.exe', 'mvp_updater.exe', 'source-probe-cli.exe', 'Qt6Core.dll',
               'resources/themes/dark.qss', 'resources/ui-icons.json', 'resources/README.md')
