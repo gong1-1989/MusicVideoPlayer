@@ -250,6 +250,7 @@ private slots:
     void downloadRetriesTransientHlsSegmentErrors();
     void downloadTaskUsesMappedProxyDespitePublicOrigin();
     void downloadManagerRoutesHlsSegmentsThroughProxy();
+    void downloadManagerComposesDualTracksWithoutCacheBody();
     void hlsCacheBuilderUsesActualFallbackSource();
     void downloadResumesFromPartialFileWithRange();
     void downloadRestartsAfterUnsatisfiedRangeTotalMismatch();
@@ -864,9 +865,127 @@ void IntegrationTest::downloadManagerRoutesHlsSegmentsThroughProxy()
     QFile result(saved);
     QVERIFY(result.open(QIODevice::ReadOnly));
     QVERIFY(result.size() > 0);
+    // 新链路只缓存两轨，下载文件由轨道直接合成，不能再生成 media-cache 正文。
+    QVERIFY(MediaCache::completeFileForItem(item).isEmpty());
 
     manager.shutdownForExit();
     proxy.shutdown();
+    MediaCache::removeForItem(item);
+}
+
+void IntegrationTest::downloadManagerComposesDualTracksWithoutCacheBody()
+{
+    if (!MediaRemux::isAvailable())
+        QSKIP("未找到 ffmpeg，跳过双轨下载合成回归");
+
+    const QString ffmpeg = MediaRemux::ffmpegExecutable();
+    const QString videoTs = m_tempDir.filePath(QStringLiteral("download-dual-video.ts"));
+    const QString audioTs = m_tempDir.filePath(QStringLiteral("download-dual-audio.ts"));
+    QFile::remove(videoTs);
+    QFile::remove(audioTs);
+    QProcess generator;
+    generator.start(ffmpeg, {QStringLiteral("-y"), QStringLiteral("-nostdin"),
+                             QStringLiteral("-loglevel"), QStringLiteral("error"),
+                             QStringLiteral("-f"), QStringLiteral("lavfi"),
+                             QStringLiteral("-i"), QStringLiteral("testsrc=size=160x90:rate=25"),
+                             QStringLiteral("-t"), QStringLiteral("1"),
+                             QStringLiteral("-c:v"), QStringLiteral("mpeg2video"),
+                             QStringLiteral("-an"),
+                             QStringLiteral("-f"), QStringLiteral("mpegts"), videoTs});
+    QVERIFY(generator.waitForFinished(30000));
+    QCOMPARE(generator.exitCode(), 0);
+    generator.start(ffmpeg, {QStringLiteral("-y"), QStringLiteral("-nostdin"),
+                             QStringLiteral("-loglevel"), QStringLiteral("error"),
+                             QStringLiteral("-f"), QStringLiteral("lavfi"),
+                             QStringLiteral("-i"), QStringLiteral("sine=frequency=440"),
+                             QStringLiteral("-t"), QStringLiteral("1"),
+                             QStringLiteral("-c:a"), QStringLiteral("mp2"),
+                             QStringLiteral("-vn"),
+                             QStringLiteral("-f"), QStringLiteral("mpegts"), audioTs});
+    QVERIFY(generator.waitForFinished(30000));
+    QCOMPARE(generator.exitCode(), 0);
+
+    QFile videoFile(videoTs);
+    QFile audioFile(audioTs);
+    QVERIFY(videoFile.open(QIODevice::ReadOnly));
+    QVERIFY(audioFile.open(QIODevice::ReadOnly));
+    const QByteArray videoBody = videoFile.readAll();
+    const QByteArray audioBody = audioFile.readAll();
+
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    const QByteArray master =
+        "#EXTM3U\n"
+        "#EXT-X-VERSION:7\n"
+        "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud1\",NAME=\"A\",DEFAULT=YES,"
+        "URI=\"audio.m3u8\"\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=160x90,CODECS=\"mp2v\","
+        "AUDIO=\"aud1\"\n"
+        "video.m3u8\n";
+    const QByteArray videoPlaylist =
+        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n"
+        "#EXTINF:1.0,\nvideo-seg.ts\n#EXT-X-ENDLIST\n";
+    const QByteArray audioPlaylist =
+        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n"
+        "#EXTINF:1.0,\naudio-seg.ts\n#EXT-X-ENDLIST\n";
+    server.handler = [videoBody, audioBody, master, videoPlaylist, audioPlaylist](
+                         const LocalHttpServer::Request &request, QTcpSocket *socket) {
+        if (request.path == QStringLiteral("/download-dual/master.m3u8"))
+            LocalHttpServer::respond(socket, 200, master, "application/vnd.apple.mpegurl");
+        else if (request.path == QStringLiteral("/download-dual/video.m3u8"))
+            LocalHttpServer::respond(socket, 200, videoPlaylist,
+                                     "application/vnd.apple.mpegurl");
+        else if (request.path == QStringLiteral("/download-dual/audio.m3u8"))
+            LocalHttpServer::respond(socket, 200, audioPlaylist,
+                                     "application/vnd.apple.mpegurl");
+        else if (request.path == QStringLiteral("/download-dual/video-seg.ts"))
+            LocalHttpServer::respond(socket, 200, videoBody, "video/mp2t");
+        else if (request.path == QStringLiteral("/download-dual/audio-seg.ts"))
+            LocalHttpServer::respond(socket, 200, audioBody, "video/mp2t");
+        else
+            LocalHttpServer::respond(socket, 404, {}, "text/plain");
+    };
+
+    MediaItem item;
+    item.type = MediaType::Video;
+    item.title = QStringLiteral("双轨下载合成测试");
+    item.url = server.url(QStringLiteral("/download-dual/master.m3u8"));
+    item.online = true;
+    MediaCache::removeForItem(item);
+
+    AppSettings::setRemovePlaybackCacheAfterDownload(false);
+    const QString target = m_tempDir.filePath(QStringLiteral("download-dual.mp4"));
+    QFile::remove(target);
+
+    HttpClient http;
+    DownloadManager manager(&http);
+    QStringList completed;
+    connect(&manager, &DownloadManager::jobCompleted, &manager,
+            [&completed](const MediaItem &, const QString &path) { completed.append(path); });
+    const QString id = manager.enqueue(item, item.url, {}, target, true,
+                                       NetLimits::kDownloadBytes);
+    QVERIFY(!id.isEmpty());
+    QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 40000);
+
+    const QString saved = completed.first();
+    QVERIFY(QFileInfo(saved).size() > 0);
+    QProcess probe;
+    probe.start(ffmpeg, {QStringLiteral("-hide_banner"), QStringLiteral("-i"), saved,
+                         QStringLiteral("-f"), QStringLiteral("null"), QStringLiteral("-")});
+    QVERIFY(probe.waitForFinished(30000));
+    const QString probeLog = QString::fromUtf8(probe.readAllStandardError());
+    QVERIFY2(probe.exitCode() == 0, qPrintable(probeLog));
+    QVERIFY2(probeLog.contains(QStringLiteral("Video:")), qPrintable(probeLog));
+    QVERIFY2(probeLog.contains(QStringLiteral("Audio:")), qPrintable(probeLog));
+
+    // 下载=缓存两轨+合成 MP4：media-cache 只应有 .video/.audio，不能再生成
+    // 一份播放正文。设置“下载后保留播放缓存”时这里必须仍是空正文。
+    QVERIFY(QFileInfo(MediaCache::filePathForItem(item) + QStringLiteral(".video.ts")).isFile());
+    QVERIFY(QFileInfo(MediaCache::filePathForItem(item) + QStringLiteral(".audio.ts")).isFile());
+    QVERIFY(MediaCache::completeFileForItem(item).isEmpty());
+
+    AppSettings::setRemovePlaybackCacheAfterDownload(true);
+    manager.shutdownForExit();
     MediaCache::removeForItem(item);
 }
 

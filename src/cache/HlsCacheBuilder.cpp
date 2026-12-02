@@ -133,6 +133,12 @@ void HlsCacheBuilder::setRateLimiter(DownloadRateLimiter *limiter)
     m_rateLimiter = limiter;
 }
 
+/// @brief 只缓存两轨，不合成播放正文；下载任务随后直接合成最终 MP4。
+void HlsCacheBuilder::setTracksOnly(bool tracksOnly)
+{
+    m_tracksOnly = tracksOnly;
+}
+
 /// @brief 开始为指定在线 HLS 影视条目构建完整缓存。
 /// @param item 当前播放条目，必须是在线视频且是 HLS。
 /// @param sourceUrl 播放器实际使用的上游地址；空时回退到条目的首选地址。
@@ -170,7 +176,9 @@ bool HlsCacheBuilder::start(const MediaItem &item, const QUrl &sourceUrl)
     if (!DownloadTask::looksLikeHls(actualSource))
         return false;
 
-    if (!MediaCache::completeFileForItem(item).isEmpty()) {
+    // 下载侧 TracksOnly 只认两轨缓存：即使播放正文已存在，也要尝试复用
+    // 轨道直接合成下载文件，不能再复制一份 media-cache 正文。
+    if (!m_tracksOnly && !MediaCache::completeFileForItem(item).isEmpty()) {
         MVP_LOG_DEBUG(lcHlsCache) << "HLS 完整缓存已存在，跳过：" << item.displayName();
         return false;
     }
@@ -1224,6 +1232,18 @@ void HlsCacheBuilder::maybeRemux()
     }
     if (m_hasAudio && !QFileInfo::exists(m_audioPath)) {
         finishFailed(tr("音轨下载完成，但找不到缓存文件"));
+        return;
+    }
+
+    if (m_tracksOnly) {
+        // 下载管理器要的是“缓存完成”这一阶段，而不是缓存器自己再生成一份
+        // 播放正文。两轨保持原样留给调用方直接合成，避免 media-cache 与
+        // 下载目录各存一份 MP4。
+        MVP_LOG_INFO(lcHlsCache) << "HLS 两轨缓存完成，交给下载任务合成："
+                                 << m_item.displayName();
+        m_active = false;
+        m_stage = Stage::Idle;
+        emit tracksReady(m_item, m_videoPath, m_audioPath, m_hasAudio);
         return;
     }
 

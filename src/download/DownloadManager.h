@@ -174,6 +174,10 @@ private:
     void startCacheBackedJob(const QString &id);
     /// 停止 cache-backed 构建器并保留轨道续传现场；暂停/退出/删除共用。
     void stopCacheBuilder(const QString &id);
+    /// 两轨缓存完成后直接合成最终 MP4；输出先落暂存区，再原子发布。
+    bool startCacheCompose(const QString &id, const QString &videoPath,
+                           const QString &audioPath, bool hasAudio);
+    void stopCacheCompose(const QString &id, bool removeTemp);
     bool startCacheCopy(const QString &id, const QString &sourcePath);
     void startRemux(const QString &id);
     /// 三套复制共用的分块搬运循环，按 kind 走各自的完成/失败分支。
@@ -206,6 +210,7 @@ private:
     QVector<DownloadJob> m_jobs;
     QHash<QString, QPointer<DownloadTask>> m_tasks;
     QHash<QString, QPointer<HlsCacheBuilder>> m_hlsBuilders;
+    QHash<QString, QPointer<MediaRemux>> m_cacheRemuxes;
     QHash<QString, MediaRemux *> m_remuxes;
     QHash<QString, QString> m_remuxOutputs;
     QHash<QString, ChunkCopy> m_chunkCopies;

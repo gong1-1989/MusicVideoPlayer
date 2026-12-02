@@ -291,7 +291,7 @@ void DownloadController::downloadToDirectory(const MediaItem &item,
         queuedPath = target;
 
     if (hlsVideo) {
-        emit statusMessage(tr("已加入下载：%1（直接写入播放缓存，完成后生成 MP4）")
+        emit statusMessage(tr("已加入下载：%1（先写入播放缓存，完成后直接合成 MP4）")
                                .arg(QFileInfo(queuedPath).fileName()));
     } else if (hasSeed) {
         emit statusMessage(tr("已加入下载：%1（先复用播放缓存已完成分片，再补齐剩余部分）")

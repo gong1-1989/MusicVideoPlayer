@@ -66,6 +66,11 @@ struct DownloadJob
     /// 网页播放页解析前的原始地址；HlsCacheBuilder 需要靠它还原播放缓存的
     /// 条目身份。只用于 cache-backed 下载，普通任务为空。
     QUrl cacheAliasUrl;
+    /// TracksOnly 缓存完成后的两轨路径。下载任务据此直接合成最终 MP4，
+    /// 不再复制 media-cache 正文；进入合成阶段后路径仍保留，便于失败重试。
+    QString cacheVideoPath;
+    QString cacheAudioPath;
+    bool cacheHasAudio = false;
     /// 列表没有 #EXT-X-ENDLIST 时按当前分片下载，结果只是快照。
     /// 上次成功解析出的 HLS 分片结构指纹；续传必须匹配，否则从头下载。
     QString hlsFingerprint;

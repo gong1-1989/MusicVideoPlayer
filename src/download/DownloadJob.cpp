@@ -149,6 +149,11 @@ QJsonObject DownloadJob::toJson() const
                                        QStringLiteral("download/%1/cacheAlias").arg(id));
     if (!protectedAlias.isEmpty())
         object.insert(QStringLiteral("cacheAliasUrlProtected"), protectedAlias);
+    if (!cacheVideoPath.isEmpty())
+        object.insert(QStringLiteral("cacheVideoPath"), cacheVideoPath);
+    if (!cacheAudioPath.isEmpty())
+        object.insert(QStringLiteral("cacheAudioPath"), cacheAudioPath);
+    object.insert(QStringLiteral("cacheHasAudio"), cacheHasAudio);
     if (!cleanupCachePath.isEmpty())
         object.insert(QStringLiteral("cleanupCachePath"), cleanupCachePath);
     object.insert(QStringLiteral("cleanupMediaAndLyrics"), cleanupMediaAndLyrics);
@@ -243,6 +248,12 @@ bool DownloadJob::fromJson(const QJsonObject &object, DownloadJob *job, QString 
         if (!alias.isEmpty())
             parsed.cacheAliasUrl = QUrl(alias);
     }
+    parsed.cacheVideoPath =
+        object.value(QStringLiteral("cacheVideoPath")).toString();
+    parsed.cacheAudioPath =
+        object.value(QStringLiteral("cacheAudioPath")).toString();
+    parsed.cacheHasAudio =
+        object.value(QStringLiteral("cacheHasAudio")).toBool(false);
     parsed.cleanupCachePath =
         object.value(QStringLiteral("cleanupCachePath")).toString();
     parsed.cleanupMediaAndLyrics =

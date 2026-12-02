@@ -67,6 +67,9 @@ public:
     /// 下载模式的单文件上限与限速器；播放侧默认不限制，由调用方按设置覆盖。
     void setMaxBytes(qint64 bytes);
     void setRateLimiter(DownloadRateLimiter *limiter);
+    /// 只构建两轨缓存，不自动合成播放正文。下载任务据此先完成缓存，
+    /// 再由调用方从轨道直接合成最终下载文件，避免额外生成一份缓存 MP4。
+    void setTracksOnly(bool tracksOnly);
 
     /// 开始缓存当前条目；非在线/非影视/非 HLS/已有完整缓存时直接返回 false。
     /// sourceUrl 必须是播放器当前实际打开的上游地址；启动失败换过备用线路时
@@ -91,6 +94,10 @@ public:
 signals:
     void completed(const MediaItem &item, const QString &cachePath);
     void failed(const MediaItem &item, const QString &message);
+    /// TracksOnly 模式：视频/音轨都已完整写入 media-cache，但尚未合成正文。
+    /// 调用方应在收到后自行转封装，不能依赖 completed。
+    void tracksReady(const MediaItem &item, const QString &videoPath,
+                     const QString &audioPath, bool hasAudio);
     /// 播放列表缺少 ENDLIST、只能按当前分片快照下载；下载管理器据此提供
     /// “强制下载当前分片”入口，而不是把无结束标记的任务直接判成不可下载。
     void snapshotUnsupported(const MediaItem &item, const QString &message);
@@ -189,6 +196,7 @@ private:
     ProxyUrlResolver m_proxyUrlResolver;
     bool m_retainCompletedTrackFiles = false;
     bool m_preferHighestVariant = false;
+    bool m_tracksOnly = false;
     qint64 m_maxBytes = std::numeric_limits<qint64>::max();
     DownloadRateLimiter *m_rateLimiter = nullptr;
 
