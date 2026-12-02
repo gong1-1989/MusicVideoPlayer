@@ -280,7 +280,8 @@ void DownloadController::downloadToDirectory(const MediaItem &item,
                                            << seed.bytes << seed.segmentIndex;
 
     m_manager->enqueue(resolved, source, resolved.headers, target, hls, limit,
-                       &queuedPath, &alreadyQueued, hasSeed ? &seed : nullptr);
+                       &queuedPath, &alreadyQueued, hasSeed ? &seed : nullptr,
+                       preResolutionUrl);
     if (alreadyQueued) {
         // enqueue 已经发出“该条目已在下载队列中”；这里不能再拿预分配但
         // 未实际使用的 (1) 文件名去提示，否则用户会去找一个不存在的文件。
@@ -289,7 +290,10 @@ void DownloadController::downloadToDirectory(const MediaItem &item,
     if (queuedPath.isEmpty())
         queuedPath = target;
 
-    if (hasSeed) {
+    if (hlsVideo) {
+        emit statusMessage(tr("已加入下载：%1（直接写入播放缓存，完成后生成 MP4）")
+                               .arg(QFileInfo(queuedPath).fileName()));
+    } else if (hasSeed) {
         emit statusMessage(tr("已加入下载：%1（先复用播放缓存已完成分片，再补齐剩余部分）")
                                .arg(QFileInfo(queuedPath).fileName()));
     } else if (hls) {

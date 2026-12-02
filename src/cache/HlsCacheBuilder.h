@@ -14,8 +14,10 @@
 #include <QUrl>
 
 #include <functional>
+#include <limits>
 
 class DownloadTask;
+class DownloadRateLimiter;
 class HttpClient;
 class HlsPreloadMigrator;
 class MediaRemux;
@@ -59,6 +61,13 @@ public:
     /// 无播放会话的独立缓存任务保持关闭，完成后立即清理中间文件。
     void setRetainCompletedTrackFiles(bool retain);
 
+    /// 下载模式：主列表没有播放器选码率信息时选最高码率，避免手动下载
+    /// 落到第一个（可能最低）的变体。播放侧保持默认，跟随播放器实际码率。
+    void setPreferHighestVariant(bool prefer);
+    /// 下载模式的单文件上限与限速器；播放侧默认不限制，由调用方按设置覆盖。
+    void setMaxBytes(qint64 bytes);
+    void setRateLimiter(DownloadRateLimiter *limiter);
+
     /// 开始缓存当前条目；非在线/非影视/非 HLS/已有完整缓存时直接返回 false。
     /// sourceUrl 必须是播放器当前实际打开的上游地址；启动失败换过备用线路时
     /// 不能再用 preferredPlaybackUrl(item) 去缓存已经失败的主线路。
@@ -82,6 +91,9 @@ public:
 signals:
     void completed(const MediaItem &item, const QString &cachePath);
     void failed(const MediaItem &item, const QString &message);
+    /// 播放列表缺少 ENDLIST、只能按当前分片快照下载；下载管理器据此提供
+    /// “强制下载当前分片”入口，而不是把无结束标记的任务直接判成不可下载。
+    void snapshotUnsupported(const MediaItem &item, const QString &message);
     /// 后台缓存进度，供状态栏展示；percent 为 -1 表示总长未知。
     void progressChanged(const MediaItem &item, int percent, const QString &detail);
 
@@ -121,7 +133,7 @@ private:
     void onTrackFailed(bool video, const QString &message);
     void maybeRemux();
     void onRemuxFinished(bool success, const QString &outputPath, const QString &error);
-    void finishFailed(const QString &message);
+    void finishFailed(const QString &message, bool allowSnapshotRetry = false);
     /// 停止网络下载/播放列表/转封装，保留轨道文件与续传点；返回是否有活任务。
     bool stopNetworkWork();
     void abortPlaylistFetch();
@@ -176,6 +188,9 @@ private:
     UrlResolver m_audioResolver;
     ProxyUrlResolver m_proxyUrlResolver;
     bool m_retainCompletedTrackFiles = false;
+    bool m_preferHighestVariant = false;
+    qint64 m_maxBytes = std::numeric_limits<qint64>::max();
+    DownloadRateLimiter *m_rateLimiter = nullptr;
 
     /// 手动下载让路现场：保存当前条目与实际播放线路，下载结束后据此恢复。
     /// 只保存缓存器自己的条目，不跨条目恢复，避免用户切集后继续下载旧片。

@@ -7,6 +7,7 @@
 
 #include "cache/MediaCache.h"
 #include "cache/LyricsCache.h"
+#include "cache/HlsCacheBuilder.h"
 #include "download/DownloadPaths.h"
 #include "download/DownloadTask.h"
 #include "download/MediaRemux.h"
@@ -120,6 +121,15 @@ DownloadManager::~DownloadManager()
         if (!task.isNull())
             task->stopForExit();
     }
+    // cache-backed 下载的构建器持有分片任务，先保留轨道续传现场再释放。
+    const QHash<QString, QPointer<HlsCacheBuilder>> builders = m_hlsBuilders;
+    m_hlsBuilders.clear();
+    for (const QPointer<HlsCacheBuilder> &builder : builders) {
+        if (!builder.isNull()) {
+            builder->stopForExit();
+            builder->deleteLater();
+        }
+    }
     for (auto *remux : m_remuxes)
         remux->cancel();
     m_remuxes.clear();
@@ -228,7 +238,8 @@ QString DownloadManager::enqueue(const MediaItem &item, const QUrl &url,
                                  const QHash<QString, QString> &headers,
                                  const QString &filePath, bool hls, qint64 maxBytes,
                                  QString *queuedPath, bool *alreadyQueued,
-                                 const CacheSeed *seed)
+                                 const CacheSeed *seed,
+                                 const QUrl &preResolutionUrl)
 {
     if (alreadyQueued != nullptr)
         *alreadyQueued = false;
@@ -259,9 +270,20 @@ QString DownloadManager::enqueue(const MediaItem &item, const QUrl &url,
         return QString();
     }
     job.hls = hls;
+    // 影视 HLS 直接以播放缓存轨道为数据源：HlsCacheBuilder 会把双轨分片
+    // 合并/转封装成 media-cache 里的最终 MP4，下载暂存区只保留这一份 MP4
+    // 的发布中间态，不再额外保存整段合并 TS。旧任务和新出现的直播/快照
+    // 任务仍走原有暂存链路。
+    job.cacheBacked = hls && item.type == MediaType::Video;
+    job.cacheAliasUrl = preResolutionUrl;
+    job.cachePercent = job.cacheBacked ? 0 : -1;
+    if (job.cacheBacked) {
+        job.segmentIndex = 0;
+        job.segmentCount = 0;
+    }
     job.maxBytes = maxBytes;
     job.status = DownloadJob::Status::Paused;
-    job.message = tr("等待下载");
+    job.message = job.cacheBacked ? tr("等待从播放缓存下载") : tr("等待下载");
     job.createdAt = QDateTime::currentDateTime();
 
     // HLS 无论音乐还是影视，最终都以 MP4 入库：分片先后落在暂存区，
@@ -278,10 +300,12 @@ QString DownloadManager::enqueue(const MediaItem &item, const QUrl &url,
     }
 
     // 所有下载统一进暂存区：音乐/影视、直链/HLS 都不在下载目录里产生半成品，
-    // 成功后才发布到 job.filePath。暂存目录按任务 id 隔离，退出后可直接续传。
+    // 成功后才发布到 job.filePath。cache-backed HLS 要等播放缓存完成后才
+    // 创建最终 MP4 的暂存路径，下载过程中不再预建整段 TS。
     const QString stagingSuffix =
         hls ? QStringLiteral("ts") : QFileInfo(job.filePath).suffix();
-    job.stagingPath = stagingPathForJob(job, stagingSuffix);
+    if (!job.cacheBacked)
+        job.stagingPath = stagingPathForJob(job, stagingSuffix);
     if (seed != nullptr && seed->bytes > 0 && !seed->sourcePath.isEmpty()) {
         job.seedSourcePath = seed->sourcePath;
         job.seedBytes = seed->bytes;
@@ -640,6 +664,11 @@ void DownloadManager::shutdownForExit()
             task->stopForExit();
         }
 
+        // cache-backed 下载的 HlsCacheBuilder 独立运行；退出必须停它并
+        // 保留 .video/.audio 续传状态，下次启动才能接着缓存。
+        if (m_hlsBuilders.contains(job.id))
+            stopCacheBuilder(job.id);
+
         auto remuxIt = m_remuxes.find(job.id);
         if (remuxIt != m_remuxes.end()) {
             MediaRemux *remux = remuxIt.value();
@@ -688,6 +717,9 @@ bool DownloadManager::removeJob(const QString &id)
     cancelCacheCopy(id, true);
     cancelSeedCopy(id, true);
     cancelPublishCopy(id, true);
+    // cache-backed 下载器独立于 m_tasks；停止后保留 media-cache 轨道，
+    // 这是播放缓存而不是本任务私有的暂存文件，删除记录不擅自清理。
+    stopCacheBuilder(id);
 
     // 先断信号、从表里摘掉，再取消：cancel() 会同步发 failed/finished，
     // 虽然已 disconnect，这个顺序也能避免以后加回调时重入 m_tasks/m_jobs。
@@ -765,6 +797,9 @@ bool DownloadManager::pauseJob(const QString &id)
     // 正在跨盘发布时，源文件仍在暂存区；删掉下载目录里的临时副本，
     // 继续后由 startStagedCompletion 重新发布。
     cancelPublishCopy(id, true);
+    // cache-backed HLS 的下载器是 HlsCacheBuilder，不是 m_tasks；
+    // 先停它并保留 media-cache 轨道续传点。
+    stopCacheBuilder(id);
 
     if (m_remuxes.contains(id)) {
         MediaRemux *remux = m_remuxes.take(id);
@@ -1595,7 +1630,8 @@ void DownloadManager::startJob(const QString &id)
     const int index = indexOf(id);
     if (index < 0 || m_shuttingDown)
         return;
-    if (m_tasks.contains(id) || m_remuxes.contains(id))
+    if (m_tasks.contains(id) || m_remuxes.contains(id)
+        || m_hlsBuilders.contains(id))
         return;
 
     DownloadJob &job = m_jobs[index];
@@ -1617,6 +1653,13 @@ void DownloadManager::startJob(const QString &id)
             job.segmentIndex = 0;
             job.message = tr("目标文件名冲突，已重新分配并从头下载");
         }
+    }
+
+    // cache-backed HLS 的阶段与旧暂存链路不同：缓存构建、最终 MP4 复制、
+    // 发布分别处理，不能落进下面的整段 TS 恢复逻辑。
+    if (job.cacheBacked) {
+        startCacheBackedJob(id);
+        return;
     }
 
     // 影视 HLS 统一走暂存区：退出时可能停在“已下完待转封装”或“待发布”，
@@ -1973,6 +2016,238 @@ void DownloadManager::startJob(const QString &id)
     scheduleSave();
     scheduleNotify();
 }
+
+/// @brief 停止 cache-backed 构建器；保留 media-cache 轨道与续传点。
+void DownloadManager::stopCacheBuilder(const QString &id)
+{
+    QPointer<HlsCacheBuilder> builder = m_hlsBuilders.take(id);
+    if (builder.isNull())
+        return;
+    // 先断信号再停，避免 stopForExit 同步发 finished 后重入本管理器；
+    // stopForExit 只补检查点，不删 .mvpdownload / .resume.json。
+    builder->disconnect(this);
+    builder->stopForExit();
+    builder->deleteLater();
+}
+
+/// @brief 启动 cache-backed HLS 下载：缓存构建 → 最终 MP4 复制 → 发布。
+/// @note 下载过程中 download-cache 不出现整段合并 TS；只有缓存完成后才
+///       为最终 MP4 建暂存文件，发布成功后再按设置清理播放缓存。
+void DownloadManager::startCacheBackedJob(const QString &id)
+{
+    const int index = indexOf(id);
+    if (index < 0 || m_shuttingDown)
+        return;
+    DownloadJob &job = m_jobs[index];
+    if (m_hlsBuilders.contains(id))
+        return;
+
+    // 旧版本留下的 committed 成品：只有记录过最终字节数且磁盘一致才认。
+    const qint64 finalSize = QFileInfo(job.filePath).size();
+    if (job.committed && job.bytesReceived > 0 && finalSize == job.bytesReceived) {
+        finishJob(id, job.filePath, true, tr("下载完成"));
+        return;
+    }
+
+    // 缓存复制已完成但尚未发布（例如退出发生在 rename 与 publish 之间）。
+    if (!job.stagingPath.isEmpty()
+        && job.stagingPath.endsWith(QLatin1String(".mp4"), Qt::CaseInsensitive)
+        && QFileInfo(job.stagingPath).size() > 0) {
+        startStagedCompletion(id);
+        return;
+    }
+
+    if (!job.cacheCopySourcePath.isEmpty()) {
+        if (QFileInfo(job.cacheCopySourcePath).isFile()) {
+            job.status = DownloadJob::Status::Downloading;
+            job.cachePercent = -1;
+            job.message = tr("正在从播放缓存生成下载文件");
+            if (!startCacheCopy(id, job.cacheCopySourcePath))
+                finishJob(id, job.filePath, false, tr("无法继续从播放缓存复制下载文件"));
+            return;
+        }
+        // 源缓存已被清理：不能继续复制半截文件，改为重新构建。
+        job.cacheCopySourcePath.clear();
+        job.stagingPath.clear();
+        job.bytesReceived = 0;
+        job.bytesTotal = -1;
+    }
+
+    // 用解析前地址还原播放缓存身份，避免网页条目解析成 m3u8 后另建一个
+    // " (2)" 缓存目录，导致下载与播放各存一份。
+    MediaItem cacheItem = job.item;
+    if (job.cacheAliasUrl.isValid() && !job.cacheAliasUrl.isEmpty()) {
+        cacheItem.url = job.cacheAliasUrl;
+        cacheItem.alternateUrls.clear();
+    }
+
+    auto beginCopy = [this, &job, id](const QString &cachePath) {
+        const QFileInfo info(cachePath);
+        const qint64 limit = job.maxBytes > 0 ? job.maxBytes : NetLimits::kDownloadBytes;
+        if (!info.isFile() || info.size() <= 0) {
+            finishJob(id, job.filePath, false, tr("播放缓存文件不存在或为空"));
+            return;
+        }
+        if (info.size() > limit) {
+            finishJob(id, job.filePath, false, tr("播放缓存超过单文件下载上限"));
+            return;
+        }
+        job.stagingPath = stagingPathForJob(job, QStringLiteral("mp4"));
+        if (job.stagingPath.isEmpty()) {
+            finishJob(id, job.filePath, false, tr("无法分配下载暂存路径"));
+            return;
+        }
+        job.cacheCopySourcePath = cachePath;
+        job.bytesTotal = info.size();
+        job.bytesReceived = 0;
+        job.committed = false;
+        job.cachePercent = -1;
+        job.status = DownloadJob::Status::Downloading;
+        job.message = tr("正在从播放缓存生成下载文件");
+        scheduleSave();
+        scheduleNotify();
+        if (!startCacheCopy(id, cachePath))
+            finishJob(id, job.filePath, false, tr("无法从播放缓存复制下载文件"));
+    };
+
+    const QString complete = MediaCache::completeFileForItem(cacheItem);
+    if (!complete.isEmpty()) {
+        beginCopy(complete);
+        return;
+    }
+
+    // 快照/无 ENDLIST 任务不能用 HlsCacheBuilder（它只缓存完整 VOD），
+    // 保留旧的强制下载链路。
+    if (job.allowIncomplete || !DownloadTask::looksLikeHls(job.url)) {
+        job.cacheBacked = false;
+        job.cachePercent = -1;
+        job.stagingPath = stagingPathForJob(job, QStringLiteral("ts"));
+        job.message = tr("改用直连 HLS 下载");
+        scheduleSave();
+        QTimer::singleShot(0, this, [this, id] {
+            if (!m_shuttingDown)
+                startJob(id);
+        });
+        return;
+    }
+
+    HlsCacheBuilder *builder = new HlsCacheBuilder(m_http, this);
+    m_hlsBuilders.insert(id, builder);
+    builder->setProxyUrlResolver(m_hlsProxyUrlResolver);
+    builder->setPreferHighestVariant(true);
+    builder->setMaxBytes(job.maxBytes);
+    builder->setRateLimiter(&m_rateLimiter);
+    const QPointer<HlsCacheBuilder> guard(builder);
+
+    connect(builder, &HlsCacheBuilder::progressChanged, this,
+            [this, id, guard](const MediaItem &, int percent, const QString &detail) {
+                if (guard.isNull() || m_hlsBuilders.value(id) != guard)
+                    return;
+                const int index = indexOf(id);
+                if (index < 0)
+                    return;
+                DownloadJob &job = m_jobs[index];
+                job.cachePercent = percent;
+                job.message = detail.isEmpty() ? tr("正在写入播放缓存")
+                                               : tr("下载中：%1").arg(detail);
+                scheduleNotify();
+            });
+    connect(builder, &HlsCacheBuilder::completed, this,
+            [this, id, guard](const MediaItem &, const QString &cachePath) {
+                if (guard.isNull() || m_hlsBuilders.value(id) != guard)
+                    return;
+                m_hlsBuilders.remove(id);
+                guard->deleteLater();
+                const int index = indexOf(id);
+                if (index < 0)
+                    return;
+                DownloadJob &job = m_jobs[index];
+                job.cachePercent = 100;
+                const qint64 limit = job.maxBytes > 0 ? job.maxBytes : NetLimits::kDownloadBytes;
+                const QFileInfo info(cachePath);
+                if (!info.isFile() || info.size() <= 0) {
+                    finishJob(id, job.filePath, false,
+                              tr("播放缓存已生成，但找不到最终文件"));
+                    return;
+                }
+                if (info.size() > limit) {
+                    finishJob(id, job.filePath, false,
+                              tr("播放缓存超过单文件下载上限"));
+                    return;
+                }
+                job.stagingPath = stagingPathForJob(job, QStringLiteral("mp4"));
+                if (job.stagingPath.isEmpty()) {
+                    finishJob(id, job.filePath, false, tr("无法分配下载暂存路径"));
+                    return;
+                }
+                job.cacheCopySourcePath = cachePath;
+                job.bytesTotal = info.size();
+                job.bytesReceived = 0;
+                job.committed = false;
+                job.cachePercent = -1;
+                job.status = DownloadJob::Status::Downloading;
+                job.message = tr("正在从播放缓存生成下载文件");
+                scheduleSave();
+                scheduleNotify();
+                if (!startCacheCopy(id, cachePath))
+                    finishJob(id, job.filePath, false,
+                              tr("无法从播放缓存复制下载文件"));
+            });
+    connect(builder, &HlsCacheBuilder::snapshotUnsupported, this,
+            [this, id, guard](const MediaItem &, const QString &) {
+                if (guard.isNull() || m_hlsBuilders.value(id) != guard)
+                    return;
+                const int index = indexOf(id);
+                if (index < 0)
+                    return;
+                // 等 failed 信号收尾后，界面仍能看到“强制下载当前分片”入口；
+                // 用户确认后 retryJob 会切回旧 DownloadTask 快照链路。
+                // snapshot 标记由 DownloadTask 真正按快照下载时再置位，
+                // 这里只登记“需要用户确认”。
+                m_jobs[index].needsSnapshotConsent = true;
+            });
+    connect(builder, &HlsCacheBuilder::failed, this,
+            [this, id, guard](const MediaItem &, const QString &message) {
+                if (guard.isNull() || m_hlsBuilders.value(id) != guard)
+                    return;
+                m_hlsBuilders.remove(id);
+                guard->deleteLater();
+                const int index = indexOf(id);
+                if (index < 0)
+                    return;
+                finishJob(id, m_jobs.at(index).filePath, false,
+                          message.isEmpty() ? tr("播放缓存下载失败") : message);
+            });
+
+    job.status = DownloadJob::Status::Downloading;
+    job.cachePercent = 0;
+    job.message = tr("正在把 HLS 写入播放缓存");
+    scheduleSave();
+    // 立即通知界面：同一部影视若正在播放，MainWindow 会在同步回调里暂停
+    // 播放侧 HlsCacheBuilder，避免两个构建器同时写 media.video/.audio。
+    emit jobsChanged();
+
+    if (builder->start(cacheItem, job.url))
+        return;
+
+    // start() 返回 false 且没有 failed 信号：非 HLS、完整缓存或目录/身份
+    // 标记失败。去掉构建器，退回原有暂存 TS 链路，保证下载入口不失效。
+    if (!m_hlsBuilders.contains(id))
+        return;
+    m_hlsBuilders.remove(id);
+    builder->disconnect(this);
+    builder->deleteLater();
+    job.cacheBacked = false;
+    job.cachePercent = -1;
+    job.stagingPath = stagingPathForJob(job, QStringLiteral("ts"));
+    job.message = tr("播放缓存不可用，改用暂存下载");
+    scheduleSave();
+    QTimer::singleShot(0, this, [this, id] {
+        if (!m_shuttingDown)
+            startJob(id);
+    });
+}
+
 
 /// @brief HLS 合并完成后启动 TS→MP4 转封装。
 /// @note 暂存任务的转封装也在暂存目录完成，成功后才移入下载目录；失败时

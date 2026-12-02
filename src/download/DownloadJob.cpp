@@ -53,6 +53,11 @@ int DownloadJob::percent() const
 {
     if (status == Status::Completed)
         return 100;
+    // cache-backed 下载的进度来自 HlsCacheBuilder 的双轨加权百分比。
+    // 一旦进入最终 MP4 复制/发布阶段，cachePercent 会被清回 -1，
+    // 后续仍按暂存文件字节进度展示。
+    if (cacheBacked && cachePercent >= 0)
+        return qBound(0, cachePercent, 100);
     if (hls && segmentCount > 0)
         return qBound(0, int(qint64(segmentIndex) * 100 / segmentCount), 100);
     if (bytesTotal > 0)
@@ -138,6 +143,12 @@ QJsonObject DownloadJob::toJson() const
     if (!seedCacheBodyPath.isEmpty())
         object.insert(QStringLiteral("seedCacheBodyPath"), seedCacheBodyPath);
     object.insert(QStringLiteral("cacheCopySourcePath"), cacheCopySourcePath);
+    // 解析前地址可能带播放页参数，和直链一样不能明文落盘。
+    const QString protectedAlias =
+        SecretStore::protectForStorage(cacheAliasUrl.toString(),
+                                       QStringLiteral("download/%1/cacheAlias").arg(id));
+    if (!protectedAlias.isEmpty())
+        object.insert(QStringLiteral("cacheAliasUrlProtected"), protectedAlias);
     if (!cleanupCachePath.isEmpty())
         object.insert(QStringLiteral("cleanupCachePath"), cleanupCachePath);
     object.insert(QStringLiteral("cleanupMediaAndLyrics"), cleanupMediaAndLyrics);
@@ -147,6 +158,8 @@ QJsonObject DownloadJob::toJson() const
     object.insert(QStringLiteral("segmentIndex"), segmentIndex);
     object.insert(QStringLiteral("segmentCount"), segmentCount);
     object.insert(QStringLiteral("hls"), hls);
+    object.insert(QStringLiteral("cacheBacked"), cacheBacked);
+    object.insert(QStringLiteral("cachePercent"), cachePercent);
     object.insert(QStringLiteral("hlsFingerprint"), hlsFingerprint);
     object.insert(QStringLiteral("snapshot"), snapshot);
     object.insert(QStringLiteral("pausedByUser"), pausedByUser);
@@ -221,6 +234,15 @@ bool DownloadJob::fromJson(const QJsonObject &object, DownloadJob *job, QString 
         object.value(QStringLiteral("seedCacheBodyPath")).toString();
     parsed.cacheCopySourcePath =
         object.value(QStringLiteral("cacheCopySourcePath")).toString();
+    const QString protectedAlias =
+        object.value(QStringLiteral("cacheAliasUrlProtected")).toString();
+    if (!protectedAlias.isEmpty()) {
+        const QString alias =
+            SecretStore::revealStored(protectedAlias,
+                                      QStringLiteral("download/%1/cacheAlias").arg(parsed.id));
+        if (!alias.isEmpty())
+            parsed.cacheAliasUrl = QUrl(alias);
+    }
     parsed.cleanupCachePath =
         object.value(QStringLiteral("cleanupCachePath")).toString();
     parsed.cleanupMediaAndLyrics =
@@ -234,6 +256,8 @@ bool DownloadJob::fromJson(const QJsonObject &object, DownloadJob *job, QString 
     parsed.segmentIndex = object.value(QStringLiteral("segmentIndex")).toInt();
     parsed.segmentCount = object.value(QStringLiteral("segmentCount")).toInt();
     parsed.hls = object.value(QStringLiteral("hls")).toBool();
+    parsed.cacheBacked = object.value(QStringLiteral("cacheBacked")).toBool(false);
+    parsed.cachePercent = object.value(QStringLiteral("cachePercent")).toInt(-1);
     parsed.hlsFingerprint = object.value(QStringLiteral("hlsFingerprint")).toString();
     parsed.snapshot = object.value(QStringLiteral("snapshot")).toBool(false);
     parsed.pausedByUser = object.value(QStringLiteral("pausedByUser")).toBool(false);

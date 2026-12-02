@@ -56,6 +56,16 @@ struct DownloadJob
     int segmentIndex = 0;
     int segmentCount = 0;
     bool hls = false;
+    /// HLS 影视下载直接由 HlsCacheBuilder 填充 media-cache 轨道，
+    /// download-cache 只保留最终 MP4 的发布中间态，不再保存整段合并 TS。
+    /// 旧状态文件没有这个字段时按 false 处理，继续走原有暂存链路。
+    bool cacheBacked = false;
+    /// cache-backed 任务在播放缓存里的进度；-1 表示未知。
+    /// 进入最终 MP4 复制/发布阶段后清回 -1，改用字节进度。
+    int cachePercent = -1;
+    /// 网页播放页解析前的原始地址；HlsCacheBuilder 需要靠它还原播放缓存的
+    /// 条目身份。只用于 cache-backed 下载，普通任务为空。
+    QUrl cacheAliasUrl;
     /// 列表没有 #EXT-X-ENDLIST 时按当前分片下载，结果只是快照。
     /// 上次成功解析出的 HLS 分片结构指纹；续传必须匹配，否则从头下载。
     QString hlsFingerprint;

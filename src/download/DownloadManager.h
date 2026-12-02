@@ -15,6 +15,7 @@
 #include <functional>
 
 class DownloadTask;
+class HlsCacheBuilder;
 class HttpClient;
 class MediaRemux;
 class QFile;
@@ -56,7 +57,8 @@ public:
                     const QHash<QString, QString> &headers,
                     const QString &filePath, bool hls, qint64 maxBytes,
                     QString *queuedPath = nullptr, bool *alreadyQueued = nullptr,
-                    const CacheSeed *seed = nullptr);
+                    const CacheSeed *seed = nullptr,
+                    const QUrl &preResolutionUrl = QUrl());
     /// 命中完整播放缓存时，从无后缀缓存异步复制出带正确后缀的下载文件。
     /// 不占用下载并发槽位，但同样走 `.mvpdownload` 临时文件与完成信号。
     QString importFromCache(const MediaItem &item, const QString &cachePath,
@@ -167,6 +169,11 @@ private:
     /// 重新计算最近一条计划任务的到期时间，并启动一次性定时器。
     void armScheduleTimer();
     void startJob(const QString &id);
+    /// cache-backed HLS 下载：先让 HlsCacheBuilder 在 media-cache 完成双轨
+    /// 下载与转封装，再把最终 MP4 复制到下载暂存区发布。
+    void startCacheBackedJob(const QString &id);
+    /// 停止 cache-backed 构建器并保留轨道续传现场；暂停/退出/删除共用。
+    void stopCacheBuilder(const QString &id);
     bool startCacheCopy(const QString &id, const QString &sourcePath);
     void startRemux(const QString &id);
     /// 三套复制共用的分块搬运循环，按 kind 走各自的完成/失败分支。
@@ -198,6 +205,7 @@ private:
     HlsProxyUrlResolver m_hlsProxyUrlResolver;
     QVector<DownloadJob> m_jobs;
     QHash<QString, QPointer<DownloadTask>> m_tasks;
+    QHash<QString, QPointer<HlsCacheBuilder>> m_hlsBuilders;
     QHash<QString, MediaRemux *> m_remuxes;
     QHash<QString, QString> m_remuxOutputs;
     QHash<QString, ChunkCopy> m_chunkCopies;

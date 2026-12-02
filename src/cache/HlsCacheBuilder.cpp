@@ -115,6 +115,24 @@ void HlsCacheBuilder::setRetainCompletedTrackFiles(bool retain)
     m_retainCompletedTrackFiles = retain;
 }
 
+/// @brief 下载模式选最高码率；播放侧不调用，继续跟随播放器实际变体。
+void HlsCacheBuilder::setPreferHighestVariant(bool prefer)
+{
+    m_preferHighestVariant = prefer;
+}
+
+/// @brief 设置轨道单文件字节上限；<=0 时恢复不限制。
+void HlsCacheBuilder::setMaxBytes(qint64 bytes)
+{
+    m_maxBytes = bytes > 0 ? bytes : std::numeric_limits<qint64>::max();
+}
+
+/// @brief 手动下载与播放缓存共用同一个限速器；空表示不限速。
+void HlsCacheBuilder::setRateLimiter(DownloadRateLimiter *limiter)
+{
+    m_rateLimiter = limiter;
+}
+
 /// @brief 开始为指定在线 HLS 影视条目构建完整缓存。
 /// @param item 当前播放条目，必须是在线视频且是 HLS。
 /// @param sourceUrl 播放器实际使用的上游地址；空时回退到条目的首选地址。
@@ -385,7 +403,7 @@ void HlsCacheBuilder::onMasterReady(const QByteArray &body, const QUrl &finalUrl
                                                           m_master.sessionKeyLines,
                                                           m_masterBaseUrl);
     if (!track.hasEndList && !track.isVod) {
-        finishFailed(tr("播放列表没有结束标记，可能是直播流，未生成不完整缓存"));
+        finishFailed(tr("播放列表没有结束标记，可能是直播流，未生成不完整缓存"), true);
         return;
     }
     m_videoPlaylistUrl = finalUrl;
@@ -515,9 +533,18 @@ void HlsCacheBuilder::selectVariant(const QUrl &videoUrl, const QString &audioGr
         }
     }
     if (!found) {
+        // 手动下载没有播放器当前码率可跟随，下载模式选最高带宽；
+        // 播放侧保持原有“回退第一个变体”的行为，避免改变播放缓存码率。
         chosen = m_master.variants.first();
+        if (m_preferHighestVariant) {
+            for (const auto &variant : std::as_const(m_master.variants)) {
+                if (variant.bandwidth > chosen.bandwidth)
+                    chosen = variant;
+            }
+        }
         group = chosen.audioGroup;
-        MVP_LOG_WARNING(lcHlsCache) << "播放器码率不在主列表，回退第一个变体"
+        MVP_LOG_WARNING(lcHlsCache) << "播放器码率不在主列表，回退变体"
+                              << variantLabel(chosen)
                               << HttpClient::redactUrl(chosen.url);
     }
     m_videoPlaylistUrl = chosen.url;
@@ -577,7 +604,7 @@ void HlsCacheBuilder::onVideoPlaylistReady(const QByteArray &body, const QUrl &f
                                                           m_master.sessionKeyLines,
                                                           m_masterBaseUrl);
     if (!track.hasEndList && !track.isVod) {
-        finishFailed(tr("视频播放列表没有结束标记，可能是直播流，未生成不完整缓存"));
+        finishFailed(tr("视频播放列表没有结束标记，可能是直播流，未生成不完整缓存"), true);
         return;
     }
     if (m_master.encrypted) {
@@ -641,7 +668,7 @@ void HlsCacheBuilder::onAudioPlaylistReady(const QByteArray &body, const QUrl &f
                                                           m_master.sessionKeyLines,
                                                           m_masterBaseUrl);
     if (!track.hasEndList && !track.isVod) {
-        finishFailed(tr("音轨播放列表没有结束标记，未生成不完整缓存"));
+        finishFailed(tr("音轨播放列表没有结束标记，未生成不完整缓存"), true);
         return;
     }
     if (m_master.encrypted) {
@@ -851,7 +878,8 @@ bool HlsCacheBuilder::startTrack(bool video, const QUrl &source, const QString &
     resume.targetPath = targetPath;
     saveTrackResume(basePath, resume);
 
-    task->setMaxBytes(std::numeric_limits<qint64>::max());
+    task->setMaxBytes(m_maxBytes);
+    task->setRateLimiter(m_rateLimiter);
     task->setAllowIncompletePlaylist(false);
     task->setOriginUrl(m_originUrl);
     for (const QString &line : std::as_const(m_master.sessionKeyLines))
@@ -1741,7 +1769,7 @@ void HlsCacheBuilder::cleanupPartial(bool removeBody, bool removeTracks)
 /// @param message 面向用户的失败原因。
 /// @note 失败与用户主动删除不同：轨道文件和续传状态必须保留，下一次播放
 ///       可以按指纹/分片序号继续；只有正文和转封装临时文件没有复用价值。
-void HlsCacheBuilder::finishFailed(const QString &message)
+void HlsCacheBuilder::finishFailed(const QString &message, bool allowSnapshotRetry)
 {
     if (!m_active)
         return;
@@ -1758,5 +1786,7 @@ void HlsCacheBuilder::finishFailed(const QString &message)
     cleanupPartial(true, false);
     resetSessionState();
     MVP_LOG_WARNING(lcHlsCache) << "HLS 影视缓存失败：" << item.displayName() << message;
+    if (allowSnapshotRetry)
+        emit snapshotUnsupported(item, message);
     emit failed(item, message);
 }
