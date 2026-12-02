@@ -82,6 +82,9 @@ QString sourceParserArguments();
 void setSourceParserArguments(const QString &arguments);
 int sourceParserTimeoutMs();
 void setSourceParserTimeoutMs(int timeoutMs);
+/// 搜索源配置包订阅地址，最多 20 条；只保存 URL，不缓存远端内容。
+QStringList sourceSubscriptions();
+void setSourceSubscriptions(const QStringList &urls);
 
 // ---------------------------------------------------------------- 下载
 /// 同时下载任务数。0 表示智能推荐；1–10 表示用户固定路数。

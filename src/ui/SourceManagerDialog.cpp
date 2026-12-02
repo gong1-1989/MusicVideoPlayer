@@ -2,16 +2,23 @@
 /// @brief 搜索源列表、批量新增/更新与外部解析器配置入口。
 #include "ui/SourceManagerDialog.h"
 
+#include "net/SourcePackage.h"
 #include "net/SourceRegistry.h"
 #include "settings/AppSettings.h"
 #include "ui/SourceParserSettingsDialog.h"
 #include "ui/SourceProbeDialog.h"
+#include "ui/SourceSubscriptionDialog.h"
 #include "ui/ThemeManager.h"
 #include "ui_SourceManagerDialog.h"
 #include "util/Logging.h"
 
+#include <QAbstractButton>
 #include <QAction>
 #include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QLabel>
 #include <QListWidget>
@@ -20,19 +27,27 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QScreen>
 #include <QUrl>
 
 Q_LOGGING_CATEGORY(lcSourceManagerDialog, "mvp.ui.sources")
 
+namespace {
+/// 与 SourcePackage 的解析上限保持一致，避免先把超大文件读进内存。
+constexpr qint64 kMaxImportBytes = 8 * 1024 * 1024;
+} // namespace
+
 SourceManagerDialog::SourceManagerDialog(SourceRegistry *registry, QWidget *parent,
-                                         bool deferCommit)
+                                         bool deferCommit, HttpClient *http)
     : QDialog(parent)
     , ui(new Ui::SourceManagerDialog)
     , m_registry(registry)
+    , m_http(http)
     , m_deferCommit(deferCommit)
 {
-    MVP_LOG_INFO(lcSourceManagerDialog) << "初始化源管理窗口，延迟提交" << deferCommit;
+    MVP_LOG_INFO(lcSourceManagerDialog) << "初始化源管理窗口，延迟提交" << deferCommit
+                                       << "网络可用" << (http != nullptr);
     ui->setupUi(this);
     setModal(true);
 
@@ -77,6 +92,9 @@ void SourceManagerDialog::bindUi()
     m_btnAdd->setToolTip(tr("打开批量探测窗口：一行一个站点，可一次加入多个源。"));
     m_btnRefresh->setToolTip(tr("重新探测当前选中源，确认后覆盖其配置；内置源不可覆盖。"));
     m_btnParserConfig->setToolTip(tr("配置外部解析器命令、参数模板和单站点超时。"));
+    ui->btn_import->setToolTip(tr("从本机配置文件导入搜索源；可选择合并或替换当前草稿。"));
+    ui->btn_export->setToolTip(tr("把当前搜索源导出为配置包，便于备份或分享。"));
+    ui->btn_subscribe->setToolTip(tr("从订阅地址拉取配置包；远端凭据会移除，外部命令源保持停用。"));
     ui->label_parserHint->setText(
         tr("解析器必须是无界面的命令行程序：读取参数、向 stdout 输出 JSON，不在主程序里弹窗。"));
 
@@ -85,6 +103,12 @@ void SourceManagerDialog::bindUi()
             &SourceManagerDialog::onRefreshSelected);
     connect(m_btnParserConfig, &QPushButton::clicked, this,
             &SourceManagerDialog::openParserConfig);
+    connect(ui->btn_import, &QPushButton::clicked, this,
+            &SourceManagerDialog::onImportPackage);
+    connect(ui->btn_export, &QPushButton::clicked, this,
+            &SourceManagerDialog::onExportPackage);
+    connect(ui->btn_subscribe, &QPushButton::clicked, this,
+            &SourceManagerDialog::onSubscriptionUpdate);
     connect(ui->btn_cancel, &QPushButton::clicked, this, &QDialog::reject);
     connect(ui->btn_save, &QPushButton::clicked, this, &SourceManagerDialog::accept);
     // 两列共用同一套处理：选中只记 id，勾选按 id 反查草稿。
@@ -409,6 +433,199 @@ void SourceManagerDialog::saveParserSettings() const
     AppSettings::setSourceParserCommand(m_parserSettings.command.trimmed());
     AppSettings::setSourceParserArguments(m_parserSettings.arguments.trimmed());
     AppSettings::setSourceParserTimeoutMs(m_parserSettings.timeoutMs);
+}
+
+/// @brief 选择导入方式；取消返回 false。
+bool SourceManagerDialog::chooseImportMode(int sourceCount, const QString &origin,
+                                           SourceImportMode *mode)
+{
+    if (mode == nullptr)
+        return false;
+
+    QMessageBox box(this);
+    box.setWindowTitle(tr("导入搜索源"));
+    box.setText(tr("“%1”包含 %2 个源。要合并到当前列表，还是替换全部？")
+                    .arg(origin)
+                    .arg(sourceCount));
+    box.setInformativeText(
+        tr("合并会保留现有源和启用状态；替换会清空当前列表（包括内置源）。"
+           "外部解析器源导入后保持停用。"));
+    auto *mergeButton = box.addButton(tr("合并"), QMessageBox::AcceptRole);
+    auto *replaceButton = box.addButton(tr("替换全部"), QMessageBox::DestructiveRole);
+    box.addButton(tr("取消"), QMessageBox::RejectRole);
+    box.exec();
+    if (box.clickedButton() == mergeButton)
+        *mode = SourceImportMode::Merge;
+    else if (box.clickedButton() == replaceButton)
+        *mode = SourceImportMode::Replace;
+    else
+        return false;
+    return true;
+}
+
+/// @brief 把导入/订阅源应用到草稿，统一走合并/替换确认。
+void SourceManagerDialog::applyImportedSources(const QVector<SourceConfig> &sources,
+                                               const QStringList &warnings,
+                                               const QString &origin)
+{
+    if (sources.isEmpty()) {
+        QMessageBox::information(this, tr("没有可导入的源"),
+                                 tr("“%1”没有提供有效搜索源。").arg(origin));
+        return;
+    }
+
+    if (!warnings.isEmpty()) {
+        QStringList shown = warnings.mid(0, 8);
+        if (warnings.size() > shown.size())
+            shown.append(tr("……另有 %1 条提示").arg(warnings.size() - shown.size()));
+        QMessageBox::information(this, tr("配置包提示"), shown.join(QLatin1Char('\n')));
+    }
+
+    SourceImportMode mode = SourceImportMode::Merge;
+    if (!chooseImportMode(sources.size(), origin, &mode))
+        return;
+
+    const SourceImportResult result = mergeImportedSources(m_drafts, sources, mode);
+    m_drafts = result.sources;
+    reloadLists(sources.first().id);
+
+    QString status = tr("已应用“%1”：新增 %2，更新 %3，跳过 %4。保存后生效。")
+                         .arg(origin)
+                         .arg(result.added)
+                         .arg(result.updated)
+                         .arg(result.skipped);
+    if (!result.warnings.isEmpty())
+        status += tr("（%1 条安全提示）").arg(result.warnings.size());
+    ui->label_status->setText(status);
+    MVP_LOG_INFO(lcSourceManagerDialog) << "应用搜索源配置包" << origin
+                                        << "新增" << result.added << "更新"
+                                        << result.updated << "跳过" << result.skipped;
+}
+
+/// @brief 从本地 JSON 配置包导入。
+void SourceManagerDialog::onImportPackage()
+{
+    const QString startDir = AppSettings::lastDir().isEmpty()
+                                 ? QDir::homePath()
+                                 : AppSettings::lastDir();
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("导入搜索源配置包"), startDir,
+        tr("搜索源配置包 (*.json *.mvp-sources);;所有文件 (*.*)"));
+    if (path.isEmpty())
+        return;
+
+    const QFileInfo info(path);
+    if (!info.isFile() || info.size() <= 0 || info.size() > kMaxImportBytes) {
+        QMessageBox::warning(this, tr("无法导入"),
+                             tr("配置文件不存在、为空或超过 8 MB。"));
+        return;
+    }
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        QMessageBox::warning(this, tr("无法导入"),
+                             tr("读取文件失败：%1").arg(file.errorString()));
+        MVP_LOG_WARNING(lcSourceManagerDialog) << "打开配置包失败" << path
+                                              << file.errorString();
+        return;
+    }
+    const QByteArray data = file.readAll();
+    file.close();
+
+    SourcePackage package;
+    QString error;
+    if (!parseSourcePackage(data, &package, &error)) {
+        QMessageBox::warning(this, tr("配置包无效"), error);
+        MVP_LOG_WARNING(lcSourceManagerDialog) << "配置包解析失败" << path << error;
+        return;
+    }
+
+    AppSettings::setLastDir(info.absolutePath());
+    applyImportedSources(package.sources, package.warnings, info.fileName());
+}
+
+/// @brief 把当前草稿导出为配置包。
+void SourceManagerDialog::onExportPackage()
+{
+    if (m_drafts.isEmpty()) {
+        QMessageBox::information(this, tr("没有可导出的源"),
+                                 tr("当前搜索源列表为空。"));
+        return;
+    }
+
+    QMessageBox secretBox(this);
+    secretBox.setWindowTitle(tr("导出搜索源"));
+    secretBox.setText(tr("配置包是否包含 Cookie 和敏感请求头？"));
+    secretBox.setInformativeText(
+        tr("默认只导出安全字段，换机器也能直接使用。包含明文凭据后，任何拿到"
+           "文件的人都能使用你的登录状态，请只在可信环境保存。"));
+    auto *safeButton = secretBox.addButton(tr("仅安全字段（推荐）"),
+                                           QMessageBox::AcceptRole);
+    auto *plainButton = secretBox.addButton(tr("包含明文凭据"),
+                                            QMessageBox::DestructiveRole);
+    secretBox.addButton(tr("取消"), QMessageBox::RejectRole);
+    secretBox.exec();
+    bool includePlainSecrets = false;
+    if (secretBox.clickedButton() == safeButton) {
+        includePlainSecrets = false;
+    } else if (secretBox.clickedButton() == plainButton) {
+        includePlainSecrets = true;
+    } else {
+        return;
+    }
+
+    const QString suggested = QStringLiteral("sources-%1.json")
+                                  .arg(QDateTime::currentDateTime().toString(
+                                      QStringLiteral("yyyyMMdd-HHmm")));
+    const QString startDir = AppSettings::lastDir().isEmpty()
+                                 ? QDir::homePath()
+                                 : AppSettings::lastDir();
+    QString path = QFileDialog::getSaveFileName(
+        this, tr("导出搜索源配置包"),
+        QDir(startDir).filePath(suggested),
+        tr("搜索源配置包 (*.json *.mvp-sources);;所有文件 (*.*)"));
+    if (path.isEmpty())
+        return;
+    if (QFileInfo(path).suffix().isEmpty())
+        path += QStringLiteral(".json");
+
+    SourcePackage package;
+    package.name = tr("MusicVideoPlayer 搜索源");
+    package.exportedAt = QDateTime::currentDateTimeUtc();
+    package.sources = m_drafts;
+
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        QMessageBox::warning(this, tr("导出失败"),
+                             tr("无法写入文件：%1").arg(file.errorString()));
+        MVP_LOG_WARNING(lcSourceManagerDialog) << "创建配置包失败" << path
+                                              << file.errorString();
+        return;
+    }
+    file.write(serializeSourcePackage(package, includePlainSecrets));
+    if (!file.commit()) {
+        QMessageBox::warning(this, tr("导出失败"),
+                             tr("保存文件失败：%1").arg(file.errorString()));
+        MVP_LOG_WARNING(lcSourceManagerDialog) << "保存配置包失败" << path
+                                              << file.errorString();
+        return;
+    }
+
+    AppSettings::setLastDir(QFileInfo(path).absolutePath());
+    ui->label_status->setText(
+        tr("已导出 %1 个源到 %2。").arg(m_drafts.size()).arg(QFileInfo(path).fileName()));
+    MVP_LOG_INFO(lcSourceManagerDialog) << "导出搜索源配置包" << path
+                                        << m_drafts.size() << "明文凭据"
+                                        << includePlainSecrets;
+}
+
+/// @brief 从订阅地址拉取配置包，应用到草稿。
+void SourceManagerDialog::onSubscriptionUpdate()
+{
+    SourceSubscriptionDialog dialog(m_http, this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    applyImportedSources(dialog.fetchedSources(), QStringList(), tr("订阅源"));
 }
 
 bool SourceManagerDialog::saveAll()

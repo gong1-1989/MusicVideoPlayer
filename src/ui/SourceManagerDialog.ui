@@ -293,6 +293,27 @@
       </widget>
      </item>
      <item>
+      <widget class="QPushButton" name="btn_import">
+       <property name="text">
+        <string>导入…</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="btn_export">
+       <property name="text">
+        <string>导出…</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="btn_subscribe">
+       <property name="text">
+        <string>订阅更新…</string>
+       </property>
+      </widget>
+     </item>
+     <item>
       <spacer name="spacer_actions">
        <property name="orientation">
         <enum>Qt::Horizontal</enum>

@@ -71,6 +71,8 @@ QString moduleForCategory(const QString &category)
         {QStringLiteral("mvp.net.probe"), QStringLiteral("源探查")},
         {QStringLiteral("mvp.search"), QStringLiteral("搜索")},
         {QStringLiteral("mvp.sources"), QStringLiteral("源注册")},
+        {QStringLiteral("mvp.sources.package"), QStringLiteral("源配置包")},
+        {QStringLiteral("mvp.providers"), QStringLiteral("内容插件")},
         {QStringLiteral("mvp.update"), QStringLiteral("更新")},
         {QStringLiteral("mvp.update.session"), QStringLiteral("更新会话")},
         {QStringLiteral("mvp.update.install"), QStringLiteral("更新安装")},

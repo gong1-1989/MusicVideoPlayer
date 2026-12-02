@@ -89,6 +89,10 @@ qt_add_library(mvp_core STATIC
     src/net/NetLimits.h
     src/net/SourceConfig.h
     src/net/SourceConfig.cpp
+    src/net/SourcePackage.h
+    src/net/SourcePackage.cpp
+    src/providers/MediaProvider.h
+    src/providers/MediaProvider.cpp
     src/net/ConfigMapper.h
     src/net/ConfigMapper.cpp
     src/net/SearchProviderBase.h
@@ -286,6 +290,8 @@ qt_add_executable(MusicVideoPlayer WIN32
     src/ui/SourceManagerDialog.h
     src/ui/SourceManagerDialog.cpp
     src/ui/SourceManagerDialog.ui
+    src/ui/SourceSubscriptionDialog.h
+    src/ui/SourceSubscriptionDialog.cpp
     src/ui/SourceParserSettingsDialog.h
     src/ui/SourceParserSettingsDialog.cpp
     src/ui/SourceParserSettingsDialog.ui
@@ -410,6 +416,7 @@ add_executable(mvp_ui_tests
     src/ui/ShortcutSettingsWidget.cpp
     src/ui/SourceManagerDialog.cpp
     src/ui/SourceManagerDialog.ui
+    src/ui/SourceSubscriptionDialog.cpp
     src/ui/SourceParserSettingsDialog.cpp
     src/ui/SourceParserSettingsDialog.ui
     src/ui/SourceProbeDialog.cpp

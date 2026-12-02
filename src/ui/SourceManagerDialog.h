@@ -2,6 +2,7 @@
 #define SOURCEMANAGERDIALOG_H
 
 #include "net/SourceConfig.h"
+#include "net/SourcePackage.h"
 #include "ui/SourceProbeDialog.h"
 
 #include <QDialog>
@@ -12,6 +13,7 @@ class QLabel;
 class QListWidget;
 class QListWidgetItem;
 class QPushButton;
+class HttpClient;
 class SourceRegistry;
 
 QT_BEGIN_NAMESPACE
@@ -28,7 +30,7 @@ class SourceManagerDialog : public QDialog
 
 public:
     explicit SourceManagerDialog(SourceRegistry *registry, QWidget *parent = nullptr,
-                                 bool deferCommit = false);
+                                 bool deferCommit = false, HttpClient *http = nullptr);
     ~SourceManagerDialog() override;
 
     void setDraftSources(const QVector<SourceConfig> &sources);
@@ -59,9 +61,18 @@ private:
     QString uniqueId(const QString &preferred) const;
     void saveParserSettings() const;
     bool saveAll();
+    void onImportPackage();
+    void onExportPackage();
+    void onSubscriptionUpdate();
+    void applyImportedSources(const QVector<SourceConfig> &sources,
+                              const QStringList &warnings,
+                              const QString &origin);
+    bool chooseImportMode(int sourceCount, const QString &origin,
+                          SourceImportMode *mode);
 
     Ui::SourceManagerDialog *ui;
     SourceRegistry *m_registry = nullptr;
+    HttpClient *m_http = nullptr;
     bool m_deferCommit = false;
     bool m_updating = false;
 

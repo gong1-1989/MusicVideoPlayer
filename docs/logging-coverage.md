@@ -39,7 +39,8 @@
 - `mvp.stream`：流代理与 Range 服务
 - `mvp.download.*`：下载调度、转封装、下载界面
 - `mvp.net.*`：网络请求、页面解析、外部解析器
-- `mvp.search` / `mvp.sources`：搜索与源管理
+- `mvp.search` / `mvp.sources`：搜索与源管理；`mvp.sources.package` 记录配置包导入导出与脱敏
+- `mvp.providers`：元数据/字幕 Provider 注册表
 - `mvp.update.*`：检查、下载、安装、缓存
 - `mvp.windows`：Windows 文件关联、全局媒体键、任务栏按钮与最近文件
 - `mvp.ui.*`：设置、播放、搜索、下载、源管理等界面控制器

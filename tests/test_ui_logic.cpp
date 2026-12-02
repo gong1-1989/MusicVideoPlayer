@@ -1445,14 +1445,17 @@ void UiLogicTest::sourceManagerOnlyKeepsCoreControls()
     QVERIFY(dialog.findChild<QPushButton *>(QStringLiteral("btn_add")) != nullptr);
     QVERIFY(dialog.findChild<QPushButton *>(QStringLiteral("btn_refresh")) != nullptr);
     QVERIFY(dialog.findChild<QPushButton *>(QStringLiteral("btn_parserConfig")) != nullptr);
+    QVERIFY(dialog.findChild<QPushButton *>(QStringLiteral("btn_import")) != nullptr);
+    QVERIFY(dialog.findChild<QPushButton *>(QStringLiteral("btn_export")) != nullptr);
+    QVERIFY(dialog.findChild<QPushButton *>(QStringLiteral("btn_subscribe")) != nullptr);
     QVERIFY(dialog.findChild<QLabel *>(QStringLiteral("label_parserSummary")) != nullptr);
 
-    // 解析器不再内联编辑，旧完整编辑表单、试搜、导入导出和示例入口必须移除。
+    // 解析器不再内联编辑；旧完整编辑表单、试搜和示例入口必须移除。
+    // 配置包导入/导出/订阅是 P2 的独立入口，不在旧编辑表单范围内。
     for (const QString &name : {QStringLiteral("edit_command"),
                                 QStringLiteral("edit_arguments"),
                                 QStringLiteral("spin_timeout"),
                                 QStringLiteral("btn_remove"), QStringLiteral("btn_duplicate"),
-                                QStringLiteral("btn_import"), QStringLiteral("btn_export"),
                                 QStringLiteral("btn_example"), QStringLiteral("btn_addSite"),
                                 QStringLiteral("btn_test"), QStringLiteral("edit_url"),
                                 QStringLiteral("combo_kind")}) {

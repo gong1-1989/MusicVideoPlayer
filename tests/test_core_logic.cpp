@@ -21,6 +21,8 @@
 #include "net/HttpClient.h"
 #include "net/MediaPageResolver.h"
 #include "net/SourceConfig.h"
+#include "net/SourcePackage.h"
+#include "providers/MediaProvider.h"
 #include "net/SourceProbe.h"
 #include "net/SourceRegistry.h"
 #include "net/SearchCoordinator.h"
@@ -987,6 +989,35 @@ public:
 
 } // namespace
 
+/// 仅用于验证注册表契约的元数据 Provider，不发起任何网络请求。
+class FakeMetadataProvider : public MetadataProvider
+{
+public:
+    QString id() const override { return QStringLiteral("fake.metadata"); }
+    QString displayName() const override { return QStringLiteral("测试元数据"); }
+    bool supports(MediaType) const override { return true; }
+    void fetchMetadata(const MediaMetadataRequest &,
+                       Callback callback) override
+    {
+        if (callback)
+            callback(true, MediaMetadataResult(), QString());
+    }
+};
+
+/// 仅用于验证注册表契约的字幕 Provider。
+class FakeSubtitleProvider : public SubtitleProvider
+{
+public:
+    QString id() const override { return QStringLiteral("fake.subtitle"); }
+    QString displayName() const override { return QStringLiteral("测试字幕"); }
+    bool supports(MediaType) const override { return true; }
+    void findSubtitles(const MediaMetadataRequest &, Callback callback) override
+    {
+        if (callback)
+            callback(true, QVector<SubtitleTrack>(), QString());
+    }
+};
+
 class CoreLogicTest : public QObject
 {
     Q_OBJECT
@@ -1024,6 +1055,10 @@ private slots:
     void sourceConfigNormalizesTimeout();
     void sourceConfigRejectsCookieInjection();
     void sourceConfigRejectsNonHttpDetailTemplate();
+    void sourcePackageRoundTripStripsSecrets();
+    void sourcePackageMergeKeepsBuiltinAndDisablesExternal();
+    void sourcePackageRejectsUnknownFormat();
+    void providerRegistryRegistersAndRejectsDuplicates();
     void sourceProbeVideoPathsAreSearchable();
     void sourceProbeMusicPathsAreSearchable();
     void sourceProbeLiveVideoSearch();
@@ -5646,6 +5681,126 @@ void CoreLogicTest::streamRangeAppendsAndMergesConsecutive()
     QVERIFY(entry->complete);
     QVERIFY(entry->rangeParts.isEmpty());
     QVERIFY(entry->rangePartEnds.isEmpty());
+}
+
+void CoreLogicTest::sourcePackageRoundTripStripsSecrets()
+{
+    SourceConfig config;
+    config.id = QStringLiteral("package.test");
+    config.name = QStringLiteral("配置包测试源");
+    config.kind = QStringLiteral("config");
+    config.urlTemplate = QStringLiteral("https://example.com/search?q={keyword}");
+    config.fields.insert(QStringLiteral("title"), QStringLiteral("title"));
+    config.fields.insert(QStringLiteral("streamUrl"), QStringLiteral("url"));
+    config.cookie = QStringLiteral("session=secret");
+    config.headers.insert(QStringLiteral("Referer"), QStringLiteral("https://example.com/"));
+    config.headers.insert(QStringLiteral("Authorization"), QStringLiteral("Bearer secret"));
+    QVERIFY(config.isValid());
+
+    SourcePackage package;
+    package.name = QStringLiteral("测试包");
+    package.exportedAt = QDateTime::currentDateTimeUtc();
+    package.sources.append(config);
+
+    const QByteArray safeJson = serializeSourcePackage(package, false);
+    SourcePackage parsed;
+    QString error;
+    QVERIFY2(parseSourcePackage(safeJson, &parsed, &error), qPrintable(error));
+    QCOMPARE(parsed.sources.size(), 1);
+    QVERIFY(parsed.sources.first().cookie.isEmpty());
+    QVERIFY(!HeaderPolicy::hasHeader(parsed.sources.first().headers,
+                                     QStringLiteral("Authorization")));
+    QCOMPARE(HeaderPolicy::headerValue(parsed.sources.first().headers,
+                                       QStringLiteral("Referer")),
+             QStringLiteral("https://example.com/"));
+
+    const QByteArray plainJson = serializeSourcePackage(package, true);
+    SourcePackage plainParsed;
+    QVERIFY2(parseSourcePackage(plainJson, &plainParsed, &error), qPrintable(error));
+    QCOMPARE(plainParsed.sources.first().cookie, QStringLiteral("session=secret"));
+    QCOMPARE(HeaderPolicy::headerValue(plainParsed.sources.first().headers,
+                                       QStringLiteral("Authorization")),
+             QStringLiteral("Bearer secret"));
+}
+
+void CoreLogicTest::sourcePackageMergeKeepsBuiltinAndDisablesExternal()
+{
+    SourceConfig builtin;
+    builtin.id = QStringLiteral("builtin.maccms");
+    builtin.name = QStringLiteral("内置影视");
+    builtin.builtin = true;
+    builtin.kind = QStringLiteral("builtin");
+    builtin.provider = QStringLiteral("maccms_web");
+    builtin.mediaType = MediaType::Video;
+    builtin.urlTemplate = QStringLiteral("https://video.example.com/");
+    QVERIFY(builtin.isValid());
+
+    SourceConfig external;
+    external.id = QStringLiteral("external.helper");
+    external.name = QStringLiteral("外部解析器");
+    external.kind = QStringLiteral("external");
+    external.command = QStringLiteral("helper.exe");
+    external.enabled = true;
+    QVERIFY(external.isValid());
+
+    const SourceImportResult merged = mergeImportedSources(
+        {builtin}, {builtin, external}, SourceImportMode::Merge);
+    QCOMPARE(merged.sources.size(), 2);
+    QCOMPARE(merged.skipped, 1);
+    QCOMPARE(merged.added, 1);
+    QCOMPARE(merged.updated, 0);
+    QCOMPARE(merged.sources.at(0).id, builtin.id);
+    QCOMPARE(merged.sources.at(1).id, external.id);
+    QVERIFY(!merged.sources.at(1).enabled);
+
+    const SourceImportResult replaced = mergeImportedSources(
+        {builtin}, {external}, SourceImportMode::Replace);
+    QCOMPARE(replaced.sources.size(), 1);
+    QCOMPARE(replaced.sources.first().id, external.id);
+    QVERIFY(!replaced.sources.first().enabled);
+
+    // 已有外部源更新时也不能沿用旧的启用状态，必须先停用等待确认。
+    SourceConfig enabledExternal = external;
+    enabledExternal.enabled = true;
+    const SourceImportResult updatedExternal = mergeImportedSources(
+        {enabledExternal}, {enabledExternal}, SourceImportMode::Merge);
+    QCOMPARE(updatedExternal.sources.size(), 1);
+    QVERIFY(!updatedExternal.sources.first().enabled);
+}
+
+void CoreLogicTest::sourcePackageRejectsUnknownFormat()
+{
+    const QByteArray json =
+        QByteArrayLiteral("{\"format\":\"other-app\",\"version\":1,\"sources\":[]}");
+    SourcePackage package;
+    QString error;
+    QVERIFY(!parseSourcePackage(json, &package, &error));
+    QVERIFY(error.contains(QStringLiteral("format")));
+}
+
+void CoreLogicTest::providerRegistryRegistersAndRejectsDuplicates()
+{
+    ProviderRegistry &registry = ProviderRegistry::instance();
+    registry.clear();
+
+    const auto metadata = std::make_shared<FakeMetadataProvider>();
+    QVERIFY(registry.registerMetadataProvider(metadata));
+    QVERIFY(!registry.registerMetadataProvider(metadata));
+    QVERIFY(registry.metadataProvider(QStringLiteral("fake.metadata")) != nullptr);
+
+    const auto subtitle = std::make_shared<FakeSubtitleProvider>();
+    QVERIFY(registry.registerSubtitleProvider(subtitle));
+    QVERIFY(!registry.registerSubtitleProvider(subtitle));
+    QVERIFY(registry.subtitleProvider(QStringLiteral("fake.subtitle")) != nullptr);
+
+    const QVector<QString> metadataIds = registry.metadataProviderIds();
+    QCOMPARE(metadataIds.size(), 1);
+    QCOMPARE(metadataIds.first(), QStringLiteral("fake.metadata"));
+    QCOMPARE(registry.subtitleProviderIds().size(), 1);
+
+    registry.clear();
+    QVERIFY(registry.metadataProviderIds().isEmpty());
+    QVERIFY(registry.subtitleProviderIds().isEmpty());
 }
 
 QTEST_GUILESS_MAIN(CoreLogicTest)

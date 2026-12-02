@@ -44,6 +44,7 @@ const char kRemovePlaybackCacheAfterDownload[] = "download/removePlaybackCache";
 const char kSourceParserCommand[] = "search/sourceParser/command";
 const char kSourceParserArguments[] = "search/sourceParser/arguments";
 const char kSourceParserTimeoutMs[] = "search/sourceParser/timeoutMs";
+const char kSourceSubscriptions[] = "search/sourceSubscriptions";
 const char kLastDir[] = "paths/lastDir";
 const char kPlaylistMusic[] = "playlists/music";
 const char kPlaylistVideo[] = "playlists/video";
@@ -588,6 +589,31 @@ void setSourceParserTimeoutMs(int timeoutMs)
 {
     settings().setValue(QLatin1String(kSourceParserTimeoutMs),
                         qBound(5000, timeoutMs, 600000));
+}
+
+/// @brief 读取搜索源订阅地址，去空、去重并限制 20 条。
+QStringList sourceSubscriptions()
+{
+    const QStringList stored =
+        settings().value(QLatin1String(kSourceSubscriptions)).toStringList();
+    QStringList cleaned;
+    for (const QString &url : stored) {
+        const QString trimmed = url.trimmed();
+        if (!trimmed.isEmpty() && !cleaned.contains(trimmed))
+            cleaned.append(trimmed);
+    }
+    return cleaned.mid(0, 20);
+}
+
+void setSourceSubscriptions(const QStringList &urls)
+{
+    QStringList cleaned;
+    for (const QString &url : urls) {
+        const QString trimmed = url.trimmed();
+        if (!trimmed.isEmpty() && !cleaned.contains(trimmed))
+            cleaned.append(trimmed);
+    }
+    settings().setValue(QLatin1String(kSourceSubscriptions), cleaned.mid(0, 20));
 }
 
 /// @brief 读取指定快捷键动作当前保存的按键文本。
