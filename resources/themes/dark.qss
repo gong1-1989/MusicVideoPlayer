@@ -1130,3 +1130,65 @@ QMenu::item:checked {
     color: #ffffff;
     font-weight: 600;
 }
+
+/* Schedule time popup uses QDateTimeEdit and a calendar popup; both have their
+   own native surfaces and need explicit dark colors. */
+QDialog#ScheduleDownloadDialog QDateTimeEdit {
+    background: rgba(255, 255, 255, 6%);
+    border: 1px solid rgba(150, 190, 255, 22%);
+    border-radius: 8px;
+    padding: 4px 8px;
+    min-height: 28px;
+    color: #e6ecff;
+    selection-background-color: rgba(110, 92, 255, 45%);
+    selection-color: #ffffff;
+}
+QDialog#ScheduleDownloadDialog QDateTimeEdit:focus {
+    background: rgba(255, 255, 255, 10%);
+    border: 1px solid rgba(150, 200, 255, 60%);
+}
+QDialog#ScheduleDownloadDialog QDateTimeEdit::drop-down {
+    border: none;
+    width: 24px;
+}
+QDialog#ScheduleDownloadDialog QDateTimeEdit::up-button,
+QDialog#ScheduleDownloadDialog QDateTimeEdit::down-button {
+    width: 0px;
+    border: none;
+}
+QDialog#ScheduleDownloadDialog QCalendarWidget QWidget {
+    background: #14122e;
+    color: #dfe4ff;
+}
+QDialog#ScheduleDownloadDialog QCalendarWidget QWidget#qt_calendar_navigationbar {
+    background: #202747;
+    border: none;
+}
+QDialog#ScheduleDownloadDialog QCalendarWidget QToolButton {
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 4px 6px;
+    color: #dfe4ff;
+}
+QDialog#ScheduleDownloadDialog QCalendarWidget QToolButton:hover {
+    background: rgba(110, 92, 255, 22%);
+}
+QDialog#ScheduleDownloadDialog QCalendarWidget QSpinBox {
+    background: rgba(255, 255, 255, 6%);
+    border: 1px solid rgba(150, 190, 255, 22%);
+    border-radius: 6px;
+    color: #e6ecff;
+    selection-background-color: rgba(110, 92, 255, 45%);
+    selection-color: #ffffff;
+}
+QDialog#ScheduleDownloadDialog QCalendarWidget QAbstractItemView:enabled {
+    background: #0d1024;
+    color: #dfe4ff;
+    selection-background-color: rgba(110, 92, 255, 42%);
+    selection-color: #ffffff;
+    outline: none;
+}
+QDialog#ScheduleDownloadDialog QCalendarWidget QAbstractItemView:disabled {
+    color: rgba(205, 215, 255, 45%);
+}

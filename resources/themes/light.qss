@@ -1121,3 +1121,63 @@ QMenu::item:checked {
     color: #201c3a;
     font-weight: 600;
 }
+
+QDialog#ScheduleDownloadDialog QDateTimeEdit {
+    background: rgba(255, 255, 255, 92%);
+    border: 1px solid rgba(140, 130, 220, 28%);
+    border-radius: 8px;
+    padding: 4px 8px;
+    min-height: 28px;
+    color: #2b2b45;
+    selection-background-color: rgba(123, 91, 255, 30%);
+    selection-color: #1a1a2e;
+}
+QDialog#ScheduleDownloadDialog QDateTimeEdit:focus {
+    background: #ffffff;
+    border: 1px solid rgba(123, 91, 255, 65%);
+}
+QDialog#ScheduleDownloadDialog QDateTimeEdit::drop-down {
+    border: none;
+    width: 24px;
+}
+QDialog#ScheduleDownloadDialog QDateTimeEdit::up-button,
+QDialog#ScheduleDownloadDialog QDateTimeEdit::down-button {
+    width: 0px;
+    border: none;
+}
+QDialog#ScheduleDownloadDialog QCalendarWidget QWidget {
+    background: #ffffff;
+    color: #2b2b45;
+}
+QDialog#ScheduleDownloadDialog QCalendarWidget QWidget#qt_calendar_navigationbar {
+    background: #e9e4ff;
+    border: none;
+}
+QDialog#ScheduleDownloadDialog QCalendarWidget QToolButton {
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 4px 6px;
+    color: #2b2b45;
+}
+QDialog#ScheduleDownloadDialog QCalendarWidget QToolButton:hover {
+    background: rgba(123, 91, 255, 18%);
+}
+QDialog#ScheduleDownloadDialog QCalendarWidget QSpinBox {
+    background: #ffffff;
+    border: 1px solid rgba(140, 130, 220, 28%);
+    border-radius: 6px;
+    color: #2b2b45;
+    selection-background-color: rgba(123, 91, 255, 30%);
+    selection-color: #1a1a2e;
+}
+QDialog#ScheduleDownloadDialog QCalendarWidget QAbstractItemView:enabled {
+    background: #ffffff;
+    color: #2b2b45;
+    selection-background-color: rgba(123, 91, 255, 22%);
+    selection-color: #1a1a2e;
+    outline: none;
+}
+QDialog#ScheduleDownloadDialog QCalendarWidget QAbstractItemView:disabled {
+    color: rgba(70, 75, 110, 45%);
+}

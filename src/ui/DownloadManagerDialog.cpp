@@ -92,6 +92,10 @@ QString speedText(qint64 bytesPerSecond)
 bool askScheduleTime(QWidget *parent, QDateTime *result)
 {
     QDialog dialog(parent);
+    // 这个二级弹窗是局部构造的，没有对象名时只能落到通用 QDialog 规则；
+    // 日历/时间编辑控件仍会退回系统白底。给它独立对象名后按主题精确覆盖。
+    dialog.setObjectName(QStringLiteral("ScheduleDownloadDialog"));
+    dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
     dialog.setWindowTitle(QObject::tr("计划下载"));
     dialog.setMinimumWidth(360);
     auto *layout = new QVBoxLayout(&dialog);
