@@ -15,6 +15,7 @@
 #include <QMessageBox>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QSizePolicy>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -124,6 +125,9 @@ void UpdateSettingsWidget::buildUi()
     m_status->setObjectName(QStringLiteral("label_hint"));
     m_status->setWordWrap(true);
     m_status->setTextFormat(Qt::PlainText);
+    // 换行标签保留 Preferred 横向策略时，长文本会把滚动页撑到内容宽度，
+    // 而更新页关闭了横向滚动条，最终表现为文字被右侧裁掉。
+    m_status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     statusLayout->addWidget(m_status);
 
     m_progress = new QProgressBar;
@@ -163,13 +167,16 @@ void UpdateSettingsWidget::buildUi()
     m_packageInfo->setObjectName(QStringLiteral("label_hint"));
     m_packageInfo->setWordWrap(true);
     m_packageInfo->setTextFormat(Qt::PlainText);
+    m_packageInfo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_packageInfo->setVisible(false);
     statusLayout->addWidget(m_packageInfo);
 
     m_notes = new QLabel;
+    m_notes->setObjectName(QStringLiteral("label_updateNotes"));
     m_notes->setWordWrap(true);
     m_notes->setTextFormat(Qt::PlainText);
     m_notes->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_notes->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_notes->setVisible(false);
     statusLayout->addWidget(m_notes);
 

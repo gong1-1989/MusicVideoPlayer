@@ -1315,6 +1315,16 @@ void UiLogicTest::settingsDialogUsesPagedTabs()
     // 更新页必须已经装配成可用控件，而不是原来那个禁用占位按钮。
     UpdateSettingsWidget *updatePage = dialog.findChild<UpdateSettingsWidget *>();
     QVERIFY(updatePage != nullptr);
+    // 更新说明可能包含整段发布说明，必须按视口宽度换行，不能被滚动页撑宽后裁掉。
+    QLabel *updateNotes = updatePage->findChild<QLabel *>(
+        QStringLiteral("label_updateNotes"));
+    QVERIFY(updateNotes != nullptr);
+    QVERIFY(updateNotes->wordWrap());
+    QCOMPARE(updateNotes->sizePolicy().horizontalPolicy(), QSizePolicy::Ignored);
+    updateNotes->setText(QStringLiteral(
+        "更新说明：修复深色主题下的界面配色，修复计划下载日历弹层，"
+        "并提高浅色主题提示文字对比度。"));
+    QVERIFY(updateNotes->heightForWidth(320) > updateNotes->fontMetrics().height());
     // 官方清单地址属于内部配置，界面只说明数量，不能直接展示 URL 明文。
     QLabel *officialSources = updatePage->findChild<QLabel *>(
         QStringLiteral("label_officialSources"));
