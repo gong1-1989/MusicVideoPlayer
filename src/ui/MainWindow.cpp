@@ -343,6 +343,8 @@ MainWindow::MainWindow(QWidget *parent)
     playbackUi.speed = ui->btn_speed;
     m_transport = new PlaybackUiController(m_player, m_playlists, ui->videoWidget,
                                            m_lyrics, playbackUi, this);
+    connect(ui->tab_media, &QTabWidget::currentChanged, m_transport,
+            [this](int) { m_transport->adoptActiveTabRate(); });
 
     // 列表里长名字默认被省略号截断，改成悬停/当前行横向滚动
     ui->list_music->setItemDelegate(new MarqueeDelegate(ui->list_music));

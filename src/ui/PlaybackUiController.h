@@ -64,6 +64,10 @@ public:
     /// 到端点后保持端点值并返回 false，供调用方决定是否提示“已到上限/下限”。
     bool stepPlaybackRate(int steps);
 
+    /// 没有正在播放的条目时，按当前页签切到音乐/影视各自的常驻倍速。
+    /// 有当前条目时保持该条目的类型，不因切页签改写播放中的速率。
+    void adoptActiveTabRate();
+
 signals:
     /// 一次性播放操作提示（快进、定位、倍速等），由主窗按通知级别显示。
     void statusMessage(const QString &message);

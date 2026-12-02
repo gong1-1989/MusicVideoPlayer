@@ -1034,3 +1034,99 @@ QWidget#ShortcutSettingsWidget QLineEdit:focus {
     background: rgba(255, 255, 255, 11%);
     border: 1px solid rgba(150, 200, 255, 65%);
 }
+
+/* Utility dialogs must own an opaque surface; otherwise the global light text
+   is painted on the platform white dialog background. */
+QDialog {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #0a0a1e,
+                                stop:1 #101a33);
+    color: #dfe4ff;
+}
+QDialog QLabel {
+    color: #cfd6ff;
+    background: transparent;
+}
+QDialog QLabel:disabled {
+    color: rgba(205, 215, 255, 55%);
+}
+QDialog QLineEdit,
+QDialog QPlainTextEdit,
+QDialog QComboBox {
+    background: rgba(255, 255, 255, 6%);
+    border: 1px solid rgba(150, 190, 255, 22%);
+    border-radius: 8px;
+    padding: 4px 8px;
+    color: #e6ecff;
+    selection-background-color: rgba(110, 92, 255, 45%);
+    selection-color: #ffffff;
+}
+QDialog QLineEdit:focus,
+QDialog QPlainTextEdit:focus,
+QDialog QComboBox:focus {
+    background: rgba(255, 255, 255, 10%);
+    border: 1px solid rgba(150, 200, 255, 60%);
+}
+QDialog QTableWidget,
+QDialog QTreeWidget,
+QDialog QListView,
+QDialog QListWidget {
+    background: rgba(8, 12, 26, 88%);
+    alternate-background-color: rgba(255, 255, 255, 5%);
+    border: 1px solid rgba(150, 190, 255, 22%);
+    border-radius: 10px;
+    color: #dfe4ff;
+    gridline-color: rgba(150, 190, 255, 16%);
+    selection-background-color: rgba(110, 92, 255, 38%);
+    selection-color: #ffffff;
+    outline: none;
+}
+QDialog QTableWidget::item,
+QDialog QTreeWidget::item {
+    padding: 4px 6px;
+    border: none;
+}
+QDialog QHeaderView::section {
+    background-color: #202747;
+    color: #eef2ff;
+    border: none;
+    border-right: 1px solid rgba(160, 190, 255, 20%);
+    border-bottom: 1px solid rgba(160, 190, 255, 32%);
+    padding: 6px 8px;
+    font-weight: 600;
+}
+QDialog QTableCornerButton::section {
+    background-color: #202747;
+    border: none;
+}
+
+/* Speed pill: reserve room for the value and suppress the menu arrow that was
+   squeezing the text into an ellipsis. */
+QPushButton#btn_speed {
+    min-width: 64px;
+    max-width: 64px;
+    min-height: 38px;
+    max-height: 38px;
+    padding: 2px 6px;
+    border-radius: 19px;
+    font-weight: 600;
+    color: #eaf0ff;
+    background: rgba(255, 255, 255, 5%);
+    border: 1px solid rgba(150, 190, 255, 26%);
+}
+QPushButton#btn_speed:hover {
+    background: rgba(150, 190, 255, 12%);
+    border: 1px solid rgba(150, 210, 255, 55%);
+}
+QPushButton#btn_speed:pressed {
+    background: rgba(110, 92, 255, 28%);
+}
+QPushButton#btn_speed::menu-indicator {
+    image: none;
+    width: 0px;
+}
+QMenu::item:checked {
+    background: rgba(110, 92, 255, 38%);
+    color: #ffffff;
+    font-weight: 600;
+}

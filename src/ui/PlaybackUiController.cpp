@@ -14,6 +14,7 @@
 
 #include <QApplication>
 #include <QAction>
+#include <QActionGroup>
 #include <QEvent>
 #include <QLabel>
 #include <QListView>
@@ -94,16 +95,30 @@ PlaybackUiController::PlaybackUiController(PlaybackController *player,
     Q_ASSERT(m_ui.speed != nullptr);
 
     MVP_LOG_INFO(lcPlaybackUi) << "初始化播放控制条";
+    // 启动时先按当前页签恢复该类型保存的常驻倍速：用户上一次选的是
+    // 0.75×/1.25× 时，按钮和菜单必须一打开就显示同一档，不能先假装 1.0×。
+    const MediaType initialType = m_playlists->activeModel() == m_playlists->musicModel()
+                                      ? MediaType::Music
+                                      : MediaType::Video;
+    m_preferredRate = AppSettings::playbackRate(initialType);
     // 常驻倍速只提供有限档位：QMediaPlayer 对非标准倍率的音频重采样不稳定，
     // 档位越少越不容易出现变调或爆音；临时长按 2× 仍走独立路径。
     m_speedMenu = new QMenu(m_ui.speed);
+    // 菜单项必须互斥可选中，否则用户点过 1.25× 后菜单里没有任何标记，
+    // 只能靠按钮悬停提示猜当前档位。QActionGroup 保证任意时刻只有一项打勾。
+    auto *speedGroup = new QActionGroup(m_speedMenu);
+    speedGroup->setExclusive(true);
     for (qreal rate : speedSteps()) {
         QAction *action = m_speedMenu->addAction(rateText(rate));
+        action->setCheckable(true);
+        action->setData(rate);
+        speedGroup->addAction(action);
         connect(action, &QAction::triggered, this, [this, rate] {
             choosePlaybackRate(rate);
         });
     }
     m_ui.speed->setMenu(m_speedMenu);
+    m_player->setPlaybackRate(m_preferredRate);
     // 连续点击进度条时先把目标攒一下：每次点击都立刻 seek 会反复取消
     // StreamProxy 的预取，FFmpeg 正在读的连接被中断后容易整条播放链崩溃。
     m_seekTimer = new QTimer(this);
@@ -652,6 +667,22 @@ void PlaybackUiController::applyPreferredRate(const MediaItem &item)
                                << "类型" << (item.type == MediaType::Music ? "音乐" : "影视");
 }
 
+/// @brief 空列表切页签时跟随该类型的常驻倍速。
+/// @note 正在播放时以当前条目的类型为准；切页签只改变显示会误导用户，
+///       所以这里只在没有当前条目时生效。
+void PlaybackUiController::adoptActiveTabRate()
+{
+    if (m_player->hasCurrentItem())
+        return;
+
+    const MediaType type = m_playlists->activeModel() == m_playlists->musicModel()
+                               ? MediaType::Music
+                               : MediaType::Video;
+    m_preferredRate = AppSettings::playbackRate(type);
+    m_player->setPlaybackRate(m_preferredRate);
+    refreshSpeedButton();
+}
+
 /// @brief 倍速菜单选中后立即应用并写入当前列表类型。
 /// @param rate 菜单档位，范围 0.5..3.0。
 void PlaybackUiController::choosePlaybackRate(qreal rate)
@@ -683,6 +714,11 @@ void PlaybackUiController::refreshSpeedButton()
     const QString text = rateText(m_preferredRate);
     m_ui.speed->setText(text);
     m_ui.speed->setToolTip(tr("播放速度 %1（点击调整）").arg(text));
+    for (QAction *action : m_speedMenu->actions()) {
+        bool ok = false;
+        const qreal rate = action->data().toDouble(&ok);
+        action->setChecked(ok && qAbs(rate - m_preferredRate) < 0.001);
+    }
 }
 
 /// @brief 快捷键按档位调节常驻倍速。

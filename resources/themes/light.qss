@@ -1028,3 +1028,96 @@ QWidget#ShortcutSettingsWidget QLineEdit:focus {
     background: #ffffff;
     border: 1px solid rgba(120, 150, 255, 65%);
 }
+
+/* Utility dialog surface and controls for the light theme. */
+QDialog {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #ffffff,
+                                stop:1 #f3f0ff);
+    color: #2b2b45;
+}
+QDialog QLabel {
+    color: #2b2b45;
+    background: transparent;
+}
+QDialog QLabel:disabled {
+    color: rgba(70, 75, 110, 55%);
+}
+QDialog QLineEdit,
+QDialog QPlainTextEdit,
+QDialog QComboBox {
+    background: rgba(255, 255, 255, 92%);
+    border: 1px solid rgba(140, 130, 220, 28%);
+    border-radius: 8px;
+    padding: 4px 8px;
+    color: #2b2b45;
+    selection-background-color: rgba(123, 91, 255, 30%);
+    selection-color: #1a1a2e;
+}
+QDialog QLineEdit:focus,
+QDialog QPlainTextEdit:focus,
+QDialog QComboBox:focus {
+    background: #ffffff;
+    border: 1px solid rgba(123, 91, 255, 65%);
+}
+QDialog QTableWidget,
+QDialog QTreeWidget,
+QDialog QListView,
+QDialog QListWidget {
+    background: rgba(255, 255, 255, 92%);
+    alternate-background-color: #f7f4ff;
+    border: 1px solid rgba(140, 130, 220, 28%);
+    border-radius: 10px;
+    color: #2b2b45;
+    gridline-color: rgba(120, 110, 210, 14%);
+    selection-background-color: rgba(123, 91, 255, 22%);
+    selection-color: #1a1a2e;
+    outline: none;
+}
+QDialog QTableWidget::item,
+QDialog QTreeWidget::item {
+    padding: 4px 6px;
+    border: none;
+}
+QDialog QHeaderView::section {
+    background-color: #e9e4ff;
+    color: #232a4d;
+    border: none;
+    border-right: 1px solid rgba(100, 90, 190, 16%);
+    border-bottom: 1px solid rgba(100, 90, 190, 24%);
+    padding: 6px 8px;
+    font-weight: 600;
+}
+QDialog QTableCornerButton::section {
+    background-color: #e9e4ff;
+    border: none;
+}
+
+QPushButton#btn_speed {
+    min-width: 64px;
+    max-width: 64px;
+    min-height: 38px;
+    max-height: 38px;
+    padding: 2px 6px;
+    border-radius: 19px;
+    font-weight: 600;
+    color: #29294a;
+    background: rgba(255, 255, 255, 72%);
+    border: 1px solid rgba(140, 130, 220, 30%);
+}
+QPushButton#btn_speed:hover {
+    background: rgba(255, 255, 255, 92%);
+    border: 1px solid rgba(123, 91, 255, 55%);
+}
+QPushButton#btn_speed:pressed {
+    background: rgba(123, 91, 255, 18%);
+}
+QPushButton#btn_speed::menu-indicator {
+    image: none;
+    width: 0px;
+}
+QMenu::item:checked {
+    background: rgba(123, 91, 255, 18%);
+    color: #201c3a;
+    font-weight: 600;
+}

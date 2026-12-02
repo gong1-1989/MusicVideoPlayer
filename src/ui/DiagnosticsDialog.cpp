@@ -94,6 +94,9 @@ DiagnosticsDialog::DiagnosticsDialog(PlaybackController *player, QWidget *parent
 
 void DiagnosticsDialog::buildUi()
 {
+    // 独立非模态窗口必须有自己的对象名，主题 QSS 才能命中；
+    // 否则全局浅色文字落在系统白底上，日志面板几乎不可读。
+    setObjectName(QStringLiteral("DiagnosticsDialog"));
     setWindowTitle(tr("诊断与日志"));
     setMinimumSize(760, 520);
     resize(980, 680);
