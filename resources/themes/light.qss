@@ -323,7 +323,9 @@ QLabel#label_downloadStatus {
 }
 
 QLabel#label_searchHint {
-    color: rgba(43, 43, 69, 45%);
+    /* 45% 的深色叠在近白渐变上只剩约 2.3:1 对比度，占位提示几乎看不清；
+       提高到 65% 后仍保持次要层级，同时能满足正文可读性。 */
+    color: rgba(43, 43, 69, 65%);
     padding: 12px 6px;
 }
 
@@ -882,7 +884,9 @@ QDialog#SettingsDialog QScrollArea QFrame#settingsCard {
 }
 
 QLabel#label_hint {
-    color: rgba(43, 43, 69, 50%);
+    /* 设置页/搜索源的说明文字曾用 50% 透明深灰，浅色背景上偏淡；
+       提高到 65%，与占位提示保持同一可读层级。 */
+    color: rgba(43, 43, 69, 65%);
     font-size: 12px;
 }
 
@@ -1041,7 +1045,9 @@ QDialog QLabel {
     background: transparent;
 }
 QDialog QLabel:disabled {
-    color: rgba(70, 75, 110, 55%);
+    /* 缓存中心等窗口用 setEnabled(false) 承载操作提示，55% 叠在白底上
+       对比度不足；提高到 70%，保留“非交互提示”语义但保证可读。 */
+    color: rgba(70, 75, 110, 70%);
 }
 QDialog QLineEdit,
 QDialog QPlainTextEdit,
