@@ -3,6 +3,7 @@
 #include "ui/CacheCenterDialog.h"
 
 #include "ui/DownloadController.h"
+#include "ui/ThemeManager.h"
 #include "util/Logging.h"
 
 #include <QColor>
@@ -48,6 +49,9 @@ CacheCenterDialog::CacheCenterDialog(DownloadController *downloads, QWidget *par
     setObjectName(QStringLiteral("CacheCenterDialog"));
     setWindowTitle(tr("缓存与内容中心"));
     setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+    // 独立窗口不会随主窗口自动获得深色标题栏；显式应用后
+    // 非客户区与暗色内容面板一致，避免顶部出现一条白边。
+    ThemeManager::instance().applyWindowChrome(this);
     resize(980, 560);
 
     auto *layout = new QVBoxLayout(this);

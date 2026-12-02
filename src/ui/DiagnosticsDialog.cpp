@@ -7,6 +7,7 @@
 #include "net/HttpClient.h"
 #include "settings/AppSettings.h"
 #include "settings/AppShortcuts.h"
+#include "ui/ThemeManager.h"
 #include "storage/StoragePaths.h"
 #include "util/DiagnosticPackage.h"
 #include "util/LogTail.h"
@@ -84,6 +85,9 @@ DiagnosticsDialog::DiagnosticsDialog(PlaybackController *player, QWidget *parent
     , m_player(player)
 {
     buildUi();
+    // 独立非模态窗口不继承主窗口标题栏配色；显式应用主题，
+    // 避免深色日志面板上方残留系统白底黑字标题栏。
+    ThemeManager::instance().applyWindowChrome(this);
     reloadLog();
 
     m_timer = new QTimer(this);

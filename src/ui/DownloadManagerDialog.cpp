@@ -10,7 +10,9 @@
 #include "util/Logging.h"
 
 #include <QAction>
+#include <QAbstractItemView>
 #include <QApplication>
+#include <QCalendarWidget>
 #include <QComboBox>
 #include <QDateTime>
 #include <QDateTimeEdit>
@@ -88,6 +90,79 @@ QString speedText(qint64 bytesPerSecond)
     return QStringLiteral("%1 MB/s").arg(kb / 1024.0, 0, 'f', 2);
 }
 
+/// @brief 给 QDateTimeEdit 的日历弹层写入与当前主题一致的调色板。
+/// @note 日历由 QCalendarPopup 顶层窗口承载，只靠 QDialog 后代选择器命中不到；
+///       这里同时对日历、日期视图及弹层宿主设置调色板和局部样式，避免系统
+///       白底渗透到月视图与导航栏。
+void applyScheduleCalendarTheme(QDateTimeEdit *edit)
+{
+    if (edit == nullptr)
+        return;
+    QCalendarWidget *calendar = edit->calendarWidget();
+    if (calendar == nullptr)
+        return;
+
+    const bool dark = ThemeManager::instance().current().fadeColor.lightness() < 128;
+    const QColor background = dark ? QColor(0x14, 0x12, 0x2e) : QColor(0xff, 0xff, 0xff);
+    const QColor base = dark ? QColor(0x0d, 0x10, 0x24) : QColor(0xff, 0xff, 0xff);
+    const QColor navigation = dark ? QColor(0x20, 0x27, 0x47) : QColor(0xe9, 0xe4, 0xff);
+    const QColor text = dark ? QColor(0xdf, 0xe4, 0xff) : QColor(0x2b, 0x2b, 0x45);
+    const QColor selected = dark ? QColor(0x4b, 0x3f, 0xbf) : QColor(0xe6, 0xe0, 0xff);
+    const QColor selectedText = dark ? QColor(Qt::white) : text;
+    const QColor muted = dark ? QColor(0xcd, 0xd7, 0xff, 115) : QColor(0x46, 0x4b, 0x6e, 115);
+
+    QPalette palette = calendar->palette();
+    palette.setColor(QPalette::Window, background);
+    palette.setColor(QPalette::Base, base);
+    palette.setColor(QPalette::AlternateBase, background);
+    palette.setColor(QPalette::Text, text);
+    palette.setColor(QPalette::WindowText, text);
+    palette.setColor(QPalette::Button, navigation);
+    palette.setColor(QPalette::ButtonText, text);
+    palette.setColor(QPalette::Highlight, selected);
+    palette.setColor(QPalette::HighlightedText, selectedText);
+    palette.setColor(QPalette::Disabled, QPalette::Text, muted);
+    calendar->setPalette(palette);
+    calendar->setAutoFillBackground(true);
+
+    for (QAbstractItemView *view : calendar->findChildren<QAbstractItemView *>()) {
+        view->setPalette(palette);
+        if (view->viewport() != nullptr) {
+            view->viewport()->setPalette(palette);
+            view->viewport()->setAutoFillBackground(true);
+        }
+    }
+
+    QWidget *popup = calendar->parentWidget();
+    if (popup != nullptr
+        && QLatin1String(popup->metaObject()->className())
+               == QLatin1String("QCalendarPopup")) {
+        QPalette popupPalette = popup->palette();
+        popupPalette.setColor(QPalette::Window, background);
+        popupPalette.setColor(QPalette::Base, background);
+        popup->setPalette(popupPalette);
+        popup->setAutoFillBackground(true);
+        popup->setStyleSheet(
+            QStringLiteral("background-color: %1;").arg(background.name()));
+    }
+
+    calendar->setStyleSheet(
+        QStringLiteral(
+            "QCalendarWidget { background-color: %1; color: %4; }"
+            "QCalendarWidget QWidget { background-color: %1; color: %4; }"
+            "QCalendarWidget QWidget#qt_calendar_navigationbar { background-color: %3; }"
+            "QCalendarWidget QAbstractItemView:enabled { background-color: %2; color: %4;"
+            " selection-background-color: %5; selection-color: %6; outline: none; }"
+            "QCalendarWidget QAbstractItemView:disabled { color: %7; }"
+            "QCalendarWidget QToolButton { background: transparent; border: none;"
+            " border-radius: 6px; padding: 4px 6px; color: %4; }"
+            "QCalendarWidget QToolButton:hover { background-color: %5; }"
+            "QCalendarWidget QSpinBox { background-color: %2; color: %4;"
+            " border: 1px solid %5; border-radius: 6px; }")
+            .arg(background.name(), base.name(), navigation.name(), text.name(),
+                 selected.name(), selectedText.name(), muted.name(QColor::HexArgb)));
+}
+
 /// @brief 计划时间对话框：精确时间 + 今晚/明早快捷项。
 bool askScheduleTime(QWidget *parent, QDateTime *result)
 {
@@ -96,6 +171,9 @@ bool askScheduleTime(QWidget *parent, QDateTime *result)
     // 日历/时间编辑控件仍会退回系统白底。给它独立对象名后按主题精确覆盖。
     dialog.setObjectName(QStringLiteral("ScheduleDownloadDialog"));
     dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+    // 局部 QDialog 不会自动登记原生标题栏主题；不显式应用时标题栏会保留
+    // 系统白底黑字，和暗色弹窗主体形成明显割裂。
+    ThemeManager::instance().applyWindowChrome(&dialog);
     dialog.setWindowTitle(QObject::tr("计划下载"));
     dialog.setMinimumWidth(360);
     auto *layout = new QVBoxLayout(&dialog);
@@ -109,6 +187,7 @@ bool askScheduleTime(QWidget *parent, QDateTime *result)
     auto *edit = new QDateTimeEdit(initial, &dialog);
     edit->setCalendarPopup(true);
     edit->setDisplayFormat(QStringLiteral("yyyy-MM-dd HH:mm"));
+    applyScheduleCalendarTheme(edit);
     layout->addWidget(edit);
 
     auto *quick = new QHBoxLayout;
@@ -131,6 +210,12 @@ bool askScheduleTime(QWidget *parent, QDateTime *result)
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
                                          &dialog);
+    // 按钮盒默认取平台本地化；当前运行环境未加载 Qt 翻译时会显示英文
+    // OK/Cancel，和全中文界面不一致，这里显式固定中文文案。
+    if (auto *ok = buttons->button(QDialogButtonBox::Ok))
+        ok->setText(QObject::tr("确定"));
+    if (auto *cancel = buttons->button(QDialogButtonBox::Cancel))
+        cancel->setText(QObject::tr("取消"));
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     layout->addWidget(buttons);

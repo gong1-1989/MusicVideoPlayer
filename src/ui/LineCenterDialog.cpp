@@ -4,6 +4,7 @@
 
 #include "net/HttpClient.h"
 #include "net/MediaPageResolver.h"
+#include "ui/ThemeManager.h"
 #include "util/HeaderPolicy.h"
 #include "util/Logging.h"
 #include "util/MediaExtensions.h"
@@ -75,6 +76,9 @@ LineCenterDialog::LineCenterDialog(const MediaItem &item, QWidget *parent)
     setObjectName(QStringLiteral("LineCenterDialog"));
     setWindowTitle(tr("线路中心"));
     setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+    // 独立窗口的原生标题栏需显式套用主题，否则系统白底会与
+    // 深色线路表格形成割裂。
+    ThemeManager::instance().applyWindowChrome(this);
     resize(940, 520);
 
     m_network = new QNetworkAccessManager(this);
