@@ -639,11 +639,38 @@ QMessageBox QPushButton {
 
 QDialog#SettingsDialog,
 QDialog#SourceManagerDialog,
-QDialog#SourceProbeDialog {
+QDialog#SourceProbeDialog,
+QDialog#SourceSubscriptionDialog {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
                                 stop:0 #fbf9ff,
                                 stop:0.55 #f0efff,
                                 stop:1 #eaf7ff);
+}
+
+/* 订阅窗口补齐浅色主题下的文字、输入框和列表底色，避免继承系统默认控件色。 */
+QDialog#SourceSubscriptionDialog QLabel {
+    color: #3a3a58;
+    background: transparent;
+}
+
+QDialog#SourceSubscriptionDialog QLineEdit {
+    background: #ffffff;
+    border: 1px solid rgba(140, 130, 220, 28%);
+    border-radius: 8px;
+    padding: 3px 8px;
+    color: #2b2b45;
+    selection-background-color: rgba(123, 91, 255, 30%);
+}
+
+QDialog#SourceSubscriptionDialog QLineEdit:focus {
+    border: 1px solid rgba(123, 91, 255, 65%);
+}
+
+QDialog#SourceSubscriptionDialog QListWidget {
+    background: #ffffff;
+    border: 1px solid rgba(140, 130, 220, 20%);
+    border-radius: 10px;
+    color: #2b2b45;
 }
 
 /* 外部解析器配置是源管理里的二级弹窗，补齐与源管理一致的浅色底和卡片，

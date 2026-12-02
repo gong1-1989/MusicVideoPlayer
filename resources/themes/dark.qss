@@ -642,10 +642,39 @@ QMessageBox QPushButton {
 }
 
 QDialog#SettingsDialog,
-QDialog#SourceManagerDialog, QDialog#SourceProbeDialog {
+QDialog#SourceManagerDialog, QDialog#SourceProbeDialog,
+QDialog#SourceSubscriptionDialog {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
                                 stop:0 #0a0a1e,
                                 stop:1 #101a33);
+}
+
+/* 订阅窗口是源管理里的二级弹窗：不命中对话框样式时会落回系统浅色底，
+   深色主题的浅色文字在白底上几乎看不见。这里补齐文字、输入框和列表底色。 */
+QDialog#SourceSubscriptionDialog QLabel {
+    color: #cfd6ff;
+    background: transparent;
+}
+
+QDialog#SourceSubscriptionDialog QLineEdit {
+    background: rgba(255, 255, 255, 6%);
+    border: 1px solid rgba(150, 190, 255, 22%);
+    border-radius: 8px;
+    padding: 3px 8px;
+    color: #e6ecff;
+    selection-background-color: rgba(110, 92, 255, 45%);
+}
+
+QDialog#SourceSubscriptionDialog QLineEdit:focus {
+    background: rgba(255, 255, 255, 10%);
+    border: 1px solid rgba(150, 200, 255, 60%);
+}
+
+QDialog#SourceSubscriptionDialog QListWidget {
+    background: rgba(8, 12, 26, 55%);
+    border: 1px solid rgba(150, 190, 255, 22%);
+    border-radius: 10px;
+    color: #dfe4ff;
 }
 
 /* 外部解析器配置是源管理里的二级弹窗：它没有进入 SettingsDialog 的滚动区，

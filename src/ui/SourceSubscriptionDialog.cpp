@@ -30,6 +30,7 @@ SourceSubscriptionDialog::SourceSubscriptionDialog(HttpClient *http, QWidget *pa
 {
     MVP_LOG_INFO(lcSourceSubscriptionDialog) << "打开搜索源订阅管理，网络可用"
                                             << (http != nullptr);
+    setObjectName(QStringLiteral("SourceSubscriptionDialog"));
     setWindowTitle(tr("搜索源订阅"));
     setModal(true);
     resize(640, 460);
