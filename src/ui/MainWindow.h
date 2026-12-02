@@ -22,6 +22,7 @@ class LyricsController;
 class DownloadController;
 class PlaybackUiController;
 class SettingsController;
+class WindowsIntegration;
 class StatusPresenter;
 class UpdateController;
 class UpdateSession;
@@ -146,6 +147,7 @@ private:
     DownloadController *m_downloads = nullptr;
     PlaybackUiController *m_transport = nullptr;
     SettingsController *m_settings = nullptr;
+    WindowsIntegration *m_windows = nullptr;
     UpdateSession *m_updateSession = nullptr;
     UpdateController *m_update = nullptr;
     PlaybackController *m_player;

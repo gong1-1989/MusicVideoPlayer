@@ -310,6 +310,7 @@ private slots:
     void responseLimitOnHttpErrorKeepsStatus();
     void requestLogsRedactQuerySecrets();
     void downloadLimitSettingClampsAndPersists();
+    void windowsIntegrationSettingsPersist();
     void downloadDirSettingPersistsInAppJson();
     void videoPositionRestoredAfterSwitch();
     void pageResolutionDoesNotReviveStoppedOrSwitchedPlayback();
@@ -4987,6 +4988,28 @@ void IntegrationTest::downloadLimitSettingClampsAndPersists()
     AppSettings::setDownloadLimitMb(0);
     QCOMPARE(AppSettings::downloadLimitMb(), 512);
     AppSettings::setDownloadLimitMb(original);
+}
+
+void IntegrationTest::windowsIntegrationSettingsPersist()
+{
+    const bool fileAssociations = AppSettings::windowsFileAssociations();
+    const bool mediaKeys = AppSettings::windowsGlobalMediaKeys();
+    const bool taskbar = AppSettings::windowsTaskbarButtons();
+    const bool jumpList = AppSettings::windowsJumpListRecent();
+
+    AppSettings::setWindowsFileAssociations(true);
+    AppSettings::setWindowsGlobalMediaKeys(true);
+    AppSettings::setWindowsTaskbarButtons(false);
+    AppSettings::setWindowsJumpListRecent(false);
+    QVERIFY(AppSettings::windowsFileAssociations());
+    QVERIFY(AppSettings::windowsGlobalMediaKeys());
+    QVERIFY(!AppSettings::windowsTaskbarButtons());
+    QVERIFY(!AppSettings::windowsJumpListRecent());
+
+    AppSettings::setWindowsFileAssociations(fileAssociations);
+    AppSettings::setWindowsGlobalMediaKeys(mediaKeys);
+    AppSettings::setWindowsTaskbarButtons(taskbar);
+    AppSettings::setWindowsJumpListRecent(jumpList);
 }
 
 void IntegrationTest::downloadDirSettingPersistsInAppJson()

@@ -107,6 +107,20 @@ void setDownloadDir(const QString &dir);
 bool removePlaybackCacheAfterDownload();
 void setRemovePlaybackCacheAfterDownload(bool enabled);
 
+// ---------------------------------------------------------------- Windows 集成
+/// 是否把本应用加入系统“打开方式”。只注册 OpenWithProgids，不抢占默认播放器。
+bool windowsFileAssociations();
+void setWindowsFileAssociations(bool enabled);
+/// 是否注册全局媒体键（播放/暂停、上一首、下一首、停止）。默认关闭，避免与其他播放器冲突。
+bool windowsGlobalMediaKeys();
+void setWindowsGlobalMediaKeys(bool enabled);
+/// 是否在任务栏缩略图显示上一首/播放/下一首按钮。默认开启。
+bool windowsTaskbarButtons();
+void setWindowsTaskbarButtons(bool enabled);
+/// 是否把打开的本地文件写入系统最近使用，供任务栏跳转列表展示。默认开启。
+bool windowsJumpListRecent();
+void setWindowsJumpListRecent(bool enabled);
+
 // ---------------------------------------------------------------- 更新
 /// 官方清单地址只由构建配置决定，界面不能把它改成任意第三方，避免把
 /// 更新包信任根交给用户输入。默认 GitHub Releases；可用 CMake 变量

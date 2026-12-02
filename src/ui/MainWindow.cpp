@@ -11,6 +11,7 @@
 #include "net/MediaPageResolver.h"
 #include "net/SearchCoordinator.h"
 #include "net/SourceRegistry.h"
+#include "platform/WindowsIntegration.h"
 #include "settings/AppShortcuts.h"
 #include "settings/AppSettings.h"
 #include "ui/CacheCenterDialog.h"
@@ -106,6 +107,9 @@ MainWindow::MainWindow(QWidget *parent)
     // 播放器只管取流；网页播放页的二次解析交给共享解析器，搜索、播放和下载
     // 用同一份缓存，避免同一集被反复请求播放页。
     m_player->setPageMediaResolver(m_pageResolver);
+    // Windows 外壳能力独立于核心库：文件关联、全局媒体键、任务栏按钮和
+    // 最近文件都只在本机用户层生效，任一开关失败都不影响播放主流程。
+    m_windows = new WindowsIntegration(this, m_player, this);
     // 控制条改成三列：左右等宽、中间播放键固定，播放键组始终落在整条面板中线。
     ui->layout_controls->setColumnStretch(0, 1);
     ui->layout_controls->setColumnStretch(1, 0);
@@ -484,6 +488,10 @@ MainWindow::MainWindow(QWidget *parent)
         // 下载设置里的“同时下载数量”可能刚被改成固定路数或智能推荐；
         // 运行中的任务不打断，只让调度器按新上限补拉/停拉排队任务。
         m_downloads->applyDownloadConcurrency();
+        // Windows 集成开关可能刚被改动：文件关联、媒体键、任务栏按钮与
+        // 最近文件都按新值即时注册或撤销，不必重启。
+        if (m_windows != nullptr)
+            m_windows->applySettings();
     });
 
     // 启动自动检查只读官方清单，不下载、不弹窗；发现新版本只在状态栏提示。
@@ -1297,6 +1305,8 @@ void MainWindow::openLocalFiles(const QStringList &files)
     }
 
     // 先记录各组原有行数，导入后只选中/播放新加的那一批，不碰旧列表。
+    if (m_windows != nullptr)
+        m_windows->noteRecentFiles(supportedPaths);
     const int musicBefore = m_playlists->modelFor(MediaType::Music)->size();
     const int videoBefore = m_playlists->modelFor(MediaType::Video)->size();
     if (!musicFiles.isEmpty())

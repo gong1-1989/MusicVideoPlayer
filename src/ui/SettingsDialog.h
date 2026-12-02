@@ -42,6 +42,7 @@ protected:
 
 private:
     void bindUi();
+    void createWindowsIntegrationCard();
     void loadValues();
     void refreshSourcesLabel();
     void openSourceManager();
@@ -67,6 +68,10 @@ private:
     QCheckBox *m_sidebarAutoHide = nullptr;
     QCheckBox *m_controlsAutoHide = nullptr;
     QCheckBox *m_preventDisplaySleep = nullptr;
+    QCheckBox *m_windowsFileAssociations = nullptr;
+    QCheckBox *m_windowsMediaKeys = nullptr;
+    QCheckBox *m_windowsTaskbarButtons = nullptr;
+    QCheckBox *m_windowsJumpList = nullptr;
     UpdateSettingsWidget *m_updateWidget = nullptr;
     /// 共享更新会话由主窗口传入；为空时（测试或旧调用）本对话框自己建一个。
     UpdateSession *m_updateSession = nullptr;

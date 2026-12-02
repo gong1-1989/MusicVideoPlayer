@@ -4,6 +4,7 @@
 #include "ui/ThemeManager.h"
 
 #include "app/CrashReporter.h"
+#include "platform/WindowsIntegration.h"
 #include "storage/StoragePaths.h"
 #include "update/UpdateCache.h"
 #include "util/Logging.h"
@@ -273,6 +274,9 @@ int main(int argc, char *argv[])
     // 原生崩溃不会经过 Qt 日志刷新；先装独立的异常记录器，
     // 即使 QApplication 构造阶段崩溃也能留下异常码和转储。
     CrashReporter::install();
+    // AppUserModelID 必须在 QApplication 之前固定，否则任务栏按钮和跳转列表
+    // 会被归到 Qt 默认进程标识，最近文件也无法关联到本应用。
+    WindowsIntegration::setProcessAppUserModelId();
     QApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QStringLiteral("MusicVideoPlayer"));
     QCoreApplication::setApplicationName(QStringLiteral("MusicVideoPlayer"));

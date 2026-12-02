@@ -15,6 +15,7 @@
 #include "update/UpdateSession.h"
 #include "ui_SettingsDialog.h"
 
+#include <QCheckBox>
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
@@ -131,6 +132,7 @@ SettingsDialog::SettingsDialog(SourceRegistry *registry, HttpClient *http, QWidg
     resize(qMin(820, available.width() - 40), qMin(620, available.height() - 60));
     ui->tabs_settings->setCurrentIndex(0);
 
+    createWindowsIntegrationCard();
     bindUi();
     loadValues();
     // 解析器配置也属于设置页草稿：源管理只回传，点本页“保存”才写盘。
@@ -146,6 +148,65 @@ SettingsDialog::SettingsDialog(SourceRegistry *registry, HttpClient *http, QWidg
 SettingsDialog::~SettingsDialog()
 {
     delete ui;
+}
+
+/// @brief 在基本设置页末尾追加 Windows 集成开关。
+/// @note 四个能力都可选：文件关联只写“打开方式”，媒体键失败会跳过，
+///       任务栏按钮与最近文件默认开启但不写注册表。
+void SettingsDialog::createWindowsIntegrationCard()
+{
+    QWidget *content = ui->page_basic->widget();
+    if (content == nullptr)
+        return;
+
+    auto *card = new QFrame(content);
+    card->setObjectName(QStringLiteral("settingsCard"));
+    card->setFrameShape(QFrame::NoFrame);
+    card->setAttribute(Qt::WA_StyledBackground, true);
+    auto *cardLayout = new QVBoxLayout(card);
+    cardLayout->setContentsMargins(18, 14, 18, 16);
+    cardLayout->setSpacing(10);
+
+    auto *title = new QLabel(tr("Windows 集成"), card);
+    title->setObjectName(QStringLiteral("label_sectionTitle"));
+    cardLayout->addWidget(title);
+
+    auto *hint = new QLabel(
+        tr("只影响当前 Windows 用户。文件关联仅加入“打开方式”，不会抢占系统默认播放器；"
+           "关闭后只撤销本应用写入的注册项。"),
+        card);
+    hint->setWordWrap(true);
+    cardLayout->addWidget(hint);
+
+    m_windowsFileAssociations =
+        new QCheckBox(tr("在“打开方式”中显示本应用"), card);
+    m_windowsFileAssociations->setToolTip(
+        tr("支持常见音视频后缀；右键文件选择“打开方式”时可见，不会自动成为默认播放器。"));
+    cardLayout->addWidget(m_windowsFileAssociations);
+
+    m_windowsMediaKeys = new QCheckBox(tr("响应键盘全局媒体键"), card);
+    m_windowsMediaKeys->setToolTip(
+        tr("播放/暂停、上一首、下一首、停止；窗口不在前台也生效。被其他播放器占用时跳过注册。"));
+    cardLayout->addWidget(m_windowsMediaKeys);
+
+    m_windowsTaskbarButtons = new QCheckBox(tr("任务栏缩略图显示播放控制"), card);
+    m_windowsTaskbarButtons->setToolTip(
+        tr("鼠标悬停任务栏图标时显示上一首、播放/暂停、下一首。"));
+    cardLayout->addWidget(m_windowsTaskbarButtons);
+
+    m_windowsJumpList = new QCheckBox(tr("在任务栏“最近”中记录打开的文件"), card);
+    m_windowsJumpList->setToolTip(
+        tr("把本地打开的媒体文件写入系统最近使用，可在任务栏图标右键菜单中快速重开。"));
+    cardLayout->addWidget(m_windowsJumpList);
+
+    // 插到“关于”卡之前，避免系统信息被新卡片推到页面最底部。
+    const int aboutIndex = ui->layout_basic->indexOf(ui->card_about);
+    ui->layout_basic->insertWidget(aboutIndex >= 0 ? aboutIndex : ui->layout_basic->count(),
+                                   card);
+
+    // 新卡片不在 .ui 的批量 styling 列表里，需单独 polish 一次。
+    card->style()->unpolish(card);
+    card->style()->polish(card);
 }
 
 /// @brief 绑定所有设置控件与按钮信号。
@@ -318,6 +379,15 @@ void SettingsDialog::loadValues()
     m_controlsAutoHide->setChecked(AppSettings::controlsAutoHide());
     m_preventDisplaySleep->setChecked(AppSettings::preventDisplaySleepDuringVideo());
 
+    if (m_windowsFileAssociations != nullptr)
+        m_windowsFileAssociations->setChecked(AppSettings::windowsFileAssociations());
+    if (m_windowsMediaKeys != nullptr)
+        m_windowsMediaKeys->setChecked(AppSettings::windowsGlobalMediaKeys());
+    if (m_windowsTaskbarButtons != nullptr)
+        m_windowsTaskbarButtons->setChecked(AppSettings::windowsTaskbarButtons());
+    if (m_windowsJumpList != nullptr)
+        m_windowsJumpList->setChecked(AppSettings::windowsJumpListRecent());
+
     refreshSourcesLabel();
 }
 
@@ -451,6 +521,14 @@ void SettingsDialog::accept()
     AppSettings::setSidebarAutoHide(m_sidebarAutoHide->isChecked());
     AppSettings::setControlsAutoHide(m_controlsAutoHide->isChecked());
     AppSettings::setPreventDisplaySleepDuringVideo(m_preventDisplaySleep->isChecked());
+    if (m_windowsFileAssociations != nullptr)
+        AppSettings::setWindowsFileAssociations(m_windowsFileAssociations->isChecked());
+    if (m_windowsMediaKeys != nullptr)
+        AppSettings::setWindowsGlobalMediaKeys(m_windowsMediaKeys->isChecked());
+    if (m_windowsTaskbarButtons != nullptr)
+        AppSettings::setWindowsTaskbarButtons(m_windowsTaskbarButtons->isChecked());
+    if (m_windowsJumpList != nullptr)
+        AppSettings::setWindowsJumpListRecent(m_windowsJumpList->isChecked());
     if (m_shortcutWidget != nullptr)
         AppShortcuts::storeBindings(m_shortcutWidget->bindings());
 

@@ -42,6 +42,7 @@ QString moduleForCategory(const QString &category)
         {QStringLiteral("mvp.store"), QStringLiteral("播放列表存储")},
         {QStringLiteral("mvp.playlist"), QStringLiteral("播放列表")},
         {QStringLiteral("mvp.window"), QStringLiteral("主窗口")},
+        {QStringLiteral("mvp.windows"), QStringLiteral("Windows 集成")},
         {QStringLiteral("mvp.settings"), QStringLiteral("设置")},
         {QStringLiteral("mvp.secret"), QStringLiteral("凭据")},
         {QStringLiteral("mvp.stream"), QStringLiteral("流代理")},

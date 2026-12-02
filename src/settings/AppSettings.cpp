@@ -54,6 +54,10 @@ const char kShortcutPrefix[] = "shortcuts/";
 const char kUpdateAutoCheck[] = "update/autoCheck";
 const char kUpdateSkippedVersion[] = "update/skippedVersion";
 const char kUpdateChannel[] = "update/channel";
+const char kWindowsFileAssociations[] = "windows/fileAssociations";
+const char kWindowsGlobalMediaKeys[] = "windows/globalMediaKeys";
+const char kWindowsTaskbarButtons[] = "windows/taskbarButtons";
+const char kWindowsJumpListRecent[] = "windows/jumpListRecent";
 const char kDefaultUpdateManifestUrl[] =
     "https://github.com/gong1-1989/MusicVideoPlayer/releases/latest/download/latest.json";
 #ifndef MVP_UPDATE_OFFICIAL_MIRROR_URL
@@ -498,6 +502,46 @@ bool removePlaybackCacheAfterDownload()
 void setRemovePlaybackCacheAfterDownload(bool enabled)
 {
     settings().setValue(QLatin1String(kRemovePlaybackCacheAfterDownload), enabled);
+}
+
+bool windowsFileAssociations()
+{
+    return settings().value(QLatin1String(kWindowsFileAssociations), false).toBool();
+}
+
+void setWindowsFileAssociations(bool enabled)
+{
+    settings().setValue(QLatin1String(kWindowsFileAssociations), enabled);
+}
+
+bool windowsGlobalMediaKeys()
+{
+    return settings().value(QLatin1String(kWindowsGlobalMediaKeys), false).toBool();
+}
+
+void setWindowsGlobalMediaKeys(bool enabled)
+{
+    settings().setValue(QLatin1String(kWindowsGlobalMediaKeys), enabled);
+}
+
+bool windowsTaskbarButtons()
+{
+    return settings().value(QLatin1String(kWindowsTaskbarButtons), true).toBool();
+}
+
+void setWindowsTaskbarButtons(bool enabled)
+{
+    settings().setValue(QLatin1String(kWindowsTaskbarButtons), enabled);
+}
+
+bool windowsJumpListRecent()
+{
+    return settings().value(QLatin1String(kWindowsJumpListRecent), true).toBool();
+}
+
+void setWindowsJumpListRecent(bool enabled)
+{
+    settings().setValue(QLatin1String(kWindowsJumpListRecent), enabled);
 }
 
 QString sourceParserCommand()

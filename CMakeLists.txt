@@ -223,6 +223,8 @@ qt_add_executable(MusicVideoPlayer WIN32
     src/app/main.cpp
     src/app/CrashReporter.h
     src/app/CrashReporter.cpp
+    src/platform/WindowsIntegration.h
+    src/platform/WindowsIntegration.cpp
     src/ui/MainWindow.h
     src/ui/MainWindow.cpp
     src/ui/MainWindow.ui
@@ -300,8 +302,8 @@ target_link_libraries(MusicVideoPlayer PRIVATE
 )
 if(WIN32)
     # 原生崩溃记录器调用 MiniDumpWriteDump；dbghelp 只给主程序，
-    # 不污染核心库和测试目标。
-    target_link_libraries(MusicVideoPlayer PRIVATE dbghelp)
+    # 不污染核心库和测试目标。Windows 外壳集成额外需要 OLE/Shell/通用控件。
+    target_link_libraries(MusicVideoPlayer PRIVATE dbghelp ole32 user32 shell32 comctl32)
 endif()
 mvp_enable_warnings(MusicVideoPlayer)
 
