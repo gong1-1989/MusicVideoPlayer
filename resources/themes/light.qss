@@ -966,25 +966,6 @@ QDialog#DownloadManagerDialog QProgressBar::chunk {
                                 stop:0 #7b5bff,
                                 stop:1 #35c2ff);
 }
-/* 下载与缓存窗口的“更多”按钮：与普通按钮保持同一套浅色质感 */
-QDialog#DownloadManagerDialog QToolButton {
-    background: rgba(255, 255, 255, 70%);
-    border: 1px solid rgba(120, 150, 255, 28%);
-    border-radius: 14px;
-    padding: 6px 12px;
-    color: #2b2b45;
-}
-QDialog#DownloadManagerDialog QToolButton:hover {
-    background: rgba(120, 150, 255, 14%);
-    border: 1px solid rgba(110, 130, 255, 50%);
-}
-QDialog#DownloadManagerDialog QToolButton:pressed {
-    background: rgba(110, 130, 255, 22%);
-}
-QDialog#DownloadManagerDialog QToolButton:disabled {
-    color: rgba(43, 43, 69, 35%);
-    border-color: rgba(120, 150, 255, 12%);
-}
 
 /* 设置页路径输入框：浅色主题跟随玻璃卡片 */
 QDialog#SettingsDialog QLineEdit {

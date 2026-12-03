@@ -21,7 +21,6 @@
 #include <QPushButton>
 #include <QShowEvent>
 #include <QTableWidget>
-#include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -76,6 +75,7 @@ CacheCenterWidget::CacheCenterWidget(DownloadController *downloads, QWidget *par
     m_table->setColumnWidth(kColumnPin, 44);
     m_table->setColumnWidth(kColumnSize, 92);
     m_table->setColumnWidth(kColumnUpdated, 150);
+    m_table->setContextMenuPolicy(Qt::CustomContextMenu);
     layout->addWidget(m_table, 1);
 
     auto *buttons = new QHBoxLayout;
@@ -83,26 +83,16 @@ CacheCenterWidget::CacheCenterWidget(DownloadController *downloads, QWidget *par
     m_export = new QPushButton(tr("转为下载"), this);
     m_pin = new QPushButton(tr("保留选中"), this);
     m_remove = new QPushButton(tr("删除选中"), this);
-    m_more = new QToolButton(this);
-    m_more->setText(tr("更多"));
-    m_more->setPopupMode(QToolButton::InstantPopup);
-
-    auto *moreMenu = new QMenu(m_more);
-    auto *refreshAction = moreMenu->addAction(tr("刷新"));
-    auto *verifyAction = moreMenu->addAction(tr("完整性校验"));
-    auto *openDirAction = moreMenu->addAction(tr("打开缓存目录"));
-    m_more->setMenu(moreMenu);
 
     buttons->addWidget(m_export);
     buttons->addWidget(m_pin);
     buttons->addWidget(m_remove);
     buttons->addStretch(1);
-    buttons->addWidget(m_more);
     layout->addLayout(buttons);
 
     auto *hint = new QLabel(
         tr("支持 Ctrl/Shift 多选。正在播放的缓存会拒绝删除；标记为“保留”的条目在清理时优先保留。"
-           "只有完整缓存可以转为下载。"),
+           "只有完整缓存可以转为下载。右键条目可校验、打开目录或删除。"),
         this);
     hint->setWordWrap(true);
     hint->setEnabled(false);
@@ -112,9 +102,70 @@ CacheCenterWidget::CacheCenterWidget(DownloadController *downloads, QWidget *par
     m_status->setWordWrap(true);
     layout->addWidget(m_status);
 
-    connect(refreshAction, &QAction::triggered, this, &CacheCenterWidget::refresh);
-    connect(verifyAction, &QAction::triggered, this, &CacheCenterWidget::verifySelected);
-    connect(openDirAction, &QAction::triggered, this, [this] {
+    connect(m_export, &QPushButton::clicked, this, &CacheCenterWidget::exportSelected);
+    connect(m_pin, &QPushButton::clicked, this, &CacheCenterWidget::togglePinSelected);
+    connect(m_remove, &QPushButton::clicked, this, &CacheCenterWidget::removeSelected);
+    connect(m_table, &QTableWidget::itemSelectionChanged, this,
+            &CacheCenterWidget::updateButtons);
+    connect(m_table, &QTableWidget::customContextMenuRequested, this,
+            &CacheCenterWidget::showContextMenu);
+
+    refresh();
+}
+
+/// @brief 缓存条目右键菜单：把原来的“更多”菜单项按上下文拆开。
+/// @note 右键未选中行时先切换选择；空白处右键清空选择，只保留刷新/全量校验/
+///       打开缓存目录，避免误删上一次选中的条目。
+void CacheCenterWidget::showContextMenu(const QPoint &pos)
+{
+    if (m_table->selectionModel() == nullptr)
+        return;
+
+    const QModelIndex clicked = m_table->indexAt(pos);
+    if (!clicked.isValid()) {
+        m_table->clearSelection();
+    } else if (!m_table->selectionModel()->isRowSelected(clicked.row(), QModelIndex())) {
+        m_table->clearSelection();
+        m_table->selectRow(clicked.row());
+    }
+
+    const QVector<int> rows = selectedRows();
+    bool anyComplete = false;
+    for (int row : rows)
+        anyComplete = anyComplete || m_entries.at(row).complete;
+
+    QMenu menu(this);
+    QAction *exportAction = menu.addAction(tr("转为下载"));
+    exportAction->setEnabled(anyComplete);
+    QAction *pinAction = menu.addAction(rows.isEmpty()
+                                            ? tr("保留选中")
+                                            : (allSelectedPinned() ? tr("取消保留")
+                                                                   : tr("保留选中")));
+    pinAction->setEnabled(!rows.isEmpty());
+    QAction *verifyAction = menu.addAction(rows.isEmpty() ? tr("完整性校验（全部）")
+                                                          : tr("完整性校验"));
+    verifyAction->setEnabled(!m_entries.isEmpty());
+    menu.addSeparator();
+    QAction *deleteAction = menu.addAction(tr("删除缓存"));
+    deleteAction->setEnabled(!rows.isEmpty());
+    menu.addSeparator();
+    QAction *openDirAction = menu.addAction(tr("打开缓存目录"));
+    QAction *refreshAction = menu.addAction(tr("刷新"));
+
+    QAction *chosen = menu.exec(m_table->viewport()->mapToGlobal(pos));
+    if (chosen == nullptr)
+        return;
+    if (chosen == exportAction) {
+        exportSelected();
+    } else if (chosen == pinAction) {
+        togglePinSelected();
+    } else if (chosen == verifyAction) {
+        verifySelected();
+    } else if (chosen == deleteAction) {
+        removeSelected();
+    } else if (chosen == refreshAction) {
+        refresh();
+    } else if (chosen == openDirAction) {
         const QString root = MediaCache::rootDir();
         if (!QDir().mkpath(root)) {
             setStatus(tr("无法创建缓存目录：%1")
@@ -122,14 +173,7 @@ CacheCenterWidget::CacheCenterWidget(DownloadController *downloads, QWidget *par
             return;
         }
         QDesktopServices::openUrl(QUrl::fromLocalFile(root));
-    });
-    connect(m_export, &QPushButton::clicked, this, &CacheCenterWidget::exportSelected);
-    connect(m_pin, &QPushButton::clicked, this, &CacheCenterWidget::togglePinSelected);
-    connect(m_remove, &QPushButton::clicked, this, &CacheCenterWidget::removeSelected);
-    connect(m_table, &QTableWidget::itemSelectionChanged, this,
-            &CacheCenterWidget::updateButtons);
-
-    refresh();
+    }
 }
 
 void CacheCenterWidget::showEvent(QShowEvent *event)

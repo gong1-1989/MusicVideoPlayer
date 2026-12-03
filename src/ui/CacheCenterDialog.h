@@ -3,6 +3,7 @@
 
 #include "cache/MediaCache.h"
 
+#include <QPoint>
 #include <QVector>
 #include <QWidget>
 
@@ -11,7 +12,6 @@ class QLabel;
 class QPushButton;
 class QShowEvent;
 class QTableWidget;
-class QToolButton;
 
 /// 缓存与内容页：展示 media-cache 的完整/未完成条目，支持多选清理、
 /// 完整性校验、置顶保留和完整缓存转下载。
@@ -45,6 +45,7 @@ private slots:
     void togglePinSelected();
     void exportSelected();
     void removeSelected();
+    void showContextMenu(const QPoint &pos);
 
 private:
     QVector<int> selectedRows() const;
@@ -61,7 +62,6 @@ private:
     QPushButton *m_pin = nullptr;
     QPushButton *m_export = nullptr;
     QPushButton *m_remove = nullptr;
-    QToolButton *m_more = nullptr;
     QVector<MediaCache::Entry> m_entries;
 };
 
