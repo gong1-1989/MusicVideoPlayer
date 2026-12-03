@@ -83,7 +83,8 @@ public:
 signals:
     void requestStarted(const QString &requestId, const MediaItem &item);
     void progressChanged(const QString &requestId, const MediaItem &item,
-                         int percent, const QString &detail);
+                         int percent, const QString &detail,
+                         qint64 received, qint64 total);
     void completed(const QString &requestId, const MediaItem &item,
                    const QString &cachePath);
     /// TracksOnly 请求的终态：两轨已完整写入 media-cache，调用方自行合成。

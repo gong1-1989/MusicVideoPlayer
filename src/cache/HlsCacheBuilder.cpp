@@ -312,6 +312,7 @@ bool HlsCacheBuilder::start(const MediaItem &item, const QUrl &sourceUrl)
     m_audioTotal = 0;
     m_lastOverallPct = -1;
     m_lastProgressMs = 0;
+    m_lastReportedReceived = -1;
 
     MVP_LOG_INFO(lcHlsCache) << "开始后台缓存 HLS：" << item.displayName()
                        << HttpClient::redactUrl(m_sourceUrl);
@@ -823,6 +824,7 @@ void HlsCacheBuilder::startDownloads()
     m_audioReceived = 0;
     m_audioTotal = 0;
     m_lastOverallPct = -1;
+    m_lastReportedReceived = -1;
 
     if (m_videoSource.isEmpty()) {
         finishFailed(tr("没有找到可下载的视频地址"));
@@ -1310,7 +1312,18 @@ void HlsCacheBuilder::emitProgress()
     } else {
         percent = m_videoPct;
     }
-    if (percent == m_lastOverallPct)
+    const qint64 receivedBytes =
+        qMax<qint64>(0, m_videoReceived) + qMax<qint64>(0, m_audioReceived);
+    qint64 totalBytes = -1;
+    if (m_hasAudio) {
+        if (m_videoTotal > 0 && m_audioTotal > 0)
+            totalBytes = m_videoTotal + m_audioTotal;
+    } else if (m_videoTotal > 0) {
+        totalBytes = m_videoTotal;
+    }
+
+    const bool bytesChanged = receivedBytes != m_lastReportedReceived;
+    if (percent == m_lastOverallPct && !bytesChanged)
         return;
 
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -1327,7 +1340,8 @@ void HlsCacheBuilder::emitProgress()
         : (percent >= 0 ? tr("视频轨 %1%").arg(percent) : tr("影视轨"));
     m_lastOverallPct = percent;
     m_lastProgressMs = now;
-    emit progressChanged(m_item, percent, detail);
+    m_lastReportedReceived = receivedBytes;
+    emit progressChanged(m_item, percent, detail, receivedBytes, totalBytes);
 }
 
 /// @brief 单条轨道下载完成：更新状态、发出进度并尝试进入转封装。
@@ -1469,7 +1483,7 @@ void HlsCacheBuilder::onRemuxFinished(bool success, const QString &outputPath,
     resetSessionState();
     MVP_LOG_INFO(lcHlsCache) << "HLS 影视缓存完成：" << item.displayName()
                        << cachePath << total << "字节";
-    emit progressChanged(item, 100, tr("影视缓存完成"));
+    emit progressChanged(item, 100, tr("影视缓存完成"), total, total);
     emit completed(item, cachePath);
 }
 

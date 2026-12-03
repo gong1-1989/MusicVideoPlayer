@@ -220,10 +220,11 @@ void HlsCacheCoordinator::attachBuilder(const Request &request)
     };
 
     connect(m_builder, &HlsCacheBuilder::progressChanged, this,
-            [this, current](const MediaItem &item, int percent, const QString &detail) {
+            [this, current](const MediaItem &item, int percent, const QString &detail,
+                            qint64 received, qint64 total) {
                 if (!current())
                     return;
-                emit progressChanged(m_active->id, item, percent, detail);
+                emit progressChanged(m_active->id, item, percent, detail, received, total);
             });
     connect(m_builder, &HlsCacheBuilder::completed, this,
             [this, current](const MediaItem &item, const QString &cachePath) {

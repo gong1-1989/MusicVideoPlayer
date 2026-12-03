@@ -105,7 +105,8 @@ signals:
     /// “强制下载当前分片”入口，而不是把无结束标记的任务直接判成不可下载。
     void snapshotUnsupported(const MediaItem &item, const QString &message);
     /// 后台缓存进度，供状态栏展示；percent 为 -1 表示总长未知。
-    void progressChanged(const MediaItem &item, int percent, const QString &detail);
+    void progressChanged(const MediaItem &item, int percent, const QString &detail,
+                         qint64 received, qint64 total);
 
 private:
     enum class Stage {
@@ -257,6 +258,9 @@ private:
     bool m_audioDone = false;
     bool m_subtitleDone = false;
     int m_videoPct = -1;
+    /// 上次实际发给界面的累计字节；百分比没变但字节在涨时仍要发，
+    /// 否则下载列表的速度采样永远拿不到新样本。
+    qint64 m_lastReportedReceived = -1;
     int m_audioPct = -1;
     /// 双轨总进度按字节加权，避免短视频轨先下完就把整体拉到 50% 的假象。
     qint64 m_videoReceived = 0;

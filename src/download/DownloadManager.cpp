@@ -100,9 +100,23 @@ DownloadManager::DownloadManager(HttpClient *http, QObject *parent,
         m_ownedHlsCoordinator = new HlsCacheCoordinator(http, this);
         m_hlsCoordinator = m_ownedHlsCoordinator;
     }
+    connect(m_hlsCoordinator, &HlsCacheCoordinator::requestStarted, this,
+            [this](const QString &requestId, const MediaItem &) {
+                if (!m_hlsRequests.contains(requestId))
+                    return;
+                const int index = indexOf(requestId);
+                if (index < 0)
+                    return;
+                DownloadJob &job = m_jobs[index];
+                // 协调器只有一个 HLS 缓存活动槽位；队列里的任务此前显示
+                // “正在下载”会让人误以为十个任务在并发，实际只有一个在跑。
+                job.status = DownloadJob::Status::Downloading;
+                job.message = tr("正在下载影视轨");
+                scheduleNotify();
+            });
     connect(m_hlsCoordinator, &HlsCacheCoordinator::progressChanged, this,
             [this](const QString &requestId, const MediaItem &, int percent,
-                   const QString &detail) {
+                   const QString &detail, qint64 received, qint64 total) {
                 if (!m_hlsRequests.contains(requestId))
                     return;
                 const int index = indexOf(requestId);
@@ -110,6 +124,16 @@ DownloadManager::DownloadManager(HttpClient *http, QObject *parent,
                     return;
                 DownloadJob &job = m_jobs[index];
                 job.cachePercent = percent;
+                // 缓存链路不经过 DownloadTask，字节数必须由这里回填；
+                // 否则界面只能看到百分比在涨，速度永远是 0 B/s。
+                // 100% 后已进入转封装，不再按末次文件大小制造速度尖峰。
+                if (percent < 100) {
+                    job.bytesReceived = qMax<qint64>(0, received);
+                    job.bytesTotal = total > 0 ? total : -1;
+                } else {
+                    job.bytesReceived = 0;
+                    job.bytesTotal = -1;
+                }
                 // 统一状态以“正在下载”开头；缓存链路只额外说明当前轨道，
                 // 不再把内部链路名“影视缓存”暴露给下载列表。轨道都到 100%
                 // 时立刻切到合成阶段，避免闪现“影视缓存完成”这类中间词。
@@ -2223,7 +2247,8 @@ void DownloadManager::startCacheBackedJob(const QString &id)
 
     job.status = DownloadJob::Status::Downloading;
     job.cachePercent = 0;
-    job.message = tr("正在下载影视轨");
+    // HLS 缓存协调器严格串行：先显示排队，等 requestStarted 才切到下载中。
+    job.message = tr("排队中：等待影视缓存空闲");
     job.cacheVideoPath.clear();
     job.cacheAudioPath.clear();
     job.cacheHasAudio = false;
