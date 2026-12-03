@@ -14,7 +14,6 @@
 #include "platform/WindowsIntegration.h"
 #include "settings/AppShortcuts.h"
 #include "settings/AppSettings.h"
-#include "ui/CacheCenterDialog.h"
 #include "ui/DiagnosticsDialog.h"
 #include "ui/LineCenterDialog.h"
 #include "ui/DownloadController.h"
@@ -449,9 +448,7 @@ MainWindow::MainWindow(QWidget *parent)
     UiIcons::apply(ui->btn_fullscreen, QStringLiteral("fullscreen"),
                    tr("全屏 / 退出全屏"), 20);
     UiIcons::apply(ui->btn_downloads, QStringLiteral("downloads"),
-                   tr("下载任务"), 20);
-    UiIcons::apply(ui->btn_cache, QStringLiteral("cache"),
-                   tr("缓存与内容中心"), 20);
+                   tr("下载与缓存"), 20);
     UiIcons::apply(ui->btn_lines, QStringLiteral("lines"),
                    tr("线路中心（播放前选线）"), 20);
     UiIcons::apply(ui->btn_diagnostics, QStringLiteral("diagnostics"),
@@ -468,9 +465,7 @@ MainWindow::MainWindow(QWidget *parent)
                 UiIcons::apply(ui->btn_fullscreen, QStringLiteral("fullscreen"),
                                tr("全屏 / 退出全屏"), 20);
                 UiIcons::apply(ui->btn_downloads, QStringLiteral("downloads"),
-                               tr("下载任务"), 20);
-                UiIcons::apply(ui->btn_cache, QStringLiteral("cache"),
-                               tr("缓存与内容中心"), 20);
+                               tr("下载与缓存"), 20);
                 UiIcons::apply(ui->btn_lines, QStringLiteral("lines"),
                                tr("线路中心（播放前选线）"), 20);
                 UiIcons::apply(ui->btn_diagnostics, QStringLiteral("diagnostics"),
@@ -738,9 +733,7 @@ void MainWindow::updateShortcutTooltips()
             withKey(tr("全屏 / 退出全屏"), QStringLiteral("fullscreen")));
     if (ui->btn_downloads != nullptr)
         ui->btn_downloads->setToolTip(
-            withKey(tr("下载任务"), QStringLiteral("downloads")));
-    if (ui->btn_cache != nullptr)
-        ui->btn_cache->setToolTip(tr("缓存与内容中心"));
+            withKey(tr("下载与缓存"), QStringLiteral("downloads")));
     if (ui->btn_lines != nullptr)
         ui->btn_lines->setToolTip(tr("线路中心（播放前选线）"));
     if (ui->btn_diagnostics != nullptr)
@@ -785,25 +778,6 @@ void MainWindow::openDiagnostics()
     }
 
     auto *dialog = new DiagnosticsDialog(m_player, this);
-    dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setModal(false);
-    dialog->show();
-    dialog->raise();
-    dialog->activateWindow();
-}
-
-/// @brief 打开缓存与内容中心；非模态，重复点击只前置已有窗口。
-void MainWindow::openCacheCenter()
-{
-    if (auto *existing =
-            findChild<CacheCenterDialog *>(QString(), Qt::FindDirectChildrenOnly)) {
-        existing->show();
-        existing->raise();
-        existing->activateWindow();
-        return;
-    }
-
-    auto *dialog = new CacheCenterDialog(m_downloads, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setModal(false);
     dialog->show();
@@ -876,11 +850,6 @@ void MainWindow::on_btn_downloads_clicked()
 {
     if (m_downloads != nullptr)
         m_downloads->openManager();
-}
-
-void MainWindow::on_btn_cache_clicked()
-{
-    openCacheCenter();
 }
 
 void MainWindow::on_btn_lines_clicked()

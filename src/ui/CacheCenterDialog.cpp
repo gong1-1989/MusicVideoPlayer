@@ -1,26 +1,27 @@
 /// @file CacheCenterDialog.cpp
-/// @brief 缓存与内容中心：只读扫描 media-cache，提供多选清理、校验、置顶与转下载。
+/// @brief 缓存与内容页：只读扫描 media-cache，提供多选清理、校验、置顶与转下载。
 #include "ui/CacheCenterDialog.h"
 
 #include "ui/DownloadController.h"
-#include "ui/ThemeManager.h"
 #include "util/Logging.h"
 
+#include <QAction>
 #include <QColor>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
-#include <QFont>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QItemSelection>
 #include <QItemSelectionModel>
 #include <QLabel>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QShowEvent>
 #include <QTableWidget>
+#include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -43,27 +44,16 @@ QTableWidgetItem *readOnlyItem(const QString &text)
 }
 } // namespace
 
-CacheCenterDialog::CacheCenterDialog(DownloadController *downloads, QWidget *parent)
-    : QDialog(parent), m_downloads(downloads)
+CacheCenterWidget::CacheCenterWidget(DownloadController *downloads, QWidget *parent)
+    : QWidget(parent), m_downloads(downloads)
 {
-    setObjectName(QStringLiteral("CacheCenterDialog"));
-    setWindowTitle(tr("缓存与内容中心"));
-    setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-    // 独立窗口不会随主窗口自动获得深色标题栏；显式应用后
-    // 非客户区与暗色内容面板一致，避免顶部出现一条白边。
-    ThemeManager::instance().applyWindowChrome(this);
-    resize(980, 560);
+    // 作为“下载与缓存”窗口内的页签存在，不再单独设置窗口标题和主题边框；
+    // 外层窗口已负责非客户区主题，这里只保留内容区。
+    setObjectName(QStringLiteral("CacheCenterWidget"));
 
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(16, 16, 16, 16);
-    layout->setSpacing(10);
-
-    auto *title = new QLabel(tr("缓存与内容中心"), this);
-    QFont titleFont = title->font();
-    titleFont.setBold(true);
-    titleFont.setPointSize(titleFont.pointSize() + 2);
-    title->setFont(titleFont);
-    layout->addWidget(title);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(8);
 
     m_summary = new QLabel(this);
     m_summary->setWordWrap(true);
@@ -90,21 +80,24 @@ CacheCenterDialog::CacheCenterDialog(DownloadController *downloads, QWidget *par
 
     auto *buttons = new QHBoxLayout;
     buttons->setSpacing(8);
-    m_refresh = new QPushButton(tr("刷新"), this);
-    m_verify = new QPushButton(tr("完整性校验"), this);
-    m_pin = new QPushButton(tr("保留选中"), this);
-    m_unpin = new QPushButton(tr("取消保留"), this);
     m_export = new QPushButton(tr("转为下载"), this);
+    m_pin = new QPushButton(tr("保留选中"), this);
     m_remove = new QPushButton(tr("删除选中"), this);
-    m_openDir = new QPushButton(tr("打开缓存目录"), this);
-    buttons->addWidget(m_refresh);
-    buttons->addWidget(m_verify);
-    buttons->addWidget(m_pin);
-    buttons->addWidget(m_unpin);
+    m_more = new QToolButton(this);
+    m_more->setText(tr("更多"));
+    m_more->setPopupMode(QToolButton::InstantPopup);
+
+    auto *moreMenu = new QMenu(m_more);
+    auto *refreshAction = moreMenu->addAction(tr("刷新"));
+    auto *verifyAction = moreMenu->addAction(tr("完整性校验"));
+    auto *openDirAction = moreMenu->addAction(tr("打开缓存目录"));
+    m_more->setMenu(moreMenu);
+
     buttons->addWidget(m_export);
+    buttons->addWidget(m_pin);
     buttons->addWidget(m_remove);
     buttons->addStretch(1);
-    buttons->addWidget(m_openDir);
+    buttons->addWidget(m_more);
     layout->addLayout(buttons);
 
     auto *hint = new QLabel(
@@ -119,25 +112,34 @@ CacheCenterDialog::CacheCenterDialog(DownloadController *downloads, QWidget *par
     m_status->setWordWrap(true);
     layout->addWidget(m_status);
 
-    connect(m_refresh, &QPushButton::clicked, this, &CacheCenterDialog::refresh);
-    connect(m_verify, &QPushButton::clicked, this, &CacheCenterDialog::verifySelected);
-    connect(m_pin, &QPushButton::clicked, this, &CacheCenterDialog::pinSelected);
-    connect(m_unpin, &QPushButton::clicked, this, &CacheCenterDialog::unpinSelected);
-    connect(m_export, &QPushButton::clicked, this, &CacheCenterDialog::exportSelected);
-    connect(m_remove, &QPushButton::clicked, this, &CacheCenterDialog::removeSelected);
-    connect(m_openDir, &QPushButton::clicked, this, &CacheCenterDialog::openCacheDirectory);
+    connect(refreshAction, &QAction::triggered, this, &CacheCenterWidget::refresh);
+    connect(verifyAction, &QAction::triggered, this, &CacheCenterWidget::verifySelected);
+    connect(openDirAction, &QAction::triggered, this, [this] {
+        const QString root = MediaCache::rootDir();
+        if (!QDir().mkpath(root)) {
+            setStatus(tr("无法创建缓存目录：%1")
+                          .arg(QDir::toNativeSeparators(root)), true);
+            return;
+        }
+        QDesktopServices::openUrl(QUrl::fromLocalFile(root));
+    });
+    connect(m_export, &QPushButton::clicked, this, &CacheCenterWidget::exportSelected);
+    connect(m_pin, &QPushButton::clicked, this, &CacheCenterWidget::togglePinSelected);
+    connect(m_remove, &QPushButton::clicked, this, &CacheCenterWidget::removeSelected);
+    connect(m_table, &QTableWidget::itemSelectionChanged, this,
+            &CacheCenterWidget::updateButtons);
 
     refresh();
 }
 
-void CacheCenterDialog::showEvent(QShowEvent *event)
+void CacheCenterWidget::showEvent(QShowEvent *event)
 {
-    QDialog::showEvent(event);
+    QWidget::showEvent(event);
     refresh();
 }
 
 /// @brief 重新扫描缓存并保留当前选中路径，避免刷新后选择跳走。
-void CacheCenterDialog::refresh()
+void CacheCenterWidget::refresh()
 {
     QStringList selectedPaths;
     for (int row : selectedRows())
@@ -215,9 +217,12 @@ void CacheCenterDialog::refresh()
     MVP_LOG_DEBUG(lcApp) << "缓存中心刷新" << m_entries.size() << totalBytes;
     if (m_entries.isEmpty())
         setStatus(tr("缓存目录为空：%1").arg(QDir::toNativeSeparators(MediaCache::rootDir())));
+
+    updateButtons();
+    emit entriesChanged(m_entries.size());
 }
 
-QVector<int> CacheCenterDialog::selectedRows() const
+QVector<int> CacheCenterWidget::selectedRows() const
 {
     QVector<int> rows;
     if (m_table->selectionModel() == nullptr)
@@ -232,10 +237,34 @@ QVector<int> CacheCenterDialog::selectedRows() const
     return rows;
 }
 
+bool CacheCenterWidget::allSelectedPinned() const
+{
+    const QVector<int> rows = selectedRows();
+    if (rows.isEmpty())
+        return false;
+    for (int row : rows) {
+        if (!m_entries.at(row).pinned)
+            return false;
+    }
+    return true;
+}
+
+void CacheCenterWidget::updateButtons()
+{
+    const QVector<int> rows = selectedRows();
+    bool anyComplete = false;
+    for (int row : rows)
+        anyComplete = anyComplete || m_entries.at(row).complete;
+    m_export->setEnabled(anyComplete);
+    m_remove->setEnabled(!rows.isEmpty());
+    m_pin->setEnabled(!rows.isEmpty());
+    m_pin->setText(allSelectedPinned() ? tr("取消保留") : tr("保留选中"));
+}
+
 /// @brief 选中行（无选中时校验全部）：只比较正文实际大小与旁车记录总长。
 /// @note 不计算内容哈希：完整缓存是播放器正在读的媒体文件，整段哈希会造成
 ///       明显 I/O 抖动；大小和元数据一致性已能识别截断/半成品/缺正文。
-void CacheCenterDialog::verifySelected()
+void CacheCenterWidget::verifySelected()
 {
     QVector<int> rows = selectedRows();
     const bool all = rows.isEmpty();
@@ -283,52 +312,31 @@ void CacheCenterDialog::verifySelected()
     setStatus(message, damagedCount + missingCount > 0);
 }
 
-void CacheCenterDialog::pinSelected()
+/// @brief 保留/取消保留合并为一个按钮：全选已保留时执行取消。
+void CacheCenterWidget::togglePinSelected()
 {
     const QVector<int> rows = selectedRows();
     if (rows.isEmpty()) {
         setStatus(tr("请先选择要保留的条目。"), true);
         return;
     }
+    const bool pin = !allSelectedPinned();
     int changed = 0;
     int failed = 0;
     for (int row : rows) {
-        if (MediaCache::setPinned(m_entries.at(row).bodyPath, true))
+        if (MediaCache::setPinned(m_entries.at(row).bodyPath, pin))
             ++changed;
         else
             ++failed;
     }
     refresh();
-    setStatus(tr("已保留 %1 个条目%2。")
-                  .arg(changed)
-                  .arg(failed > 0 ? tr("，%1 个写入失败").arg(failed) : QString()),
+    setStatus((pin ? tr("已保留 %1 个条目") : tr("已取消保留 %1 个条目")).arg(changed)
+                  + (failed > 0 ? tr("，%1 个写入失败").arg(failed) : QString()),
               failed > 0);
-    MVP_LOG_INFO(lcApp) << "缓存中心保留条目" << changed << failed;
+    MVP_LOG_INFO(lcApp) << "缓存中心保留条目" << pin << changed << failed;
 }
 
-void CacheCenterDialog::unpinSelected()
-{
-    const QVector<int> rows = selectedRows();
-    if (rows.isEmpty()) {
-        setStatus(tr("请先选择要取消保留的条目。"), true);
-        return;
-    }
-    int changed = 0;
-    int failed = 0;
-    for (int row : rows) {
-        if (MediaCache::setPinned(m_entries.at(row).bodyPath, false))
-            ++changed;
-        else
-            ++failed;
-    }
-    refresh();
-    setStatus(tr("已取消保留 %1 个条目%2。")
-                  .arg(changed)
-                  .arg(failed > 0 ? tr("，%1 个写入失败").arg(failed) : QString()),
-              failed > 0);
-}
-
-void CacheCenterDialog::exportSelected()
+void CacheCenterWidget::exportSelected()
 {
     const QVector<int> rows = selectedRows();
     if (rows.isEmpty()) {
@@ -362,7 +370,7 @@ void CacheCenterDialog::exportSelected()
     MVP_LOG_INFO(lcApp) << "缓存中心转下载" << okCount << errors.size();
 }
 
-void CacheCenterDialog::removeSelected()
+void CacheCenterWidget::removeSelected()
 {
     const QVector<int> rows = selectedRows();
     if (rows.isEmpty()) {
@@ -419,24 +427,14 @@ void CacheCenterDialog::removeSelected()
                         << failed.size();
 }
 
-void CacheCenterDialog::openCacheDirectory()
-{
-    const QString root = MediaCache::rootDir();
-    if (!QDir().mkpath(root)) {
-        setStatus(tr("无法创建缓存目录：%1").arg(QDir::toNativeSeparators(root)), true);
-        return;
-    }
-    QDesktopServices::openUrl(QUrl::fromLocalFile(root));
-}
-
-void CacheCenterDialog::setStatus(const QString &text, bool warning)
+void CacheCenterWidget::setStatus(const QString &text, bool warning)
 {
     m_status->setText(text);
     m_status->setStyleSheet(warning ? QStringLiteral("color:#e06c75;")
                                     : QString());
 }
 
-QString CacheCenterDialog::statusText(const MediaCache::Entry &entry)
+QString CacheCenterWidget::statusText(const MediaCache::Entry &entry)
 {
     QString status;
     if (entry.active)
@@ -452,7 +450,7 @@ QString CacheCenterDialog::statusText(const MediaCache::Entry &entry)
     return status;
 }
 
-QString CacheCenterDialog::formatBytes(qint64 bytes)
+QString CacheCenterWidget::formatBytes(qint64 bytes)
 {
     constexpr qint64 kb = 1024;
     constexpr qint64 mb = kb * 1024;
@@ -466,7 +464,7 @@ QString CacheCenterDialog::formatBytes(qint64 bytes)
     return tr("%1 B").arg(bytes);
 }
 
-QString CacheCenterDialog::formatTime(qint64 ms)
+QString CacheCenterWidget::formatTime(qint64 ms)
 {
     if (ms <= 0)
         return QStringLiteral("-");

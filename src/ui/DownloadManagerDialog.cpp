@@ -1,11 +1,12 @@
 /// @file DownloadManagerDialog.cpp
-/// @brief 下载管理器窗口的数据绑定、分组展示、批量操作与队列拖拽实现。
+/// @brief “下载与缓存”窗口的数据绑定、双页签、批量操作与队列拖拽实现。
 #include "ui/DownloadManagerDialog.h"
 #include "ui_DownloadManagerDialog.h"
 
 #include "download/DownloadManager.h"
 #include "download/MediaRemux.h"
 #include "settings/AppSettings.h"
+#include "ui/CacheCenterDialog.h"
 #include "ui/ThemeManager.h"
 #include "util/Logging.h"
 
@@ -35,6 +36,8 @@
 #include <QPushButton>
 #include <QShowEvent>
 #include <QSignalBlocker>
+#include <QTabWidget>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QUrl>
@@ -88,14 +91,17 @@ QString speedText(qint64 bytesPerSecond)
 
 } // namespace
 
-/// @brief 构建下载管理器窗口并连接 DownloadManager 的变更信号。
-DownloadManagerDialog::DownloadManagerDialog(DownloadManager *manager, QWidget *parent)
+/// @brief 构建“下载与缓存”窗口，并把缓存内容页嵌入第二个页签。
+DownloadManagerDialog::DownloadManagerDialog(DownloadManager *manager,
+                                             DownloadController *downloads,
+                                             QWidget *parent)
     : QDialog(parent)
     , m_manager(manager)
     , ui(new Ui::DownloadManagerDialog)
 {
-    MVP_LOG_INFO(lcDownloadManagerDialog) << "初始化下载管理器窗口";
+    MVP_LOG_INFO(lcDownloadManagerDialog) << "初始化下载与缓存窗口";
     ui->setupUi(this);
+    m_tabs = ui->tab_main;
     m_tree = ui->downloadManagerTree;
     // 下载列表是两级的“分组 + 任务”，但不需要树干分支列：Windows 上
     // QTreeWidget 即使行内没有箭头，也会在每行左侧保留 branch/indent 区域，
@@ -117,12 +123,9 @@ DownloadManagerDialog::DownloadManagerDialog(DownloadManager *manager, QWidget *
                              tr("大小"), tr("保存位置")});
     m_summary = ui->label_downloadSummary;
     m_statusLabel = ui->label_downloadStatus;
-    m_openFile = ui->btn_openFile;
-    m_openFolder = ui->btn_openFolder;
-    m_retry = ui->btn_retry;
-    m_pause = ui->btn_pause;
+    m_primary = ui->btn_primaryAction;
     m_remove = ui->btn_downloadRemove;
-    m_clearCompleted = ui->btn_clearCompleted;
+    m_more = ui->btn_moreActions;
 
     QFont titleFont = ui->downloadManagerTitle->font();
     titleFont.setPointSize(titleFont.pointSize() + 3);
@@ -156,12 +159,14 @@ DownloadManagerDialog::DownloadManagerDialog(DownloadManager *manager, QWidget *
         baseHint
         + tr("支持 Ctrl/Shift 多选和拖拽排队；下载中可暂停并保留进度，“停止选中”会删除未完成部分。"));
 
-    // 在按钮行上方插入限速工具栏；不改 .ui 的既有按钮命名，避免
-    // 生成头文件与现有初始化逻辑大面积变动。
-    auto *extra = new QHBoxLayout;
-    extra->setSpacing(8);
-    auto *speedLabel = new QLabel(tr("全局限速"), this);
-    m_speedCombo = new QComboBox(this);
+    // 页签二承载原来的“缓存与内容中心”，只共用窗口入口和主题，
+    // 不改缓存条目的列和操作语义。
+    m_cachePage = new CacheCenterWidget(downloads, this);
+    ui->layout_cachePage->addWidget(m_cachePage);
+    connect(m_cachePage, &CacheCenterWidget::entriesChanged, this,
+            &DownloadManagerDialog::updateTabLabels);
+
+    m_speedCombo = ui->combo_speed;
     m_speedCombo->setMinimumWidth(110);
     struct SpeedOption {
         QString label;
@@ -195,15 +200,6 @@ DownloadManagerDialog::DownloadManagerDialog(DownloadManager *manager, QWidget *
         savedIndex = 0;
     m_speedCombo->setCurrentIndex(savedIndex);
 
-    m_resume = new QPushButton(tr("继续选中"), this);
-    extra->addWidget(speedLabel);
-    extra->addWidget(m_speedCombo);
-    extra->addSpacing(10);
-    extra->addWidget(m_resume);
-    extra->addStretch(1);
-    const int buttonsIndex = ui->layout_downloadRoot->indexOf(ui->layout_downloadButtons);
-    ui->layout_downloadRoot->insertLayout(qMax(0, buttonsIndex), extra);
-
     connect(m_speedCombo, &QComboBox::currentIndexChanged, this, [this](int index) {
         if (m_manager == nullptr || index < 0)
             return;
@@ -212,26 +208,42 @@ DownloadManagerDialog::DownloadManagerDialog(DownloadManager *manager, QWidget *
         AppSettings::setDownloadSpeedLimitKBps(int(qBound<qint64>(0, bps / 1024,
                                                                   qint64(1048576))));
     });
-    connect(m_resume, &QPushButton::clicked, this,
-            &DownloadManagerDialog::resumeSelected);
+
+    // 下载页底部只留“当前最可能用到的动作 + 危险动作 + 更多”，
+    // 打开文件/目录、清空已完成等低频操作收进菜单，避免按钮铺满一行。
+    auto *moreMenu = new QMenu(m_more);
+    m_openFileAction = moreMenu->addAction(tr("打开文件"));
+    m_openFolderAction = moreMenu->addAction(tr("打开目录"));
+    moreMenu->addSeparator();
+    m_retryAction = moreMenu->addAction(tr("重试失败"));
+    m_clearCompletedAction = moreMenu->addAction(tr("清空已完成"));
+    moreMenu->addSeparator();
+    auto *closeAction = moreMenu->addAction(tr("关闭"));
+    m_more->setMenu(moreMenu);
+
+    connect(m_primary, &QPushButton::clicked, this,
+            &DownloadManagerDialog::handlePrimaryAction);
+    connect(m_remove, &QPushButton::clicked, this,
+            &DownloadManagerDialog::removeSelected);
+    connect(m_openFileAction, &QAction::triggered, this,
+            &DownloadManagerDialog::openSelectedFile);
+    connect(m_openFolderAction, &QAction::triggered, this,
+            &DownloadManagerDialog::openSelectedFolder);
+    connect(m_retryAction, &QAction::triggered, this,
+            &DownloadManagerDialog::retrySelected);
+    connect(m_clearCompletedAction, &QAction::triggered, this,
+            &DownloadManagerDialog::clearCompleted);
+    connect(closeAction, &QAction::triggered, this, &QDialog::close);
 
     connect(m_tree, &QTreeWidget::itemSelectionChanged, this,
             &DownloadManagerDialog::updateButtons);
     connect(m_tree, &QTreeWidget::customContextMenuRequested, this,
             &DownloadManagerDialog::showContextMenu);
-    connect(m_openFile, &QPushButton::clicked, this,
-            &DownloadManagerDialog::openSelectedFile);
-    connect(m_openFolder, &QPushButton::clicked, this,
-            &DownloadManagerDialog::openSelectedFolder);
-    connect(m_retry, &QPushButton::clicked, this,
-            &DownloadManagerDialog::retrySelected);
-    connect(m_pause, &QPushButton::clicked, this,
-            &DownloadManagerDialog::pauseSelected);
-    connect(m_remove, &QPushButton::clicked, this,
-            &DownloadManagerDialog::removeSelected);
-    connect(m_clearCompleted, &QPushButton::clicked, this,
-            &DownloadManagerDialog::clearCompleted);
-    connect(ui->btn_close, &QPushButton::clicked, this, &QDialog::close);
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
+        if (index == 1 && m_cachePage != nullptr)
+            m_cachePage->refresh();
+        updateTabLabels();
+    });
 
     if (m_manager != nullptr) {
         connect(m_manager, &DownloadManager::jobsChanged, this, [this] {
@@ -291,6 +303,8 @@ void DownloadManagerDialog::showEvent(QShowEvent *event)
 {
     QDialog::showEvent(event);
     ThemeManager::instance().applyWindowChrome(this);
+    if (m_cachePage != nullptr && m_tabs != nullptr && m_tabs->currentIndex() == 1)
+        m_cachePage->refresh();
 }
 
 void DownloadManagerDialog::setStatusMessage(const QString &text)
@@ -419,6 +433,7 @@ void DownloadManagerDialog::rebuild()
     }
 
     updateButtons();
+    updateTabLabels();
 }
 
 /// @brief 按当前选中集合启用按钮；多选时批量操作。
@@ -428,7 +443,6 @@ void DownloadManagerDialog::updateButtons()
     bool anyDownloading = false;
     bool anyPaused = false;
     bool anyFailed = false;
-    bool anyCompleted = false;
     bool allCompleted = !ids.isEmpty();
     for (const QString &id : ids) {
         const DownloadJob *job = jobById(id);
@@ -437,20 +451,18 @@ void DownloadManagerDialog::updateButtons()
         anyDownloading = anyDownloading || job->status == DownloadJob::Status::Downloading;
         anyPaused = anyPaused || job->status == DownloadJob::Status::Paused;
         anyFailed = anyFailed || job->status == DownloadJob::Status::Failed;
-        anyCompleted = anyCompleted || job->status == DownloadJob::Status::Completed;
         allCompleted = allCompleted && job->status == DownloadJob::Status::Completed;
     }
 
     const bool single = ids.size() == 1;
     const DownloadJob *job = single ? jobById(ids.first()) : nullptr;
-    m_openFile->setEnabled(job != nullptr
-                           && job->status == DownloadJob::Status::Completed
-                           && QFileInfo::exists(job->filePath));
-    m_openFolder->setEnabled(job != nullptr && !job->filePath.isEmpty());
-    m_retry->setEnabled(anyFailed);
-    m_pause->setEnabled(anyDownloading);
-    m_resume->setEnabled(anyPaused);
-    m_pause->setText(ids.size() > 1 ? tr("暂停选中") : tr("暂停下载"));
+    const bool fileExists = job != nullptr
+        && job->status == DownloadJob::Status::Completed
+        && QFileInfo::exists(job->filePath);
+
+    m_openFileAction->setEnabled(fileExists);
+    m_openFolderAction->setEnabled(job != nullptr && !job->filePath.isEmpty());
+    m_retryAction->setEnabled(anyFailed);
     m_remove->setEnabled(!ids.isEmpty());
     m_remove->setText(allCompleted ? tr("移除记录") : tr("停止选中"));
 
@@ -461,8 +473,75 @@ void DownloadManagerDialog::updateButtons()
             break;
         }
     }
-    m_clearCompleted->setEnabled(hasCompleted);
-    Q_UNUSED(anyCompleted)
+    m_clearCompletedAction->setEnabled(hasCompleted);
+
+    // 主按钮只呈现当前选区最可能执行的一个动作；其余批量操作仍在右键菜单，
+    // 低频入口在“更多”里，避免同一行堆十几个按钮。
+    m_primaryAction = PrimaryAction::None;
+    m_primary->setEnabled(false);
+    m_primary->setText(tr("选择任务"));
+    if (anyFailed) {
+        m_primaryAction = PrimaryAction::RetryFailed;
+        m_primary->setText(tr("重试失败"));
+        m_primary->setEnabled(true);
+    } else if (anyDownloading) {
+        m_primaryAction = PrimaryAction::Pause;
+        m_primary->setText(ids.size() > 1 ? tr("暂停选中") : tr("暂停下载"));
+        m_primary->setEnabled(true);
+    } else if (anyPaused) {
+        m_primaryAction = PrimaryAction::Resume;
+        m_primary->setText(tr("继续选中"));
+        m_primary->setEnabled(true);
+    } else if (fileExists) {
+        m_primaryAction = PrimaryAction::OpenFile;
+        m_primary->setText(tr("打开文件"));
+        m_primary->setEnabled(true);
+    } else if (job != nullptr && job->status == DownloadJob::Status::Completed) {
+        m_primaryAction = PrimaryAction::OpenFolder;
+        m_primary->setText(tr("打开目录"));
+        m_primary->setEnabled(true);
+    }
+}
+
+/// @brief 更新两个页签上的实时计数。
+void DownloadManagerDialog::updateTabLabels()
+{
+    if (m_tabs == nullptr)
+        return;
+    int unfinished = 0;
+    if (m_manager != nullptr) {
+        for (const DownloadJob &job : m_manager->jobs()) {
+            if (job.status != DownloadJob::Status::Completed)
+                ++unfinished;
+        }
+    }
+    m_tabs->setTabText(0, tr("下载任务 (%1)").arg(unfinished));
+    const int cacheEntries = m_cachePage != nullptr ? m_cachePage->entryCount() : 0;
+    m_tabs->setTabText(1, tr("缓存内容 (%1)").arg(cacheEntries));
+}
+
+/// @brief 执行底部主按钮当前对应的动作。
+void DownloadManagerDialog::handlePrimaryAction()
+{
+    switch (m_primaryAction) {
+    case PrimaryAction::RetryFailed:
+        retrySelected();
+        break;
+    case PrimaryAction::Pause:
+        pauseSelected();
+        break;
+    case PrimaryAction::Resume:
+        resumeSelected();
+        break;
+    case PrimaryAction::OpenFile:
+        openSelectedFile();
+        break;
+    case PrimaryAction::OpenFolder:
+        openSelectedFolder();
+        break;
+    case PrimaryAction::None:
+        break;
+    }
 }
 
 QStringList DownloadManagerDialog::selectedIds() const

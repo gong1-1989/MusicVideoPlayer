@@ -9,11 +9,16 @@
 #include <QSet>
 #include <QStringList>
 
+class CacheCenterWidget;
+class DownloadController;
 class DownloadManager;
+class QAction;
 class QComboBox;
 class QLabel;
 class QPushButton;
 class QShowEvent;
+class QTabWidget;
+class QToolButton;
 class QTreeWidget;
 class QTreeWidgetItem;
 
@@ -23,15 +28,17 @@ class DownloadManagerDialog;
 }
 QT_END_NAMESPACE
 
-/// 下载管理器窗口：上半区是正在下载/暂停/失败任务，下半区是已完成历史。
-/// 非模态窗口，下载过程中可以继续用播放器；任务状态变化时自动刷新。
-/// 支持多选、批量暂停/继续/移除、拖拽调整队列顺序和全局限速。
+/// 下载与缓存窗口：第一页是正在下载/暂停/失败任务，第二页是 media-cache
+/// 内容；非模态，下载过程中可以继续用播放器。两个页签共用同一套主题和
+/// 窗口入口，但各自保留独立的列与操作语义。
 class DownloadManagerDialog : public QDialog
 {
     Q_OBJECT
 
 public:
-    explicit DownloadManagerDialog(DownloadManager *manager, QWidget *parent = nullptr);
+    explicit DownloadManagerDialog(DownloadManager *manager,
+                                   DownloadController *downloads,
+                                   QWidget *parent = nullptr);
     ~DownloadManagerDialog() override;
     /// 下载入队、完成、失败等过程提示在下载管理器内显示。
     void setStatusMessage(const QString &text);
@@ -41,9 +48,20 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    enum class PrimaryAction {
+        None,
+        RetryFailed,
+        Pause,
+        Resume,
+        OpenFile,
+        OpenFolder,
+    };
+
     void applyHeaderStyle();
     void rebuild();
     void updateButtons();
+    void updateTabLabels();
+    void handlePrimaryAction();
     const DownloadJob *selectedJob() const;
     const DownloadJob *jobById(const QString &id) const;
     QStringList selectedIds() const;
@@ -63,17 +81,20 @@ private:
 
     DownloadManager *m_manager = nullptr;
     Ui::DownloadManagerDialog *ui;
+    QTabWidget *m_tabs = nullptr;
+    CacheCenterWidget *m_cachePage = nullptr;
     QTreeWidget *m_tree = nullptr;
     QLabel *m_summary = nullptr;
     QLabel *m_statusLabel = nullptr;
-    QPushButton *m_openFile = nullptr;
-    QPushButton *m_openFolder = nullptr;
-    QPushButton *m_retry = nullptr;
-    QPushButton *m_pause = nullptr;
-    QPushButton *m_resume = nullptr;
+    QPushButton *m_primary = nullptr;
     QPushButton *m_remove = nullptr;
-    QPushButton *m_clearCompleted = nullptr;
+    QToolButton *m_more = nullptr;
+    QAction *m_openFileAction = nullptr;
+    QAction *m_openFolderAction = nullptr;
+    QAction *m_retryAction = nullptr;
+    QAction *m_clearCompletedAction = nullptr;
     QComboBox *m_speedCombo = nullptr;
+    PrimaryAction m_primaryAction = PrimaryAction::None;
     QSet<QString> m_selectedIds;
     QString m_currentId;
     QStringList m_dragIds;

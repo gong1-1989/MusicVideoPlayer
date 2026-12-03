@@ -406,7 +406,7 @@ void DownloadController::openManager()
         return;
     }
 
-    auto *dialog = new DownloadManagerDialog(m_manager, m_dialogParent);
+    auto *dialog = new DownloadManagerDialog(m_manager, this, m_dialogParent);
     MVP_LOG_INFO(lcDownloadController) << "打开下载管理器";
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     m_dialog = dialog;

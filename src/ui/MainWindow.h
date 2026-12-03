@@ -80,7 +80,6 @@ private slots:
     void on_btn_fullscreen_clicked();
     void on_btn_settings_clicked();
     void on_btn_downloads_clicked();
-    void on_btn_cache_clicked();
     void on_btn_lines_clicked();
 
 private:
@@ -92,8 +91,6 @@ private:
     void showSearchWindow();
     /// @brief 打开诊断与日志面板；不阻塞播放，关闭后自动释放。
     void openDiagnostics();
-    /// @brief 打开缓存与内容中心；非模态，播放中可查看和管理缓存。
-    void openCacheCenter();
     /// @brief 打开线路中心；优先当前页签选中条目，没有选中则用当前播放项。
     void openLineCenter();
     /// 依据 AppSettings/AppShortcuts 重建全部动态快捷键；设置变化后立即生效
