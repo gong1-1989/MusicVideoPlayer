@@ -1100,29 +1100,30 @@ QDialog QTableCornerButton::section {
     border: none;
 }
 
-/* Speed pill: reserve room for the value and suppress the menu arrow that was
-   squeezing the text into an ellipsis. */
+/* 字幕与倍速和其它控制键共用 38×38 圆形外观。倍速仍显示当前档位，
+   固定宽度内隐藏菜单箭头，避免文字再次被挤成省略号。 */
 QPushButton#btn_speed,
 QPushButton#btn_subtitle {
-    min-width: 64px;
-    max-width: 64px;
+    min-width: 38px;
+    max-width: 38px;
     min-height: 38px;
     max-height: 38px;
-    padding: 2px 6px;
+    padding: 0;
     border-radius: 19px;
     font-weight: 600;
+    font-size: 11px;
     color: #eaf0ff;
     background: rgba(255, 255, 255, 5%);
-    border: 1px solid rgba(150, 190, 255, 26%);
+    border: 1px solid rgba(255, 255, 255, 12%);
 }
 QPushButton#btn_speed:hover,
 QPushButton#btn_subtitle:hover {
-    background: rgba(150, 190, 255, 12%);
-    border: 1px solid rgba(150, 210, 255, 55%);
+    background: rgba(130, 150, 255, 22%);
+    border: 1px solid rgba(150, 200, 255, 55%);
 }
 QPushButton#btn_speed:pressed,
 QPushButton#btn_subtitle:pressed {
-    background: rgba(110, 92, 255, 28%);
+    background: rgba(110, 130, 255, 35%);
 }
 QPushButton#btn_subtitle:checked {
     color: #ffffff;

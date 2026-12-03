@@ -241,6 +241,15 @@ QPixmap builtinPixmap(const QString &name, const QColor &color, int pixelSize)
         pulse.lineTo(41, 28);
         pulse.lineTo(48, 28);
         painter->drawPath(pulse);
+    } else if (name == QLatin1String("subtitle")) {
+        // 字幕框 + 两行文本：与设置/诊断等线条图标同一套几何风格。
+        painter->setBrush(Qt::NoBrush);
+        painter->drawRoundedRect(QRectF(10, 15, 44, 31), 5, 5);
+        QPolygonF tail;
+        tail << QPointF(18, 46) << QPointF(18, 54) << QPointF(27, 46);
+        painter->drawPolygon(tail);
+        painter->drawLine(QPointF(18, 26), QPointF(46, 26));
+        painter->drawLine(QPointF(18, 34), QPointF(38, 34));
     } else if (name == QLatin1String("cache")) {
         // 三层抽屉/缓存堆叠：区别于“下载”的向下箭头，表示本地已存内容。
         painter->setBrush(Qt::NoBrush);

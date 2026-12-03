@@ -365,14 +365,14 @@ MainWindow::MainWindow(QWidget *parent)
 
     // 播放条：进度、音量、播放/停止/上下曲、模式按钮与歌词联动
     PlaybackUi playbackUi;
-    // 字幕按钮按播放条同款胶囊样式动态创建：.ui 里已有倍速按钮占位，
-    // 但字幕是否可用取决于当前 MP4 是否带软字幕轨，不能写死可见状态。
+    // 字幕按钮与倍速按钮同组放在右侧辅助区，并统一为 38×38 圆形图标位；
+    // 字幕是否可用取决于当前 MP4 是否带软字幕轨，不能写死可见状态。
     QPushButton *subtitleButton = new QPushButton(tr("字幕"), this);
     subtitleButton->setObjectName(QStringLiteral("btn_subtitle"));
-    subtitleButton->setFixedSize(64, 38);
+    subtitleButton->setFixedSize(38, 38);
     subtitleButton->setToolTip(tr("字幕开关"));
-    ui->layout_controlLeftButtons->insertWidget(
-        ui->layout_controlLeftButtons->indexOf(ui->btn_speed) + 1, subtitleButton);
+    ui->layout_auxButtons->insertWidget(
+        ui->layout_auxButtons->indexOf(ui->btn_speed), subtitleButton);
     playbackUi.subtitle = subtitleButton;
     playbackUi.progress = ui->slider_progress;
     playbackUi.volume = ui->slider_volume;

@@ -827,5 +827,7 @@ void PlaybackUiController::refreshIcons()
     UiIcons::apply(m_ui.stop, QStringLiteral("stop"), tr("停止播放"), 20);
     UiIcons::apply(m_ui.next, QStringLiteral("next"), tr("下一首 / 下一个视频"), 20);
     UiIcons::apply(m_ui.seekForward, QStringLiteral("seek-forward"), tr("快进 10 秒"), 20);
+    UiIcons::apply(m_ui.subtitle, QStringLiteral("subtitle"), tr("字幕开关"), 20);
+    refreshSubtitleButton();
     refreshModeButton();
 }
