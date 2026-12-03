@@ -1214,7 +1214,32 @@ void StorageTest::mediaCacheVideoKeyReusesAcrossWebUrl()
     QVERIFY(MediaCache::videoCacheKey(otherEpisode) != MediaCache::videoCacheKey(first));
     QVERIFY(MediaCache::filePathForItem(otherEpisode) != firstPath);
 
+    // 不同剧的同名集号不能合并，即使集号相同。
+    MediaItem otherSeries = first;
+    otherSeries.collectionTitle = QStringLiteral("黑猫警长");
+    otherSeries.title = QStringLiteral("黑猫警长·第23话");
+    QVERIFY(MediaCache::videoCacheKey(otherSeries) != MediaCache::videoCacheKey(first));
+
     QVERIFY(MediaCache::removeCachePath(firstPath));
+
+    // 升级前的半成品没有 cacheKey，只能靠旧 identity 标题兼容复用。
+    MediaItem legacy = makeVideo(QStringLiteral("黑猫警长·第23话"));
+    legacy.collectionTitle = QStringLiteral("黑猫警长");
+    legacy.sourceId = QStringLiteral("web_cat");
+    const QString legacyPath = MediaCache::filePathForItem(legacy);
+    QVERIFY(QDir().mkpath(QFileInfo(legacyPath).absolutePath()));
+    {
+        QFile body(legacyPath);
+        QVERIFY(body.open(QIODevice::WriteOnly));
+        QVERIFY(body.write(QByteArray(48, 'l')) == 48);
+    }
+    QVERIFY(MediaCache::writePartialIdentity(legacyPath, MediaCache::cacheIdentity(legacy)));
+
+    MediaItem switched = legacy;
+    switched.webUrl = QUrl(QStringLiteral("https://mirror.example.com/cat/23"));
+    switched.url = QUrl(QStringLiteral("https://mirror.example.com/cat/23.m3u8"));
+    QCOMPARE(MediaCache::filePathForItem(switched), legacyPath);
+    QVERIFY(MediaCache::removeCachePath(legacyPath));
 }
 
 /// @brief 重复缓存规划必须优先保留完整、体积更大的副本。
