@@ -115,6 +115,22 @@
     </layout>
    </item>
    <item>
+    <widget class="QLabel" name="label_keywordHint">
+     <property name="sizePolicy">
+      <sizepolicy hsizetype="Preferred" vsizetype="Maximum">
+       <horstretch>0</horstretch>
+       <verstretch>0</verstretch>
+      </sizepolicy>
+     </property>
+     <property name="text">
+      <string>关键词可用空格或标点分隔；年份、季/集、4K/1080P/无损等会参与结果排序。单独输入「最新」查看新内容，输入「随便」随机推荐；也可粘贴播放页或直链。</string>
+     </property>
+     <property name="wordWrap">
+      <bool>true</bool>
+     </property>
+    </widget>
+   </item>
+   <item>
     <widget class="QWidget" name="searchFilterHost" native="true">
      <layout class="QVBoxLayout" name="layout_filterHost">
       <property name="spacing">

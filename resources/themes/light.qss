@@ -329,6 +329,14 @@ QLabel#label_searchHint {
     padding: 12px 6px;
 }
 
+QLabel#label_keywordHint {
+    /* 关键词语法是常驻辅助说明，字号比正文小一号并降低对比度，
+       避免和搜索框、结果标题抢视觉层级。 */
+    color: rgba(43, 43, 69, 62%);
+    font-size: 11px;
+    padding: 0 4px;
+}
+
 QPushButton#btn_play {
     min-width: 56px;
     max-width: 56px;

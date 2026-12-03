@@ -314,6 +314,13 @@ QLabel#label_searchHint {
     padding: 12px 6px;
 }
 
+QLabel#label_keywordHint {
+    /* 深色主题下用低对比度冷白，保持辅助说明层级且不抢搜索框焦点。 */
+    color: rgba(205, 220, 255, 58%);
+    font-size: 11px;
+    padding: 0 4px;
+}
+
 /* 搜索翻页按钮改成纯图标，固定紧凑尺寸 */
 QPushButton#btn_searchPrev,
 QPushButton#btn_searchNext {
