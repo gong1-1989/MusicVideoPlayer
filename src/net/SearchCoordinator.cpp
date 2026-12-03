@@ -6,6 +6,7 @@
 #include "net/ConfigSearchProvider.h"
 #include "net/ExternalSearchProvider.h"
 #include "net/MaccmsWebProvider.h"
+#include "net/NeteasePlaylistProvider.h"
 #include "net/SearchRanker.h"
 #include "net/SourceRegistry.h"
 
@@ -20,8 +21,13 @@ Q_LOGGING_CATEGORY(lcSearch, "mvp.search")
 /// @param parent 父对象，负责生命周期回收。
 /// @return 新建的提供者；遇到程序不支持的内置 provider 时返回 nullptr，由调用方跳过。
 SearchProviderBase *createSearchProvider(const SourceConfig &config, HttpClient *http,
-                                         QObject *parent)
+                                         QObject *parent, SearchIntent intent)
 {
+    // 歌单发现只在“最新/随机”意图下启用；普通搜索仍然按歌曲接口查。
+    if (intent != SearchIntent::Normal && config.mediaType == MediaType::Music
+        && config.playlistDiscovery) {
+        return new NeteasePlaylistProvider(config, http, intent, parent);
+    }
     if (config.kind == QLatin1String("builtin")) {
         // 内置实现在配置里用 provider 区分：网页型影视（内置抓取）/ 网易云音乐 / iTunes
         if (config.provider == QLatin1String("maccms_web"))
@@ -67,6 +73,51 @@ QVector<SourceConfig> sourcesForScope(const QVector<SourceConfig> &sources, Sear
     return result;
 }
 
+namespace {
+
+/// 影视源是否具备“最新/随机”能力：
+/// - 内置网页影视源总能抓列表页；
+/// - 配置型苹果 CMS 接口源可用 ac=detail&pg=1；
+/// - 外部解析器协议只接受关键词，首版不参与内容发现。
+bool videoSourceSupportsDiscovery(const SourceConfig &config)
+{
+    if (config.mediaType != MediaType::Video)
+        return false;
+    if (config.kind == QLatin1String("external"))
+        return false;
+    if (config.kind == QLatin1String("builtin"))
+        return config.provider == QLatin1String("maccms_web");
+    if (!config.latestUrlTemplate.isEmpty() || !config.randomUrlTemplate.isEmpty())
+        return true;
+    return config.urlTemplate.contains(QLatin1String("ac=detail"))
+           || config.urlTemplate.contains(QLatin1String("provide/vod"));
+}
+
+/// 按意图过滤源：音乐只留声明歌单能力且启用的源，影视只留能取最新/随机的源。
+/// 普通搜索仍走 sourcesForScope，避免改变既有行为。
+QVector<SourceConfig> sourcesForIntent(const QVector<SourceConfig> &sources, SearchScope scope,
+                                       SearchIntent intent)
+{
+    QVector<SourceConfig> result;
+    result.reserve(sources.size());
+    for (const SourceConfig &config : sources) {
+        if (scope == SearchScope::Music && config.mediaType != MediaType::Music)
+            continue;
+        if (scope == SearchScope::Video && config.mediaType != MediaType::Video)
+            continue;
+        if (config.mediaType == MediaType::Music) {
+            if (intent != SearchIntent::Normal && config.playlistDiscovery)
+                result.append(config);
+            continue;
+        }
+        if (videoSourceSupportsDiscovery(config))
+            result.append(config);
+    }
+    return result;
+}
+
+} // namespace
+
 /// @brief 发起一次多源搜索。
 /// @param keyword 搜索关键词；空串或已有搜索在途时直接返回。
 /// @param limitPerSource 每个源的条数上限，<=0 时按 20。
@@ -83,18 +134,28 @@ void SearchCoordinator::search(const QString &keyword, int limitPerSource, Searc
     }
 
     const QVector<SourceConfig> enabled = m_registry->enabledSources();
-    m_queue = sourcesForScope(enabled, scope);
+    // 只解析一次：标题匹配、词覆盖、意图和降级关键词都从这里取。
+    m_query = SearchQuery::parse(keyword);
+    if (m_query.intent == SearchIntent::Normal)
+        m_queue = sourcesForScope(enabled, scope);
+    else
+        m_queue = sourcesForIntent(enabled, scope, m_query.intent);
 
     if (m_queue.isEmpty()) {
-        MVP_LOG_WARNING(lcSearch) << "没有启用的搜索源，范围：" << int(scope);
-        // 有启用源但被范围筛空时，提示要启用对应类型的源，而不是笼统说“没有源”。
+        MVP_LOG_WARNING(lcSearch) << "没有启用的搜索源，范围：" << int(scope)
+                             << "意图：" << int(m_query.intent);
         QString reason;
-        if (scope == SearchScope::Music)
+        if (m_query.intent == SearchIntent::Latest) {
+            reason = tr("（没有可用的最新内容源：请启用影视源，或启用带歌单能力的网易云音乐）");
+        } else if (m_query.intent == SearchIntent::Random) {
+            reason = tr("（没有可用的随机推荐源：请启用影视源，或启用带歌单能力的网易云音乐）");
+        } else if (scope == SearchScope::Music) {
             reason = tr("（没有启用的音乐源，请到系统设置里启用）");
-        else if (scope == SearchScope::Video)
+        } else if (scope == SearchScope::Video) {
             reason = tr("（没有启用的影视源，请到系统设置里启用）");
-        else
+        } else {
             reason = tr("（没有启用任何搜索源，请到系统设置里添加）");
+        }
         emit searchSucceeded({}, 0, {reason});
         emit searchFinished();
         return;
@@ -102,8 +163,6 @@ void SearchCoordinator::search(const QString &keyword, int limitPerSource, Searc
 
     m_busy = true;
     m_keyword = keyword;
-    // 只解析一次：标题匹配、词覆盖、质量/年份提示都从这里取，保证增量与最终一致。
-    m_query = SearchQuery::parse(keyword);
     m_limit = limitPerSource > 0 ? limitPerSource : 20;
     m_total = m_queue.size();
     m_done = 0;
@@ -164,7 +223,7 @@ bool SearchCoordinator::startSourceTask(int sourceIndex, const QString &keyword,
         return false;
 
     const SourceConfig &config = m_queue.at(sourceIndex);
-    SearchProviderBase *provider = createSearchProvider(config, m_http, this);
+    SearchProviderBase *provider = createSearchProvider(config, m_http, this, m_query.intent);
     if (provider == nullptr) {
         // 历史配置里残留的内置源（如已下线的 B站）没有实现类，跳过它并说明原因
         if (sourceIndex < m_errors.size()) {
@@ -205,7 +264,13 @@ bool SearchCoordinator::startSourceTask(int sourceIndex, const QString &keyword,
                      << "预算" << task.timeoutMs << "ms";
     timer->start(task.timeoutMs);
     // 同步完成的源会在这里回调 onProviderFinished；m_launching 让回调不再递归补位。
-    provider->search(keyword, m_limit);
+    // 意图模式不走关键词接口：Provider 自己抓最新/随机列表；普通搜索保持原调用。
+    if (m_query.intent == SearchIntent::Latest)
+        provider->searchLatest(m_limit);
+    else if (m_query.intent == SearchIntent::Random)
+        provider->searchRandom(m_limit);
+    else
+        provider->search(keyword, m_limit);
     return true;
 }
 
@@ -381,7 +446,8 @@ void SearchCoordinator::onProviderFinished(SearchProviderBase *provider,
     // 只对“成功但 0 条”的源做一次降级重试：失败源继续重试只会放大等待，
     // 已经返回结果的源也没有必要再打一遍。重试占用同一分桶和同一完成名额，
     // 所以 m_total 不变、m_done 只在最终结束后加一。
-    const bool canRetry = task.attempt == 0 && items.isEmpty() && error.isEmpty()
+    const bool canRetry = m_query.intent == SearchIntent::Normal
+                          && task.attempt == 0 && items.isEmpty() && error.isEmpty()
                           && !m_query.retryKeyword.isEmpty();
     if (canRetry) {
         MVP_LOG_INFO(lcSearch) << "源无结果，降级重试：" << task.name

@@ -62,7 +62,9 @@ const char *kSeedSources = R"JSON(
             { "path": "privilege.pl", "op": "lte", "value": 0 }
         ] }
       ]
-    }
+    },
+    "playlistDiscovery": true,
+    "playlistUrl": "https://music.163.com/api/playlist/list?cat=全部&order=hot&limit={limit}&offset={offset}"
   },
   {
     "id": "web_dmxq",
@@ -73,6 +75,8 @@ const char *kSeedSources = R"JSON(
     "provider": "maccms_web",
     "mediaType": "video",
     "url": "https://dmxq.info/",
+    "latestUrl": "/vodtype/35.html",
+    "randomUrl": "/",
     "headers": { "Referer": "https://dmxq.info/" }
   },
   {

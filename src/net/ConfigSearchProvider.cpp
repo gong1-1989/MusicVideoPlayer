@@ -13,6 +13,7 @@
 #include <QJsonValue>
 #include <QLoggingCategory>
 #include <QNetworkReply>
+#include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QUrl>
 
@@ -85,6 +86,46 @@ QUrl choosePlaybackUrl(const QStringList &candidates, QStringList *remaining)
     return QUrl(chosen);
 }
 
+/// 去掉配置模板里的关键词参数，供“最新/随机”无关键词请求使用。
+/// 只移除明确的关键词键，保留 ac=detail 之类的固定查询。
+QString withoutKeywordFilter(QString urlTemplate)
+{
+    static const QRegularExpression keywordParam(
+        QStringLiteral("([?&])(wd|keyword|searchword|key)=\\{keyword\\}"));
+    urlTemplate.remove(keywordParam);
+    if (urlTemplate.endsWith(QLatin1Char('?')) || urlTemplate.endsWith(QLatin1Char('&')))
+        urlTemplate.chop(1);
+    return urlTemplate;
+}
+
+QString withQuery(QString url, const QString &query)
+{
+    if (query.isEmpty())
+        return url;
+    url += url.contains(QLatin1Char('?')) ? QLatin1Char('&') : QLatin1Char('?');
+    url += query;
+    return url;
+}
+
+/// 苹果 CMS 的“最新”按 vod_time 倒序；h 是最近多少小时，pagesize 才真正控制条数。
+QString latestTemplateFrom(QString base, int hours, int limit)
+{
+    base = withoutKeywordFilter(std::move(base));
+    QString query = QStringLiteral("pg=1&pagesize=%1").arg(limit);
+    if (hours > 0)
+        query += QStringLiteral("&h=%1").arg(hours);
+    return withQuery(std::move(base), query);
+}
+
+/// 随机影视先抓最近 7 天的一百条左右作品，再由 Provider 内按作品抽样。
+QString randomTemplateFrom(QString base, int limit)
+{
+    base = withoutKeywordFilter(std::move(base));
+    const QString query =
+        QStringLiteral("pg=1&pagesize=%1&h=168").arg(qMax(limit, 100));
+    return withQuery(std::move(base), query);
+}
+
 } // namespace
 
 /// @brief 构造配置驱动搜索源。
@@ -112,8 +153,62 @@ ConfigSearchProvider::~ConfigSearchProvider()
 /// @note 每个 provider 一次只跑一个搜索；新的 search 会重置详情槽位和计时。
 void ConfigSearchProvider::search(const QString &keyword, int limit)
 {
+    m_latestMode = false;
+    m_randomMode = false;
+    m_sampleBaseNodes = false;
+    m_modeFallbacks.clear();
+    m_modeFallbackIndex = 0;
+    m_emptyError.clear();
+    startTemplate(keyword, limit, m_config.urlTemplate, false);
+}
+
+/// @brief “最新”影视：苹果 CMS 时间窗列表，空结果自动放宽 7 天/全库。
+void ConfigSearchProvider::searchLatest(int limit)
+{
+    m_latestMode = true;
+    m_randomMode = false;
+    m_sampleBaseNodes = false;
+    m_modeFallbacks.clear();
+    m_modeFallbackIndex = 0;
+    m_emptyError = tr("没有取到最新影视");
+    const int count = limit > 0 ? limit : 20;
+    if (!m_config.latestUrlTemplate.trimmed().isEmpty()) {
+        m_modeFallbacks.append(m_config.latestUrlTemplate);
+    } else {
+        const QString base = m_config.urlTemplate;
+        m_modeFallbacks.append(latestTemplateFrom(base, 24, count));
+        m_modeFallbacks.append(latestTemplateFrom(base, 168, count));
+        m_modeFallbacks.append(latestTemplateFrom(base, 0, count));
+    }
+    startTemplate(QString(), count, m_modeFallbacks.first(), false);
+}
+
+/// @brief “随便”影视：抓最近 7 天的一批作品后随机抽，不承诺站内权威热度。
+void ConfigSearchProvider::searchRandom(int limit)
+{
+    m_latestMode = false;
+    m_randomMode = true;
+    m_sampleBaseNodes = true;
+    m_modeFallbacks.clear();
+    m_modeFallbackIndex = 0;
+    m_emptyError = tr("没有取到随机影视");
+    const int count = limit > 0 ? limit : 20;
+    const QString urlTemplate = m_config.randomUrlTemplate.trimmed().isEmpty()
+                                    ? randomTemplateFrom(m_config.urlTemplate, count)
+                                    : m_config.randomUrlTemplate;
+    m_modeFallbacks.append(urlTemplate);
+    startTemplate(QString(), count, urlTemplate, true);
+}
+
+/// @brief 发起一次模板化请求；普通搜索、最新、随机共用同一套解析/详情链路。
+void ConfigSearchProvider::startTemplate(const QString &keyword, int limit,
+                                         const QString &urlTemplate, bool sampleBaseNodes)
+{
     m_keyword = keyword;
     m_limit = limit > 0 ? limit : 20;
+    // sampleBaseNodes 只表示“从一批作品里随机抽”，不是每条详情都重新抽。
+    if (m_randomMode)
+        m_sampleBaseNodes = sampleBaseNodes;
     m_done = false;
     m_nextDetail = 0;
     m_activeDetails = 0;
@@ -134,7 +229,7 @@ void ConfigSearchProvider::search(const QString &keyword, int limit)
     vars.insert(QStringLiteral("keyword"), QString::fromUtf8(QUrl::toPercentEncoding(keyword)));
     vars.insert(QStringLiteral("limit"), QString::number(m_limit));
 
-    const QString url = renderTemplate(m_config.urlTemplate, vars);
+    const QString url = renderTemplate(urlTemplate, vars);
     const QUrl requestUrl(url);
     if (!requestUrl.isValid()) {
         emit finished(m_config.id, {}, 0, tr("搜索地址无效"));
@@ -173,6 +268,16 @@ void ConfigSearchProvider::search(const QString &keyword, int limit)
     }
     connect(m_reply.data(), &QNetworkReply::finished, this,
             &ConfigSearchProvider::onReplyFinished);
+}
+
+/// @brief 最新模式第一档（24 小时）为空时，换 7 天/全库再试一次。
+bool ConfigSearchProvider::retryLatestFallback()
+{
+    if (!m_latestMode || m_modeFallbackIndex + 1 >= m_modeFallbacks.size())
+        return false;
+    ++m_modeFallbackIndex;
+    startTemplate(QString(), m_limit, m_modeFallbacks.at(m_modeFallbackIndex), false);
+    return true;
 }
 
 /// @brief 中止本次搜索及其所有在途详情请求。
@@ -262,15 +367,37 @@ void ConfigSearchProvider::onReplyFinished()
     }
 
     const QJsonArray items = itemsValue.toArray();
+    // 最新模式按接口返回顺序截前 N 部，保留 vod_time 倒序；
+    // 随机模式从一批作品里洗牌后截前 N 部，避免总取到同一批首条。
+    QJsonArray effectiveItems = items;
+    if (m_latestMode && items.size() > m_limit) {
+        effectiveItems = QJsonArray();
+        for (int i = 0; i < m_limit; ++i)
+            effectiveItems.append(items.at(i));
+    } else if (m_randomMode && m_sampleBaseNodes) {
+        QVector<QJsonValue> pool;
+        pool.reserve(items.size());
+        for (const QJsonValue &value : items)
+            pool.append(value);
+        for (int i = pool.size() - 1; i > 0; --i) {
+            const int j = QRandomGenerator::global()->bounded(i + 1);
+            std::swap(pool[i], pool[j]);
+        }
+        const int take = qMin(m_limit, pool.size());
+        effectiveItems = QJsonArray();
+        for (int i = 0; i < take; ++i)
+            effectiveItems.append(pool.at(i));
+    }
+
     m_result.clear();
-    m_result.reserve(items.size());
+    m_result.reserve(effectiveItems.size());
     m_filtered = 0;
     m_pendingBases.clear();
     m_pendingIds.clear();
     m_pendingTitles.clear();
     m_pendingArtists.clear();
 
-    for (const QJsonValue &node : items) {
+    for (const QJsonValue &node : effectiveItems) {
         if (!node.isObject()) {
             ++m_filtered;
             continue;
@@ -364,6 +491,8 @@ void ConfigSearchProvider::onReplyFinished()
     }
 
     if (m_pendingIds.isEmpty()) {
+        if (m_result.isEmpty() && retryLatestFallback())
+            return;
         finishSearch();
         return;
     }
@@ -605,6 +734,15 @@ void ConfigSearchProvider::finishSearch()
 {
     if (m_done)
         return;
+
+    // 详情槽可能已经拿到条目，不能只看 m_result 就判定“没有结果”并重试，
+    // 否则会把已经解析好的详情丢掉。
+    bool hasAnyResult = !m_result.isEmpty();
+    for (const QVector<MediaItem> &bucket : m_detailBuckets)
+        hasAnyResult = hasAnyResult || !bucket.isEmpty();
+    if (!hasAnyResult && retryLatestFallback())
+        return;
+
     m_done = true;
 
     // 详情结果按索引顺序并回主列表，保证并发完成后顺序与搜索命中一致
@@ -615,6 +753,7 @@ void ConfigSearchProvider::finishSearch()
                        << m_filtered << "条";
     const QVector<MediaItem> result = m_result;
     const int filtered = m_filtered;
+    const QString error = result.isEmpty() ? m_emptyError : QString();
     m_result.clear();
     m_pendingBases.clear();
     m_pendingIds.clear();
@@ -624,5 +763,5 @@ void ConfigSearchProvider::finishSearch()
     m_nextDetail = 0;
     m_activeDetails = 0;
     m_detailReplies.clear();
-    emit finished(m_config.id, result, filtered, QString());
+    emit finished(m_config.id, result, filtered, error);
 }

@@ -2,8 +2,10 @@
 #define SEARCHPANELCONTROLLER_H
 
 #include "media/MediaItem.h"
+#include "net/SearchQuery.h"
 
 #include <QObject>
+#include <QSet>
 #include <QStringList>
 #include <QVector>
 
@@ -11,6 +13,7 @@ class PlaylistModel;
 class SearchCoordinator;
 class SourceRegistry;
 class HttpClient;
+class NeteasePlaylistResolver;
 class QComboBox;
 class QEvent;
 class QLabel;
@@ -106,6 +109,8 @@ private:
     void cancelPageJump();
     void handleContextMenu(const QPoint &pos);
     void handleActivated(const QModelIndex &index);
+    /// 双击歌单行：异步读取 trackIds + 歌曲详情，成功后整单加入音乐列表。
+    void requestPlaylistTracks(const MediaItem &item);
 
     SearchCoordinator *m_coordinator = nullptr;
     SourceRegistry *m_registry = nullptr;
@@ -113,6 +118,11 @@ private:
     SearchPanelUi m_ui;
     PlaylistModel *m_model = nullptr;
     QStyledItemDelegate *m_delegate = nullptr;
+    NeteasePlaylistResolver *m_playlistResolver = nullptr;
+    /// 当前搜索意图：用于状态栏区分“歌单 N 个 / 影视 N 部”和普通关键词搜索。
+    SearchIntent m_lastIntent = SearchIntent::Normal;
+    /// 正在解析的歌单 ID，防止用户连续双击同一行重复发请求。
+    QSet<QString> m_resolvingPlaylists;
     QComboBox *m_typeFilter = nullptr;
     QComboBox *m_sourceFilter = nullptr;
     QComboBox *m_qualityFilter = nullptr;

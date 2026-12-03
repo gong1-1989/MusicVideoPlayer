@@ -1042,6 +1042,8 @@ private slots:
     void searchRankerGroupsAndRanks();
     void searchRankerKeepsBestDuplicate();
     void searchQueryParsesIntent();
+    void searchQueryDetectsDiscoveryIntent();
+    void playlistItemCarriesDiscoveryFields();
     void searchRankerMatchesNoSpaceArtistTitle();
     void searchRankerUsesQualityAndYearHints();
     void playlistModelRefreshesSignedUrlWithoutLosingProgress();
@@ -1687,6 +1689,57 @@ void CoreLogicTest::searchQueryParsesIntent()
     QVERIFY(SearchQuery::parse(QStringLiteral("2012")).retryKeyword.isEmpty());
 }
 
+void CoreLogicTest::searchQueryDetectsDiscoveryIntent()
+{
+    QVERIFY(SearchQuery::parse(QStringLiteral("最新")).intent == SearchIntent::Latest);
+    QVERIFY(SearchQuery::parse(QStringLiteral("最新歌单")).intent == SearchIntent::Latest);
+    QVERIFY(SearchQuery::parse(QStringLiteral("随便看看电影")).intent == SearchIntent::Random);
+
+    // “顺便”是用户打错的词，已明确删除，不能再被当成随机推荐触发词。
+    const SearchQuery typo = SearchQuery::parse(QStringLiteral("顺便搜搜"));
+    QVERIFY(typo.intent == SearchIntent::Normal);
+    QCOMPARE(typo.searchKeyword, QStringLiteral("顺便搜搜"));
+
+    // 带具体内容时只剥掉口语前缀，不能把“最新 周杰伦”改写成“周杰伦”。
+    const SearchQuery latestWithName = SearchQuery::parse(QStringLiteral("最新 周杰伦"));
+    QVERIFY(latestWithName.intent == SearchIntent::Normal);
+    QCOMPARE(latestWithName.searchKeyword, QStringLiteral("最新 周杰伦"));
+    QVERIFY(latestWithName.retryKeyword.isEmpty());
+
+    const SearchQuery randomWithName = SearchQuery::parse(QStringLiteral("随便搜搜 周杰伦"));
+    QVERIFY(randomWithName.intent == SearchIntent::Random);
+    QCOMPARE(randomWithName.searchKeyword, QStringLiteral("周杰伦"));
+    QVERIFY(randomWithName.retryKeyword.isEmpty());
+
+    // 发现意图不回退关键词：没有“缩短关键词”这一层，避免源空结果跑两遍。
+    QVERIFY(SearchQuery::parse(QStringLiteral("最新")).retryKeyword.isEmpty());
+}
+
+void CoreLogicTest::playlistItemCarriesDiscoveryFields()
+{
+    MediaItem item;
+    item.type = MediaType::Music;
+    item.streamScope = QStringLiteral("playlist");
+    item.title = QStringLiteral("华语流行精选");
+    item.artist = QStringLiteral("网易云音乐");
+    item.playlistId = QStringLiteral("18428485896");
+    item.playlistTrackCount = 12;
+    item.playlistUpdateTimeMs = QDateTime(QDate(2026, 10, 20), QTime(8, 0))
+                                    .toMSecsSinceEpoch();
+    item.webUrl = QUrl(QStringLiteral("https://music.163.com/playlist?id=18428485896"));
+    item.url = item.webUrl;
+
+    QVERIFY(item.isValid());
+    QVERIFY(item.isPlaylist());
+    QCOMPARE(item.streamScopeLabel(), QStringLiteral("歌单"));
+    QVERIFY(item.metaLine().contains(QStringLiteral("12 首")));
+    QVERIFY(item.metaLine().contains(QStringLiteral("更新 10-20")));
+
+    // 歌单不是可播放曲目，不能因为 url 是网页地址就被当成普通歌曲。
+    item.streamScope = QStringLiteral("complete");
+    QVERIFY(!item.isPlaylist());
+}
+
 void CoreLogicTest::searchRankerMatchesNoSpaceArtistTitle()
 {
     MediaItem exact;
@@ -1915,6 +1968,10 @@ void CoreLogicTest::sourceConfigJsonRoundTrip()
     config.detailUrlTemplate = QStringLiteral("https://api.example.com/detail/{id}");
     config.detailItemsPath = QStringLiteral("data");
     config.detailFields.insert(QStringLiteral("streamUrl"), QStringLiteral("url"));
+    config.latestUrlTemplate = QStringLiteral("/vodtype/35.html");
+    config.randomUrlTemplate = QStringLiteral("/");
+    config.playlistDiscovery = true;
+    config.playlistUrlTemplate = QStringLiteral("https://music.example.com/playlist?offset={offset}");
     config.timeoutMs = 9000;
 
     QVERIFY2(config.isValid(), qPrintable(config.validationError()));
@@ -1951,6 +2008,10 @@ void CoreLogicTest::sourceConfigJsonRoundTrip()
     QCOMPARE(restored.detailUrlTemplate, config.detailUrlTemplate);
     QCOMPARE(restored.detailItemsPath, config.detailItemsPath);
     QVERIFY(restored.detailFields == config.detailFields);
+    QCOMPARE(restored.latestUrlTemplate, config.latestUrlTemplate);
+    QCOMPARE(restored.randomUrlTemplate, config.randomUrlTemplate);
+    QCOMPARE(restored.playlistDiscovery, config.playlistDiscovery);
+    QCOMPARE(restored.playlistUrlTemplate, config.playlistUrlTemplate);
     QCOMPARE(restored.timeoutMs, config.timeoutMs);
 }
 

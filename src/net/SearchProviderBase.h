@@ -20,6 +20,21 @@ public:
 
     virtual void search(const QString &keyword, int limit) = 0;
 
+    /// 最新内容：影视源抓更新时间排序的列表，音乐源抓最新歌单。
+    /// 默认实现明确报“不支持”，由协调器汇总到源诊断，而不是静默返回空。
+    virtual void searchLatest(int limit)
+    {
+        Q_UNUSED(limit)
+        emit finished(QString(), {}, 0, tr("该源不支持最新内容"));
+    }
+
+    /// 随机推荐：影视源随机抽推荐作品，音乐源随机抽热门歌单。
+    virtual void searchRandom(int limit)
+    {
+        Q_UNUSED(limit)
+        emit finished(QString(), {}, 0, tr("该源不支持随机推荐"));
+    }
+
     /// 协调器判定超时/取消时调用：中止在途请求或子进程，不再发 finished。
     virtual void abort() {}
 

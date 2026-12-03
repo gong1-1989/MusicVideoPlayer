@@ -404,7 +404,7 @@ void UiLogicTest::searchResultsKeepPageAcrossIncrementalUpdate()
     QComboBox *contentFilter =
         host.findChild<QComboBox *>(QStringLiteral("combo_searchContent"));
     QVERIFY(contentFilter != nullptr);
-    QCOMPARE(contentFilter->count(), 4);
+    QCOMPARE(contentFilter->count(), 5);
 
     // 五个筛选项必须同处一行：类型、品质、来源、内容、结果从左到右排列，
     // 不能因为来源项文字较长就换行，否则又会多占一行高度，挤压结果列表。
@@ -445,6 +445,14 @@ void UiLogicTest::searchResultsKeepPageAcrossIncrementalUpdate()
     radio.streamScope = QStringLiteral("radio");
     radio.url = QUrl(QStringLiteral("https://example.com/radio.mp3"));
 
+    MediaItem playlist = items.first();
+    playlist.title = QStringLiteral("测试歌单");
+    playlist.streamScope = QStringLiteral("playlist");
+    playlist.playlistId = QStringLiteral("123456");
+    playlist.playlistTrackCount = 8;
+    playlist.url = QUrl(QStringLiteral("https://music.163.com/playlist?id=123456"));
+    playlist.webUrl = playlist.url;
+
     QVector<MediaItem> mixed = more;
     // 两集同属一个合集，用来验证“合集/单条”筛选和折叠后的行数。
     mixed[0].collectionKey = QStringLiteral("pack");
@@ -452,6 +460,7 @@ void UiLogicTest::searchResultsKeepPageAcrossIncrementalUpdate()
     mixed[1].collectionKey = QStringLiteral("pack");
     mixed.append(preview);
     mixed.append(radio);
+    mixed.append(playlist);
     emit coordinator.searchSucceeded(mixed, 0, QStringList());
 
     contentFilter->setCurrentIndex(contentFilter->findData(QStringLiteral("preview")));
@@ -459,6 +468,11 @@ void UiLogicTest::searchResultsKeepPageAcrossIncrementalUpdate()
     QVERIFY(title.text().contains(QStringLiteral("显示 1")));
 
     contentFilter->setCurrentIndex(contentFilter->findData(QStringLiteral("radio")));
+    QTRY_COMPARE_WITH_TIMEOUT(list.model()->rowCount(), 1, 1000);
+    QVERIFY(title.text().contains(QStringLiteral("显示 1")));
+
+    // 歌单条目只出现在“歌单”筛选下，不能混进完整歌曲结果。
+    contentFilter->setCurrentIndex(contentFilter->findData(QStringLiteral("playlist")));
     QTRY_COMPARE_WITH_TIMEOUT(list.model()->rowCount(), 1, 1000);
     QVERIFY(title.text().contains(QStringLiteral("显示 1")));
 
@@ -476,7 +490,7 @@ void UiLogicTest::searchResultsKeepPageAcrossIncrementalUpdate()
 
     collectionFilter->setCurrentIndex(collectionFilter->findData(QStringLiteral("single")));
     QTRY_VERIFY_WITH_TIMEOUT(list.model()->rowCount() > 1, 1000);
-    QVERIFY(title.text().contains(QStringLiteral("显示 16")));
+    QVERIFY(title.text().contains(QStringLiteral("显示 17")));
 
     // 空结果反馈要区分“被筛选挡掉”和“源没命中”，并给出可执行的下一步。
     emit coordinator.searchSucceeded(QVector<MediaItem>(), 2, QStringList());

@@ -257,6 +257,14 @@ QJsonObject sourceConfigToJson(const SourceConfig &config, bool exportPlainSecre
     }
     object.insert(QStringLiteral("itemsPath"), config.itemsPath);
     object.insert(QStringLiteral("fields"), headersToJson(config.fields));
+    if (!config.latestUrlTemplate.isEmpty())
+        object.insert(QStringLiteral("latestUrl"), config.latestUrlTemplate);
+    if (!config.randomUrlTemplate.isEmpty())
+        object.insert(QStringLiteral("randomUrl"), config.randomUrlTemplate);
+    if (config.playlistDiscovery)
+        object.insert(QStringLiteral("playlistDiscovery"), true);
+    if (!config.playlistUrlTemplate.isEmpty())
+        object.insert(QStringLiteral("playlistUrl"), config.playlistUrlTemplate);
     if (config.streamKind != QLatin1String("direct"))
         object.insert(QStringLiteral("streamKind"), config.streamKind);
     if (!config.skipIf.isEmpty())
@@ -342,6 +350,11 @@ SourceConfig sourceConfigFromJson(const QJsonObject &object, bool *ok)
         config.cookie.clear();
     config.itemsPath = object.value(QStringLiteral("itemsPath")).toString();
     config.fields = headersFromJson(object.value(QStringLiteral("fields")).toObject());
+    config.latestUrlTemplate = object.value(QStringLiteral("latestUrl")).toString();
+    config.randomUrlTemplate = object.value(QStringLiteral("randomUrl")).toString();
+    config.playlistDiscovery =
+        object.value(QStringLiteral("playlistDiscovery")).toBool(false);
+    config.playlistUrlTemplate = object.value(QStringLiteral("playlistUrl")).toString();
     config.streamKind = object.value(QStringLiteral("streamKind"))
                             .toString(QStringLiteral("direct"));
     if (config.streamKind != QLatin1String("episodes"))

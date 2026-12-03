@@ -18,6 +18,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPointer>
+#include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStringDecoder>
@@ -405,18 +406,35 @@ void MaccmsWebProvider::search(const QString &keyword, int limit)
     // 必须清零，否则新一轮会跳过 suggest/HTML 搜索，误判成“没有结果”。
     m_suggestUsed = false;
     m_htmlSearchTried = false;
+    m_listingMode = false;
+    m_randomListing = false;
+    m_latestUrls.clear();
+    m_latestCursor = 0;
 
+    if (!prepareRoot())
+        return;
+
+    if (m_http == nullptr) {
+        finish(tr("网络模块未就绪"));
+        return;
+    }
+    fetchRoot();
+}
+
+/// @brief 把配置里的站点地址归一成根地址；失败时直接 finish。
+bool MaccmsWebProvider::prepareRoot()
+{
     QString base = m_config.urlTemplate.trimmed();
     if (base.isEmpty()) {
         finish(tr("没有配置站点地址"));
-        return;
+        return false;
     }
     // 站点根只保留 scheme/host/port/path；直接字符串补 `/` 会把
     // `https://host/api.php?x=1` 变成 `...?x=1/`，后续拼路径全部失效。
     QUrl rootUrl(base);
     if (!NetworkAddressPolicy::isHttpMediaUrl(rootUrl)) {
         finish(tr("站点地址不是 http/https：%1").arg(base));
-        return;
+        return false;
     }
     if (rootUrl.path().isEmpty())
         rootUrl.setPath(QStringLiteral("/"));
@@ -425,12 +443,91 @@ void MaccmsWebProvider::search(const QString &keyword, int limit)
     rootUrl.setQuery(QString());
     rootUrl.setFragment(QString());
     m_root = rootUrl.toString(QUrl::FullyEncoded);
+    return true;
+}
 
+/// @brief 最新/随机模式共用的清场与站点根准备。
+bool MaccmsWebProvider::prepareListingState(int limit)
+{
+    ++m_runGeneration;
+    abort();
+    m_done = false;
+    m_keyword.clear();
+    m_keywordEncoded.clear();
+    m_limit = qBound(1, limit, 50);
+    m_candidates.clear();
+    m_slots.clear();
+    m_items.clear();
+    m_searchErrors.clear();
+    m_firstFailure.clear();
+    m_filtered = 0;
+    m_nextCursor = 0;
+    m_active = 0;
+    m_rootLength = 0;
+    m_suggestUsed = false;
+    m_htmlSearchTried = false;
+    m_listingMode = true;
+    m_latestUrls.clear();
+    m_latestCursor = 0;
+    if (!prepareRoot())
+        return false;
     if (m_http == nullptr) {
         finish(tr("网络模块未就绪"));
+        return false;
+    }
+    return true;
+}
+
+/// @brief 最新影视：抓配置的最新页；未配置时按常见分类页路径逐级降级。
+void MaccmsWebProvider::searchLatest(int limit)
+{
+    if (!prepareListingState(limit))
+        return;
+    m_randomListing = false;
+    if (!m_config.latestUrlTemplate.trimmed().isEmpty()) {
+        m_latestUrls.append(m_config.latestUrlTemplate.trimmed());
+    } else {
+        m_latestUrls.append(QStringLiteral("/vodtype/1.html"));
+        m_latestUrls.append(QStringLiteral("/vodshow/1-----------.html"));
+        m_latestUrls.append(QStringLiteral("/vodshow/20-----------.html"));
+        m_latestUrls.append(QStringLiteral("/"));
+    }
+    fetchNextLatest();
+}
+
+/// @brief 随机影视：抓首页/推荐页后随机抽，结果只叫“随机推荐”。
+void MaccmsWebProvider::searchRandom(int limit)
+{
+    if (!prepareListingState(limit))
+        return;
+    m_randomListing = true;
+    m_latestUrls.append(m_config.randomUrlTemplate.trimmed().isEmpty()
+                            ? QStringLiteral("/")
+                            : m_config.randomUrlTemplate.trimmed());
+    fetchNextLatest();
+}
+
+/// @brief 依次尝试最新入口；全部失败才报“没有找到最新内容”。
+void MaccmsWebProvider::fetchNextLatest()
+{
+    if (m_done)
+        return;
+    if (m_latestCursor >= m_latestUrls.size()) {
+        finish(m_randomListing ? tr("没有找到随机推荐影视") : tr("没有找到最新影视"));
         return;
     }
-    fetchRoot();
+    const QUrl url = siteUrl(m_latestUrls.at(m_latestCursor++));
+    const quint64 generation = m_runGeneration;
+    QPointer<MaccmsWebProvider> self(this);
+    requestHtml(url, [self, generation](bool ok, const QString &html) {
+        if (self.isNull() || self->m_runGeneration != generation || self->m_done)
+            return;
+        if (!ok || html.size() < 500) {
+            self->fetchNextLatest();
+            return;
+        }
+        self->afterListing(html, self->m_randomListing);
+    });
 }
 
 /// @brief 返回请求站点页面时复用的请求头。
@@ -884,6 +981,60 @@ void MaccmsWebProvider::afterSearch(const QString &html, int strategy)
         finishCandidateValidation();
         return;
     }
+    m_nextCursor = 0;
+    m_active = 0;
+    startWorkers();
+}
+
+/// @brief 解析最新/推荐列表页：无关键词，因此跳过首页相似性和标题相关性校验。
+void MaccmsWebProvider::afterListing(const QString &html, bool randomMode)
+{
+    if (m_done)
+        return;
+    const QVector<QPair<QString, QString>> entries = extractEntries(html, kDetailPattern);
+    if (entries.isEmpty()) {
+        m_searchErrors.append(tr("入口没有解析到影片详情链接"));
+        fetchNextLatest();
+        return;
+    }
+
+    // 随机模式先打乱整页候选再截前 N，避免每次都拿到同样一排首条。
+    QVector<int> order;
+    order.reserve(entries.size());
+    for (int i = 0; i < entries.size(); ++i)
+        order.append(i);
+    if (randomMode) {
+        for (int i = order.size() - 1; i > 0; --i) {
+            const int j = QRandomGenerator::global()->bounded(i + 1);
+            std::swap(order[i], order[j]);
+        }
+    }
+
+    QSet<QString> seen;
+    for (int index : std::as_const(order)) {
+        if (m_candidates.size() >= m_limit)
+            break;
+        const QPair<QString, QString> &entry = entries.at(index);
+        const QUrl detail = siteUrl(entry.first);
+        if (detail.isEmpty())
+            continue;
+        const QString key = detail.toString();
+        if (seen.contains(key))
+            continue;
+        seen.insert(key);
+        Candidate candidate;
+        candidate.detailUrl = detail;
+        candidate.title = entry.second;
+        m_candidates.append(candidate);
+    }
+    if (m_candidates.isEmpty()) {
+        m_searchErrors.append(tr("入口链接都无法转换为详情地址"));
+        fetchNextLatest();
+        return;
+    }
+
+    MVP_LOG_INFO(lcWeb) << (randomMode ? "网页源随机推荐" : "网页源最新列表") << "命中"
+                   << m_candidates.size() << "条" << m_root;
     m_nextCursor = 0;
     m_active = 0;
     startWorkers();

@@ -4,6 +4,14 @@
 #include <QString>
 #include <QStringList>
 
+/// 搜索意图：普通关键词 / 最新内容 / 随机推荐。
+/// 只在用户输入是纯口语词时触发，带具体内容词的查询保持 Normal。
+enum class SearchIntent {
+    Normal,
+    Latest,
+    Random
+};
+
 /// 一次搜索关键词的解析结果。
 /// 只做纯文本归一化和意图提取，不参与网络请求；Provider 接收轻量改写后的关键词。
 struct SearchQuery
@@ -17,6 +25,8 @@ struct SearchQuery
     QString yearHint;            ///< 独立的 19xx/20xx 年份
     QString seasonHint;          ///< 第二季 / Season 2 等季标记
     QString episodeHint;         ///< 第1集 / EP1 等集标记
+    /// 口语化内容发现意图；Normal 时其余字段按普通关键词搜索使用。
+    SearchIntent intent = SearchIntent::Normal;
 
     /// 发给 Provider 的关键词：去掉明确质量词；没有质量词时保持原始输入。
     QString searchKeyword;

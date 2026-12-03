@@ -65,6 +65,41 @@ bool isExactEpisodeToken(const QString &token)
            && match.capturedLength() == token.size();
 }
 
+/// 纯“最新”输入：直接进入最新内容发现，不再拿这两个字去各源做字面搜索。
+bool isLatestIntentText(const QString &compact)
+{
+    static const QStringList texts = {
+        QStringLiteral("最新"),       QStringLiteral("最新的"),
+        QStringLiteral("最新歌单"),   QStringLiteral("最新的歌单"),
+        QStringLiteral("最新影视"),   QStringLiteral("最新电影"),
+        QStringLiteral("最新电视剧"), QStringLiteral("最新动漫"),
+        QStringLiteral("最新综艺"),   QStringLiteral("来个最新"),
+    };
+    return texts.contains(compact);
+}
+
+/// 纯“随便”输入：进入随机推荐。用户已明确去掉“顺便”，这里不能识别它。
+bool isRandomIntentText(const QString &compact)
+{
+    static const QStringList texts = {
+        QStringLiteral("随便"),       QStringLiteral("随便搜搜"),
+        QStringLiteral("随便看看"),   QStringLiteral("随便来点"),
+        QStringLiteral("随机来点"),   QStringLiteral("随便看看电影"),
+        QStringLiteral("随便看看剧"), QStringLiteral("随便来点歌"),
+    };
+    return texts.contains(compact);
+}
+
+/// “随便搜搜 周杰伦”这种前缀 + 内容词：只剥掉前缀，其余仍按普通关键词搜索。
+bool isRandomPrefixToken(const QString &token)
+{
+    static const QStringList texts = {
+        QStringLiteral("随便"), QStringLiteral("随便搜搜"),
+        QStringLiteral("随便看看"), QStringLiteral("随便来点"),
+    };
+    return texts.contains(token);
+}
+
 } // namespace
 
 /// @brief 归一化文本：全半角统一、转小写、去掉空白和标点。
@@ -89,10 +124,30 @@ SearchQuery SearchQuery::parse(const QString &keyword)
     SearchQuery query;
     query.raw = keyword.trimmed();
 
+    const QString compact = normalize(query.raw);
     const QStringList rawTokens = splitRawTokens(query.raw);
+    // 纯口语输入直接成为发现意图；带具体内容的“最新 周杰伦”仍走普通搜索，
+    // 不能把“最新”当修饰词悄悄改写用户原词。
+    if (isLatestIntentText(compact))
+        query.intent = SearchIntent::Latest;
+    else if (isRandomIntentText(compact))
+        query.intent = SearchIntent::Random;
+
+    // “随便搜搜 周杰伦”这类前缀 + 内容词：只剥掉第一个前缀词，
+    // 后面的歌名/片名仍要原样搜索。
+    bool skipRandomPrefix = false;
+    if (query.intent == SearchIntent::Normal && rawTokens.size() >= 2
+        && isRandomPrefixToken(normalize(rawTokens.first()))) {
+        query.intent = SearchIntent::Random;
+        skipRandomPrefix = true;
+    }
+
     QStringList providerTokens;
     QStringList retryTokens;
-    for (const QString &rawToken : rawTokens) {
+    for (int tokenIndex = 0; tokenIndex < rawTokens.size(); ++tokenIndex) {
+        const QString &rawToken = rawTokens.at(tokenIndex);
+        if (skipRandomPrefix && tokenIndex == 0)
+            continue;
         const QString token = normalize(rawToken);
         if (token.isEmpty())
             continue;
@@ -126,22 +181,33 @@ SearchQuery SearchQuery::parse(const QString &keyword)
     query.matchText = query.matchTokens.join(QString());
     if (query.matchText.isEmpty())
         query.matchText = normalize(query.raw);
-    query.normalized = normalize(query.raw);
+    query.normalized = compact;
 
     // 没有质量词时保持用户原样输入，避免改写改变源站检索语义；
     // 有质量词时才把去掉修饰词的版本发给 Provider。
     query.searchKeyword = query.qualityHint.isEmpty()
                               ? query.raw
                               : providerTokens.join(QLatin1Char(' '));
+    // “随便搜搜 周杰伦”已经剥掉前缀，发给源的是“周杰伦”，不是整句口语。
+    if (skipRandomPrefix && !providerTokens.isEmpty())
+        query.searchKeyword = providerTokens.join(QLatin1Char(' '));
     if (query.searchKeyword.isEmpty())
         query.searchKeyword = query.raw;
 
-    query.retryKeyword = retryTokens.join(QLatin1Char(' '));
+    // 发现意图没有降级关键词：源返回 0 条不是关键词太长，重跑一次只会拖慢。
+    if (query.intent != SearchIntent::Normal) {
+        query.retryKeyword.clear();
+    } else {
+        query.retryKeyword = retryTokens.join(QLatin1Char(' '));
+    }
     // 降级后与第一次完全相同就不算重试，避免空结果源白跑两遍。
     if (normalize(query.retryKeyword).isEmpty()
         || normalize(query.retryKeyword) == normalize(query.searchKeyword)) {
         query.retryKeyword.clear();
     }
+
+    if (query.intent != SearchIntent::Normal)
+        return query;
 
     // 季/集标记保留在匹配串里；排序时只给标题命中的结果加分。
     const QRegularExpressionMatch seasonMatch = seasonPattern().match(query.normalized);

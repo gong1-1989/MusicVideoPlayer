@@ -1,6 +1,7 @@
 #ifndef MEDIAITEM_H
 #define MEDIAITEM_H
 
+#include <QDateTime>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -147,6 +148,16 @@ struct MediaItem
     /// 仅折叠后的展示行记录总集数；单条结果和播放列表条目保持 0。
     int collectionSize = 0;
 
+    /// 网易云歌单发现行：streamScope == "playlist" 时不是可播放条目，
+    /// 双击要展开曲目；这些字段只用于当前搜索结果，不参与持久化。
+    QString playlistId;
+    int playlistTrackCount = 0;
+    qint64 playlistUpdateTimeMs = 0;
+    qint64 playlistPlayCount = 0;
+
+    /// 是否是歌单发现行（不直接播放，需要解析曲目后再入播放列表）。
+    bool isPlaylist() const { return streamScope == QLatin1String("playlist"); }
+
     bool isValid() const { return !url.isEmpty() && url.isValid(); }
 
     QString displayName() const
@@ -156,9 +167,11 @@ struct MediaItem
         return QStringLiteral("%1 - %2").arg(title, artist);
     }
 
-    /// 内容范围标签：试听/电台；完整曲目返回空，不强行加“完整”字样。
+    /// 内容范围标签：歌单/试听/电台；完整曲目返回空，不强行加“完整”字样。
     QString streamScopeLabel() const
     {
+        if (isPlaylist())
+            return QStringLiteral("歌单");
         if (streamScope == QLatin1String("preview"))
             return QStringLiteral("试听");
         if (streamScope == QLatin1String("radio"))
@@ -166,13 +179,24 @@ struct MediaItem
         return QString();
     }
 
-    /// 列表行第二段信息：试听/电台 · 年份 · 地区 · 类型，没有的字段自动跳过
+    /// 列表行第二段信息：歌单 N 首 · 更新 MM-dd · 质量 · 年份 · 地区 · 类型。
     QString metaLine() const
     {
         QStringList parts;
         const QString scope = streamScopeLabel();
         if (!scope.isEmpty())
             parts.append(scope);
+        if (isPlaylist()) {
+            if (playlistTrackCount > 0)
+                parts.append(QStringLiteral("%1 首").arg(playlistTrackCount));
+            if (playlistUpdateTimeMs > 0) {
+                const QDateTime updated =
+                    QDateTime::fromMSecsSinceEpoch(playlistUpdateTimeMs);
+                if (updated.isValid())
+                    parts.append(QStringLiteral("更新 %1")
+                                     .arg(updated.toString(QStringLiteral("MM-dd"))));
+            }
+        }
         if (!quality.isEmpty())
             parts.append(quality);
         if (!year.isEmpty())

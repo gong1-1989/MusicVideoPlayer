@@ -42,6 +42,16 @@ struct SourceConfig
     // 值是 JSON 路径；以 @ 开头表示模板（@https://host/play?id={id}）
     QHash<QString, QString> fields;
 
+    /// “最新内容”入口：网页源填列表页地址，配置型接口源可填完整 API 地址；
+    /// 为空时配置型苹果 CMS 源按 ac=detail&pg=1 自动推导。
+    QString latestUrlTemplate;
+    /// “随机推荐”入口：网页源填首页/推荐页，接口源可填更大的时间窗地址。
+    QString randomUrlTemplate;
+    /// 该音乐源是否支持歌单发现（当前由网易云内置歌单池实现）。
+    bool playlistDiscovery = false;
+    /// 歌单池地址模板，支持 {offset}/{limit}；为空时用网易云默认池。
+    QString playlistUrlTemplate;
+
     /// 播放地址的形态：
     /// direct    = 一个字段就是一条直链
     /// episodes  = 一个字段里装了整部剧的剧集（采集接口的 "名称$地址#名称$地址" 格式），

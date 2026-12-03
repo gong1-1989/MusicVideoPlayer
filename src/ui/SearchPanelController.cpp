@@ -5,6 +5,7 @@
 #include "core/PlaylistModel.h"
 #include "net/HttpClient.h"
 #include "net/NetLimits.h"
+#include "net/NeteasePlaylistResolver.h"
 #include "net/SearchCoordinator.h"
 #include "net/SourceRegistry.h"
 #include "settings/AppSettings.h"
@@ -22,6 +23,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QEvent>
 #include <QFocusEvent>
 #include <QFontMetrics>
@@ -440,6 +442,24 @@ SearchPanelController::SearchPanelController(SearchCoordinator *coordinator,
     MVP_LOG_INFO(lcSearchPanel) << "初始化搜索面板";
     setupUi();
     setupDiscoveryFeatures();
+    m_playlistResolver = new NeteasePlaylistResolver(m_http, this);
+    connect(m_playlistResolver, &NeteasePlaylistResolver::tracksReady, this,
+            [this](const QString &, const QString &playlistId,
+                   const QVector<MediaItem> &items, int skipped, const QString &error) {
+                m_resolvingPlaylists.remove(playlistId);
+                if (!error.isEmpty()) {
+                    emit statusMessage(error);
+                    return;
+                }
+                emit addToPlaylistRequested(items, MediaType::Music);
+                if (skipped > 0) {
+                    emit statusMessage(tr("已加入 %1 首歌曲，跳过 %2 首付费/无版权曲目")
+                                           .arg(items.size())
+                                           .arg(skipped));
+                } else {
+                    emit statusMessage(tr("已加入歌单的 %1 首歌曲").arg(items.size()));
+                }
+            });
 }
 
 /// @brief 初始化结果列表模型、委托、事件过滤和主题响应。
@@ -512,7 +532,12 @@ void SearchPanelController::setupUi()
         m_searchDiagnostic.clear();
         m_ui.searchButton->setEnabled(true);
         applyButtonIcons(true);
-        emit statusMessage(tr("搜索中…"));
+        if (m_lastIntent == SearchIntent::Latest)
+            emit statusMessage(tr("正在发现最新内容…"));
+        else if (m_lastIntent == SearchIntent::Random)
+            emit statusMessage(tr("正在随机推荐…"));
+        else
+            emit statusMessage(tr("搜索中…"));
         // 一发起搜索就把折叠着的搜索列表放出来
         setAreaVisible(true);
     });
@@ -553,10 +578,13 @@ void SearchPanelController::setupUi()
 
                 // showResults 已按 URL 去重，状态栏统计必须用去重后的 m_results；
                 // 否则“共 N 条”会比列表实际条数多。
+                int playlistCount = 0;
                 int musicCount = 0;
                 int videoEpisodes = 0;
                 for (const MediaItem &item : std::as_const(m_results)) {
-                    if (item.type == MediaType::Video)
+                    if (item.isPlaylist())
+                        ++playlistCount;
+                    else if (item.type == MediaType::Video)
                         ++videoEpisodes;
                     else
                         ++musicCount;
@@ -570,11 +598,32 @@ void SearchPanelController::setupUi()
                         // 下一步可以清除筛选，而不是让“未搜索到结果”看起来像没网。
                         text = tr("未搜索到可播放结果（已过滤 %1 条）；可清除结果筛选查看")
                                    .arg(filtered);
+                    } else if (m_lastIntent == SearchIntent::Latest) {
+                        text = tr("未找到最新内容；可确认影视源已启用并检查源站入口");
+                    } else if (m_lastIntent == SearchIntent::Random) {
+                        text = tr("未找到随机推荐内容；可确认影视源已启用并稍后重试");
                     } else if (failed.isEmpty()) {
                         text = tr("未搜索到结果；可缩短关键词，或切换音乐/影视范围再试");
                     } else {
                         text = tr("未搜索到结果；可稍后重试或关闭失败源");
                     }
+                } else if (m_lastIntent != SearchIntent::Normal) {
+                    QStringList parts;
+                    if (playlistCount > 0)
+                        parts.append(tr("歌单 %1 个").arg(playlistCount));
+                    if (videoEntries > 0)
+                        parts.append(tr("影视 %1 部").arg(videoEntries));
+                    if (musicCount > 0)
+                        parts.append(tr("音乐 %1 首").arg(musicCount));
+                    if (parts.isEmpty())
+                        parts.append(tr("结果 %1 条").arg(m_results.size()));
+                    text = tr("搜索完成：%1，共 %2 页")
+                               .arg(parts.join(QStringLiteral("，")))
+                               .arg(pageCount());
+                    if (videoEpisodes > videoEntries)
+                        text += tr("（影视共 %1 集）").arg(videoEpisodes);
+                    if (filtered > 0)
+                        text += tr("（已过滤 %1 条）").arg(filtered);
                 } else {
                     text = tr("搜索完成：音乐 %1 首，视频 %2 个，共 %3 页")
                                .arg(musicCount)
@@ -677,10 +726,12 @@ void SearchPanelController::setupDiscoveryFeatures()
             m_contentFilter->addItem(tr("完整内容"), QStringLiteral("complete"));
             m_contentFilter->addItem(tr("试听"), QStringLiteral("preview"));
             m_contentFilter->addItem(tr("电台"), QStringLiteral("radio"));
+            m_contentFilter->addItem(tr("歌单"), QStringLiteral("playlist"));
             m_contentFilter->setItemData(
                 1, tr("排除试听片段和电台，只保留完整歌曲或影视正片"), Qt::ToolTipRole);
             m_contentFilter->setItemData(2, tr("只显示试听片段"), Qt::ToolTipRole);
             m_contentFilter->setItemData(3, tr("只显示电台节目"), Qt::ToolTipRole);
+            m_contentFilter->setItemData(4, tr("只显示可展开的歌单"), Qt::ToolTipRole);
 
             // 影视搜索经常把同一部剧的多集拆成多条；合集/单条筛选让用户
             // 可以只看能整组加入列表的合集，或只看零散单条。
@@ -914,8 +965,11 @@ void SearchPanelController::applyFilters(bool resetPage)
             && !item.quality.contains(quality, Qt::CaseInsensitive))
             continue;
         if (content == QLatin1String("complete")) {
-            // 空 streamScope 表示完整歌曲/影视正片；试听和电台必须排除。
+            // 空 streamScope 表示完整歌曲/影视正片；试听、电台、歌单都必须排除。
             if (!item.streamScope.isEmpty())
+                continue;
+        } else if (content == QLatin1String("playlist")) {
+            if (!item.isPlaylist())
                 continue;
         } else if (!content.isEmpty() && item.streamScope != content) {
             continue;
@@ -1125,17 +1179,25 @@ void SearchPanelController::toggleSearch()
     }
 
     // 粘贴的是网页/媒体直链时不再走多源关键词搜索，直接解析成一条可播放结果。
+    m_lastIntent = SearchIntent::Normal;
     if (tryHandlePastedLink(keyword))
         return;
 
     hideSuggestions();
     rememberKeyword(keyword);
+    // 只在这里解析一次意图：搜索按钮/回车、范围选择和状态栏统计共用同一结论。
+    const SearchQuery query = SearchQuery::parse(keyword);
+    m_lastIntent = query.intent;
+    if (m_playlistResolver != nullptr)
+        m_playlistResolver->abort();
+    m_resolvingPlaylists.clear();
     const SearchScope scope =
         m_ui.scopeCombo != nullptr
             ? static_cast<SearchScope>(m_ui.scopeCombo->currentData().toInt())
             : SearchScope::All;
     MVP_LOG_INFO(lcSearchPanel) << "发起关键词搜索" << keyword
                                 << static_cast<int>(scope)
+                                << "意图" << static_cast<int>(query.intent)
                                 << AppSettings::searchLimit();
     m_coordinator->search(keyword, AppSettings::searchLimit(), scope);
 }
@@ -1521,6 +1583,20 @@ void SearchPanelController::handleContextMenu(const QPoint &pos)
     if (!item.isValid())
         return;
 
+    // 歌单不是媒体直链：右键只给整单加入/浏览器打开，不给“播放/下载”。
+    if (item.isPlaylist()) {
+        QMenu playlistMenu(m_ui.list);
+        QAction *addAction = playlistMenu.addAction(
+            tr("加入播放列表（%1 首）").arg(item.playlistTrackCount));
+        QAction *openAction = playlistMenu.addAction(tr("在浏览器打开歌单"));
+        QAction *chosen = playlistMenu.exec(m_ui.list->viewport()->mapToGlobal(pos));
+        if (chosen == addAction)
+            requestPlaylistTracks(item);
+        else if (chosen == openAction && !item.webUrl.isEmpty())
+            QDesktopServices::openUrl(item.webUrl);
+        return;
+    }
+
     const QVector<MediaItem> entries = itemsForSearchEntry(item);
     const bool collection = item.collectionSize > 1;
     QMenu menu(m_ui.list);
@@ -1577,6 +1653,12 @@ void SearchPanelController::handleActivated(const QModelIndex &index)
     if (!item.isValid())
         return;
 
+    // 双击歌单行不是播放歌单网页，而是异步解析曲目后整单加入音乐列表。
+    if (item.isPlaylist()) {
+        requestPlaylistTracks(item);
+        return;
+    }
+
     const QVector<MediaItem> entries = itemsForSearchEntry(item);
     if (entries.isEmpty())
         return;
@@ -1587,4 +1669,27 @@ void SearchPanelController::handleActivated(const QModelIndex &index)
         return;
     }
     emit mediaActivated(entries.first());
+}
+
+/// @brief 双击/右键“加入播放列表”后解析歌单曲目。
+/// 只接受带 playlistDiscovery 的源；解析期间状态栏提示，完成后发批量加入信号。
+void SearchPanelController::requestPlaylistTracks(const MediaItem &item)
+{
+    if (item.playlistId.isEmpty()) {
+        emit statusMessage(tr("歌单信息不完整"));
+        return;
+    }
+    if (m_resolvingPlaylists.contains(item.playlistId)) {
+        emit statusMessage(tr("正在读取该歌单，请稍候…"));
+        return;
+    }
+    const SourceConfig source =
+        m_registry != nullptr ? m_registry->sourceById(item.sourceId) : SourceConfig();
+    if (!source.isValid() || !source.playlistDiscovery) {
+        emit statusMessage(tr("该歌单来源已不可用，请刷新搜索源后再试"));
+        return;
+    }
+    m_resolvingPlaylists.insert(item.playlistId);
+    emit statusMessage(tr("正在读取歌单曲目…"));
+    m_playlistResolver->resolve(source, item.playlistId);
 }

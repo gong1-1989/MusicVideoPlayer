@@ -74,6 +74,11 @@ int SearchRanker::relevanceScore(const MediaItem &item, const QString &keyword)
 /// @return 非负分数；空查询返回 0，调用方仍可按类型/源顺序稳定排列。
 int SearchRanker::relevanceScore(const MediaItem &item, const SearchQuery &query)
 {
+    // 最新/随机是“发现”而不是“关键词命中”：标题里恰好出现“最新”不能让
+    // 某条结果额外加权，否则接口的时间顺序会被打乱。
+    if (query.intent != SearchIntent::Normal)
+        return 0;
+
     const QString q = query.matchText.isEmpty() ? query.normalized : query.matchText;
     if (q.isEmpty())
         return 0;
@@ -215,15 +220,19 @@ QVector<MediaItem> SearchRanker::rankAndDedupe(const QVector<MediaItem> &items,
             unique[existing.value()] = candidate;
     }
 
-    std::stable_sort(unique.begin(), unique.end(), [](const ScoredItem &a, const ScoredItem &b) {
+    const bool preserveProviderOrder = query.intent != SearchIntent::Normal;
+    std::stable_sort(unique.begin(), unique.end(),
+                     [preserveProviderOrder](const ScoredItem &a, const ScoredItem &b) {
         if (typeOrder(a.item) != typeOrder(b.item))
             return typeOrder(a.item) < typeOrder(b.item);
-        if (a.score != b.score)
-            return a.score > b.score;
-        const int aQuality = qualityRank(a.item.quality);
-        const int bQuality = qualityRank(b.item.quality);
-        if (aQuality != bQuality)
-            return aQuality > bQuality;
+        if (!preserveProviderOrder) {
+            if (a.score != b.score)
+                return a.score > b.score;
+            const int aQuality = qualityRank(a.item.quality);
+            const int bQuality = qualityRank(b.item.quality);
+            if (aQuality != bQuality)
+                return aQuality > bQuality;
+        }
         return a.order < b.order;
     });
 

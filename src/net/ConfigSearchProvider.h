@@ -24,10 +24,16 @@ public:
     ~ConfigSearchProvider() override;
 
     void search(const QString &keyword, int limit) override;
+    void searchLatest(int limit) override;
+    void searchRandom(int limit) override;
     void abort() override;
 
 private:
+    void startTemplate(const QString &keyword, int limit, const QString &urlTemplate,
+                       bool sampleBaseNodes);
     void onReplyFinished();
+    /// 最新模式第一档为空时换更宽的时间窗；返回 true 表示已重新发起请求。
+    bool retryLatestFallback();
 
     // 二次解析：搜索命中后取详情换直链，最多 3 路并发；结果按原索引缓存保证顺序
     void launchDetails();
@@ -46,6 +52,14 @@ private:
     QUrl m_baseUrl;
     QUrl m_originUrl;               // 搜索接口的源站，用于裁剪 Cookie/Authorization
     QElapsedTimer m_searchTimer;
+
+    /// 最新/随机模式：同一轮内可能按更宽时间窗重试，均为无关键词请求。
+    QVector<QString> m_modeFallbacks;
+    int m_modeFallbackIndex = 0;
+    bool m_latestMode = false;
+    bool m_randomMode = false;
+    bool m_sampleBaseNodes = false;
+    QString m_emptyError;
 
     QVector<MediaItem> m_result;
     int m_filtered = 0;

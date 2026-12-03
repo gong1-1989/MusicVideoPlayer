@@ -15,9 +15,11 @@ class SearchProviderBase;
 class HttpClient;
 class SourceRegistry;
 
-/// 按源的 kind 创建对应实现：内置 / 外部解析器 / 配置驱动
+/// 按源的 kind 创建对应实现：内置 / 外部解析器 / 配置驱动。
+/// intent 非 Normal 时，具备歌单能力的音乐源改用网易云歌单发现实现。
 SearchProviderBase *createSearchProvider(const SourceConfig &config, HttpClient *http,
-                                         QObject *parent);
+                                         QObject *parent,
+                                         SearchIntent intent = SearchIntent::Normal);
 
 /// 搜索范围：决定这次请求下发到哪些已启用源。
 /// 只在发起搜索时生效，不影响结果列表里的类型筛选。
