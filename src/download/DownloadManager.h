@@ -9,13 +9,14 @@
 #include <QHash>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 #include <QVector>
 #include <QUrl>
 
 #include <functional>
 
 class DownloadTask;
-class HlsCacheBuilder;
+class HlsCacheCoordinator;
 class HttpClient;
 class MediaRemux;
 class QFile;
@@ -31,7 +32,8 @@ class DownloadManager : public QObject
     Q_OBJECT
 
 public:
-    explicit DownloadManager(HttpClient *http, QObject *parent = nullptr);
+    explicit DownloadManager(HttpClient *http, QObject *parent = nullptr,
+                             HlsCacheCoordinator *hlsCoordinator = nullptr);
     ~DownloadManager() override;
 
     /// 把真实 HLS 分片地址换成本机流转代理地址；空返回值表示本次回退直连。
@@ -226,7 +228,12 @@ private:
     HlsProxyUrlResolver m_hlsProxyUrlResolver;
     QVector<DownloadJob> m_jobs;
     QHash<QString, QPointer<DownloadTask>> m_tasks;
-    QHash<QString, QPointer<HlsCacheBuilder>> m_hlsBuilders;
+    /// 已提交给 HlsCacheCoordinator 的下载请求；构建器实例由协调器唯一持有，
+    /// 本管理器只按 requestId 接收进度并执行合成/发布。
+    QSet<QString> m_hlsRequests;
+    HlsCacheCoordinator *m_hlsCoordinator = nullptr;
+    /// 未由外部注入时由本管理器创建的协调器；外部注入的实例不归本类析构。
+    HlsCacheCoordinator *m_ownedHlsCoordinator = nullptr;
     QHash<QString, QPointer<MediaRemux>> m_cacheRemuxes;
     QHash<QString, MediaRemux *> m_remuxes;
     QHash<QString, QString> m_remuxOutputs;

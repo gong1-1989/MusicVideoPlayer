@@ -7,7 +7,7 @@
 
 #include "cache/MediaCache.h"
 #include "cache/LyricsCache.h"
-#include "cache/HlsCacheBuilder.h"
+#include "cache/HlsCacheCoordinator.h"
 #include "download/DownloadPaths.h"
 #include "download/DownloadTask.h"
 #include "download/MediaRemux.h"
@@ -86,11 +86,96 @@ void backupCorruptState(const QString &statePath)
 
 } // namespace
 
-DownloadManager::DownloadManager(HttpClient *http, QObject *parent)
+DownloadManager::DownloadManager(HttpClient *http, QObject *parent,
+                                 HlsCacheCoordinator *hlsCoordinator)
     : QObject(parent)
     , m_http(http)
+    , m_hlsCoordinator(hlsCoordinator)
     , m_statePath(StoragePaths::dataFile(QStringLiteral("downloads.json")))
 {
+    // 未由界面注入协调器时（测试或独立下载管理器）自建一个；桌面端必须
+    // 注入 MainWindow 使用的同一个实例，否则播放缓存和下载缓存仍会各跑一个
+    // 构建器。协调器只允许一个活动请求，排队和抢占都在它内部完成。
+    if (m_hlsCoordinator == nullptr) {
+        m_ownedHlsCoordinator = new HlsCacheCoordinator(http, this);
+        m_hlsCoordinator = m_ownedHlsCoordinator;
+    }
+    connect(m_hlsCoordinator, &HlsCacheCoordinator::progressChanged, this,
+            [this](const QString &requestId, const MediaItem &, int percent,
+                   const QString &detail) {
+                if (!m_hlsRequests.contains(requestId))
+                    return;
+                const int index = indexOf(requestId);
+                if (index < 0)
+                    return;
+                DownloadJob &job = m_jobs[index];
+                job.cachePercent = percent;
+                job.message = detail.isEmpty() ? tr("正在写入播放缓存")
+                                               : tr("下载中：%1").arg(detail);
+                scheduleNotify();
+            });
+    // 下载请求固定 tracksOnly=true，终态只会是 tracksReady/failed；不再
+    // 监听 completed，避免把 media-cache 生成的整段正文复制进下载目录（
+    // 那正是上一版被否决的重复存储路径）。
+    connect(m_hlsCoordinator, &HlsCacheCoordinator::tracksReady, this,
+            [this](const QString &requestId, const MediaItem &, const QString &videoPath,
+                   const QString &audioPath, bool hasAudio) {
+                MVP_LOG_INFO(lcDownloadManager) << "下载收到两轨就绪：" << requestId
+                                                << videoPath << audioPath << hasAudio;
+                if (!m_hlsRequests.remove(requestId))
+                    return;
+                const int index = indexOf(requestId);
+                if (index < 0)
+                    return;
+                DownloadJob &job = m_jobs[index];
+                job.cacheVideoPath = videoPath;
+                job.cacheAudioPath = audioPath;
+                job.cacheHasAudio = hasAudio;
+                scheduleSave();
+                // FFmpeg 可能在缓存期间被清理/拦截；此时不能把任务直接判失败，
+                // 退回旧 TS 链路，至少能交付完整视频。
+                if (!MediaRemux::isAvailable()) {
+                    fallbackCacheBackedToLegacy(requestId,
+                                                tr("没有找到 FFmpeg，改用直连 HLS 下载"));
+                    return;
+                }
+                if (!startCacheCompose(requestId, videoPath, audioPath, hasAudio)) {
+                    MVP_LOG_WARNING(lcDownloadManager) << "两轨就绪后无法启动合成：" << requestId;
+                    job.cachePercent = 0;
+                    finishJob(requestId, job.filePath, false,
+                              tr("播放缓存已完成，但无法合成 MP4"));
+                }
+            });
+    connect(m_hlsCoordinator, &HlsCacheCoordinator::failed, this,
+            [this](const QString &requestId, const MediaItem &, const QString &message) {
+                if (!m_hlsRequests.remove(requestId))
+                    return;
+                const int index = indexOf(requestId);
+                if (index < 0)
+                    return;
+                finishJob(requestId, m_jobs.at(index).filePath, false,
+                          message.isEmpty() ? tr("播放缓存下载失败") : message);
+            });
+    connect(m_hlsCoordinator, &HlsCacheCoordinator::snapshotUnsupported, this,
+            [this](const QString &requestId, const MediaItem &, const QString &) {
+                if (!m_hlsRequests.contains(requestId))
+                    return;
+                const int index = indexOf(requestId);
+                if (index < 0)
+                    return;
+                // 等 failed 信号收尾后，界面仍能看到“强制下载当前分片”入口；
+                // 用户确认后 retryJob 会切回旧 DownloadTask 快照链路。
+                m_jobs[index].needsSnapshotConsent = true;
+            });
+    connect(m_hlsCoordinator, &HlsCacheCoordinator::requestRejected, this,
+            [this](const QString &requestId, const MediaItem &, const QString &message) {
+                if (!m_hlsRequests.remove(requestId))
+                    return;
+                fallbackCacheBackedToLegacy(
+                    requestId, message.isEmpty() ? tr("播放缓存不可用，改用暂存下载")
+                                                 : message);
+            });
+
     m_saveTimer = new QTimer(this);
     m_saveTimer->setSingleShot(true);
     m_saveTimer->setInterval(900);
@@ -144,15 +229,17 @@ DownloadManager::~DownloadManager()
         if (!task.isNull())
             task->stopForExit();
     }
-    // cache-backed 下载的构建器持有分片任务，先保留轨道续传现场再释放。
-    const QHash<QString, QPointer<HlsCacheBuilder>> builders = m_hlsBuilders;
-    m_hlsBuilders.clear();
-    for (const QPointer<HlsCacheBuilder> &builder : builders) {
-        if (!builder.isNull()) {
-            builder->stopForExit();
-            builder->deleteLater();
-        }
+    // cache-backed 下载的构建器由协调器统一持有；本类只撤销自己的请求，
+    // 协调器会 stopForExit 保留轨道续传点。外部注入的协调器不能在这里
+    // shutdown，MainWindow 还要继续用同一个实例服务播放缓存。
+    const QSet<QString> hlsRequests = m_hlsRequests;
+    m_hlsRequests.clear();
+    for (const QString &requestId : hlsRequests) {
+        if (m_hlsCoordinator != nullptr)
+            m_hlsCoordinator->cancelRequest(requestId);
     }
+    if (m_ownedHlsCoordinator != nullptr)
+        m_ownedHlsCoordinator->shutdown();
     const QHash<QString, QPointer<MediaRemux>> cacheRemuxes = m_cacheRemuxes;
     m_cacheRemuxes.clear();
     for (const QPointer<MediaRemux> &remux : cacheRemuxes) {
@@ -461,7 +548,11 @@ int DownloadManager::activeCount() const
 /// @brief 注入播放代理分片解析器；只在播放代理可用时由主窗口设置。
 void DownloadManager::setHlsProxyUrlResolver(HlsProxyUrlResolver resolver)
 {
-    m_hlsProxyUrlResolver = std::move(resolver);
+    m_hlsProxyUrlResolver = resolver;
+    // 新链路的唯一构建器由协调器持有；这里同步注入，下载测试或独立管理器
+    // 没有 MainWindow 时也能让分片走流转代理，而不是退化成直连。
+    if (m_hlsCoordinator != nullptr)
+        m_hlsCoordinator->setProxyUrlResolver(resolver);
 }
 
 /// @brief 更新同时下载上限，并立即尝试补拉排队任务。
@@ -700,9 +791,9 @@ void DownloadManager::shutdownForExit()
             task->stopForExit();
         }
 
-        // cache-backed 下载的 HlsCacheBuilder 独立运行；退出必须停它并
+        // cache-backed 下载的构建器由协调器唯一持有；退出必须撤销请求并
         // 保留 .video/.audio 续传状态，下次启动才能接着缓存。
-        if (m_hlsBuilders.contains(job.id))
+        if (m_hlsRequests.contains(job.id))
             stopCacheBuilder(job.id);
 
         // 两轨缓存已完成、正在合成 MP4：退出时终止 FFmpeg，轨道保留，
@@ -1676,7 +1767,7 @@ void DownloadManager::startJob(const QString &id)
     if (index < 0 || m_shuttingDown)
         return;
     if (m_tasks.contains(id) || m_remuxes.contains(id)
-        || m_hlsBuilders.contains(id) || m_cacheRemuxes.contains(id))
+        || m_hlsRequests.contains(id) || m_cacheRemuxes.contains(id))
         return;
 
     DownloadJob &job = m_jobs[index];
@@ -2062,17 +2153,13 @@ void DownloadManager::startJob(const QString &id)
     scheduleNotify();
 }
 
-/// @brief 停止 cache-backed 构建器；保留 media-cache 轨道与续传点。
+/// @brief 撤销 cache-backed 下载请求；保留 media-cache 轨道与续传点。
 void DownloadManager::stopCacheBuilder(const QString &id)
 {
-    QPointer<HlsCacheBuilder> builder = m_hlsBuilders.take(id);
-    if (builder.isNull())
+    if (!m_hlsRequests.remove(id))
         return;
-    // 先断信号再停，避免 stopForExit 同步发 finished 后重入本管理器；
-    // stopForExit 只补检查点，不删 .mvpdownload / .resume.json。
-    builder->disconnect(this);
-    builder->stopForExit();
-    builder->deleteLater();
+    if (m_hlsCoordinator != nullptr)
+        m_hlsCoordinator->cancelRequest(id);
 }
 
 /// @brief 启动 cache-backed HLS 下载：两轨缓存完成 → 直接合成 MP4 → 发布。
@@ -2086,7 +2173,7 @@ void DownloadManager::startCacheBackedJob(const QString &id)
     if (index < 0 || m_shuttingDown)
         return;
     DownloadJob &job = m_jobs[index];
-    if (m_hlsBuilders.contains(id) || m_cacheRemuxes.contains(id))
+    if (m_hlsRequests.contains(id) || m_cacheRemuxes.contains(id))
         return;
 
     // 旧版本留下的 committed 成品：只有记录过最终字节数且磁盘一致才认。
@@ -2193,81 +2280,11 @@ void DownloadManager::startCacheBackedJob(const QString &id)
         return;
     }
 
-    HlsCacheBuilder *builder = new HlsCacheBuilder(m_http, this);
-    m_hlsBuilders.insert(id, builder);
-    builder->setProxyUrlResolver(m_hlsProxyUrlResolver);
-    builder->setPreferHighestVariant(true);
-    builder->setMaxBytes(job.maxBytes);
-    builder->setRateLimiter(&m_rateLimiter);
-    // 关键：只缓存两轨，缓存器不再自动生成 media-cache 正文。
-    builder->setTracksOnly(true);
-    const QPointer<HlsCacheBuilder> guard(builder);
-
-    connect(builder, &HlsCacheBuilder::progressChanged, this,
-            [this, id, guard](const MediaItem &, int percent, const QString &detail) {
-                if (guard.isNull() || m_hlsBuilders.value(id) != guard)
-                    return;
-                const int index = indexOf(id);
-                if (index < 0)
-                    return;
-                DownloadJob &job = m_jobs[index];
-                job.cachePercent = percent;
-                job.message = detail.isEmpty() ? tr("正在写入播放缓存")
-                                               : tr("下载中：%1").arg(detail);
-                scheduleNotify();
-            });
-    connect(builder, &HlsCacheBuilder::tracksReady, this,
-            [this, id, guard](const MediaItem &, const QString &videoPath,
-                              const QString &audioPath, bool hasAudio) {
-                if (guard.isNull() || m_hlsBuilders.value(id) != guard)
-                    return;
-                m_hlsBuilders.remove(id);
-                guard->deleteLater();
-                const int index = indexOf(id);
-                if (index < 0)
-                    return;
-                DownloadJob &job = m_jobs[index];
-                job.cacheVideoPath = videoPath;
-                job.cacheAudioPath = audioPath;
-                job.cacheHasAudio = hasAudio;
-                scheduleSave();
-                // FFmpeg 可能在缓存期间被清理/拦截；此时不能把任务直接判失败，
-                // 退回旧 TS 链路，至少能交付完整视频。
-                if (!MediaRemux::isAvailable()) {
-                    fallbackCacheBackedToLegacy(id, tr("没有找到 FFmpeg，改用直连 HLS 下载"));
-                    return;
-                }
-                if (!startCacheCompose(id, videoPath, audioPath, hasAudio)) {
-                    job.cachePercent = 0;
-                    finishJob(id, job.filePath, false,
-                              tr("播放缓存已完成，但无法合成 MP4"));
-                }
-            });
-    connect(builder, &HlsCacheBuilder::snapshotUnsupported, this,
-            [this, id, guard](const MediaItem &, const QString &) {
-                if (guard.isNull() || m_hlsBuilders.value(id) != guard)
-                    return;
-                const int index = indexOf(id);
-                if (index < 0)
-                    return;
-                // 等 failed 信号收尾后，界面仍能看到“强制下载当前分片”入口；
-                // 用户确认后 retryJob 会切回旧 DownloadTask 快照链路。
-                // snapshot 标记由 DownloadTask 真正按快照下载时再置位，
-                // 这里只登记“需要用户确认”。
-                m_jobs[index].needsSnapshotConsent = true;
-            });
-    connect(builder, &HlsCacheBuilder::failed, this,
-            [this, id, guard](const MediaItem &, const QString &message) {
-                if (guard.isNull() || m_hlsBuilders.value(id) != guard)
-                    return;
-                m_hlsBuilders.remove(id);
-                guard->deleteLater();
-                const int index = indexOf(id);
-                if (index < 0)
-                    return;
-                finishJob(id, m_jobs.at(index).filePath, false,
-                          message.isEmpty() ? tr("播放缓存下载失败") : message);
-            });
+    HlsCacheCoordinator::Options options;
+    options.tracksOnly = true;
+    options.preferHighestVariant = true;
+    options.maxBytes = job.maxBytes;
+    options.rateLimiter = &m_rateLimiter;
 
     job.status = DownloadJob::Status::Downloading;
     job.cachePercent = 0;
@@ -2278,20 +2295,18 @@ void DownloadManager::startCacheBackedJob(const QString &id)
     job.cacheCopySourcePath.clear();
     job.committed = false;
     scheduleSave();
-    // 立即通知界面：同一部影视若正在播放，MainWindow 会在同步回调里暂停
-    // 播放侧 HlsCacheBuilder，避免两个构建器同时写 media.video/.audio。
+    // 立即通知界面：同一部影视若正在播放，MainWindow 会在同步回调里撤销
+    // 播放缓存请求，把唯一的网络构建器让给手动下载。
     emit jobsChanged();
 
-    if (builder->start(cacheItem, job.url))
+    m_hlsRequests.insert(id);
+    if (m_hlsCoordinator != nullptr
+        && m_hlsCoordinator->requestDownload(id, cacheItem, job.url, options)) {
         return;
+    }
 
-    // start() 返回 false 且没有 failed 信号：非 HLS、目录/身份标记失败。
-    // 去掉构建器，退回原有暂存 TS 链路，保证下载入口不失效。
-    if (!m_hlsBuilders.contains(id))
-        return;
-    m_hlsBuilders.remove(id);
-    builder->disconnect(this);
-    builder->deleteLater();
+    // 协调器已退出或拒绝接收：退回原有暂存 TS 链路，保证下载入口不失效。
+    m_hlsRequests.remove(id);
     fallbackCacheBackedToLegacy(id, tr("播放缓存不可用，改用暂存下载"));
 }
 

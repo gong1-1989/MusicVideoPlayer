@@ -2,6 +2,7 @@
 /// @brief 下载入口的目录选择、缓存复用与队列桥接实现。
 #include "ui/DownloadController.h"
 
+#include "cache/HlsCacheCoordinator.h"
 #include "cache/MediaCache.h"
 #include "download/DownloadConcurrency.h"
 #include "download/DownloadManager.h"
@@ -30,12 +31,20 @@ Q_LOGGING_CATEGORY(lcDownloadController, "mvp.ui.download")
 /// @param http 共享 HTTP 客户端。
 /// @param dialogParent 下载管理器对话框的父窗口，可为空。
 /// @param parent 父对象。
-DownloadController::DownloadController(HttpClient *http, QWidget *dialogParent, QObject *parent)
+/// @param hlsCoordinator 主窗口共享的 HLS 缓存协调器；为空时自建，保证独立
+///        使用本控制器的测试也有一个串行调度器。
+DownloadController::DownloadController(HttpClient *http, QWidget *dialogParent,
+                                       QObject *parent,
+                                       HlsCacheCoordinator *hlsCoordinator)
     : QObject(parent)
     , m_http(http)
     , m_dialogParent(dialogParent)
-    , m_manager(new DownloadManager(http, this))
+    , m_hlsCoordinator(hlsCoordinator)
+    , m_manager(nullptr)
 {
+    if (m_hlsCoordinator == nullptr)
+        m_hlsCoordinator = new HlsCacheCoordinator(http, this);
+    m_manager = new DownloadManager(http, this, m_hlsCoordinator);
     MVP_LOG_INFO(lcDownloadController) << "初始化下载控制器";
     connect(m_manager, &DownloadManager::statusMessage,
             this, &DownloadController::statusMessage);
@@ -79,6 +88,15 @@ DownloadController::DownloadController(HttpClient *http, QWidget *dialogParent, 
         connect(network, &QNetworkInformation::transportMediumChanged, this, refresh);
         connect(network, &QNetworkInformation::reachabilityChanged, this, refresh);
     }
+}
+
+DownloadController::~DownloadController()
+{
+    // DownloadManager 析构会遍历自己的 HLS 请求并调用协调器撤销；协调器
+    // 是本控制器的 QObject 子对象，默认子对象销毁顺序可能先删协调器，
+    // 因此这里显式先删管理器，确保撤销调用落在仍存活的协调器上。
+    delete m_manager;
+    m_manager = nullptr;
 }
 
 /// @brief 把设置里的并发模式解析成实际路数并交给下载管理器。

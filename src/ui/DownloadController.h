@@ -14,6 +14,7 @@
 
 class DownloadManager;
 class DownloadManagerDialog;
+class HlsCacheCoordinator;
 class HttpClient;
 class LyricsDownloader;
 class QWidget;
@@ -25,7 +26,15 @@ class DownloadController : public QObject
     Q_OBJECT
 
 public:
-    DownloadController(HttpClient *http, QWidget *dialogParent, QObject *parent = nullptr);
+    DownloadController(HttpClient *http, QWidget *dialogParent, QObject *parent = nullptr,
+                       HlsCacheCoordinator *hlsCoordinator = nullptr);
+    /// 先销毁下载管理器再让其子对象析构：DownloadManager 析构会调用协调器
+    /// 撤销请求，协调器若先作为 QObject 子对象被删除就会留下悬空指针。
+    ~DownloadController() override;
+
+    /// 播放侧和下载侧必须共用同一个缓存协调器，进程内才只有一个活动
+    /// HlsCacheBuilder。主窗口直接取本控制器创建/注入的实例。
+    HlsCacheCoordinator *hlsCacheCoordinator() const { return m_hlsCoordinator; }
 
     /// 下载前按 sourceId 从源配置补回内存态 Cookie；不改变落盘内容。
     void setMediaItemResolver(std::function<MediaItem(const MediaItem &)> resolver);
@@ -84,6 +93,7 @@ private:
 
     HttpClient *m_http;
     QWidget *m_dialogParent;
+    HlsCacheCoordinator *m_hlsCoordinator = nullptr;
     DownloadManager *m_manager = nullptr;
     LyricsDownloader *m_lyricsDownloader = nullptr;
     QPointer<DownloadManagerDialog> m_dialog;

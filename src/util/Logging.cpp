@@ -47,6 +47,7 @@ QString moduleForCategory(const QString &category)
         {QStringLiteral("mvp.secret"), QStringLiteral("凭据")},
         {QStringLiteral("mvp.stream"), QStringLiteral("流代理")},
         {QStringLiteral("mvp.hls.cache"), QStringLiteral("HLS 缓存")},
+        {QStringLiteral("mvp.cache.hls.coordinator"), QStringLiteral("HLS 缓存调度")},
         {QStringLiteral("mvp.hls.playlist"), QStringLiteral("HLS 列表")},
         {QStringLiteral("mvp.cache"), QStringLiteral("缓存")},
         {QStringLiteral("mvp.cache.media"), QStringLiteral("播放缓存")},

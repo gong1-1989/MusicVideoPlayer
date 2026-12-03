@@ -38,7 +38,7 @@ class QFrame;
 class QLabel;
 class QVBoxLayout;
 class MusicVisualWidget;
-class HlsCacheBuilder;
+class HlsCacheCoordinator;
 class QShortcut;
 class QSplitter;
 
@@ -163,7 +163,7 @@ private:
     qint64 m_volumePopupHideMs = 0;
     QLabel *m_volumeLabel = nullptr;
     MusicVisualWidget *m_musicVisual = nullptr;
-    HlsCacheBuilder *m_hlsCache = nullptr;
+    HlsCacheCoordinator *m_hlsCache = nullptr;
     /// 左侧播放列表/右侧播放区的可拖动分隔条；见 setupSidebarSplitter()。
     QSplitter *m_sidebarSplitter = nullptr;
     /// 拆分后右侧中心区的新布局，承接原 layout_center 的全部控件。

@@ -651,7 +651,23 @@ void PlaybackController::playRowInternal(int row, bool autoAdvance)
         sourceKind = QStringLiteral("本地缓存");
         activeCachePath = completeCache;
         m_playingCompleteCache = true;
-    } else if (playbackItem.online && m_proxyReady && m_proxyThread->isRunning()) {
+    } else if (playbackItem.online) {
+        // 在线条目禁止播放器直连上游：没有完整缓存时必须先拿到本机流转代理
+        // 地址，由代理负责“有分片读本地、缺分片回源”的边缓存边播放。
+        // 代理线程没起来或注册失败时宁可报错，也不把上游 URL 交给播放器，
+        // 否则播放会和后台缓存各自拉一路，重复占带宽且绕过统一调度。
+        if (!m_proxyReady || m_proxyThread == nullptr || !m_proxyThread->isRunning()) {
+            const QString reason = tr("播放代理尚未就绪，已阻止直连上游");
+            MVP_LOG_WARNING(lcPlayer) << "在线播放禁止直连上游：" << reason
+                                      << HttpClient::redactUrl(playbackUrl);
+            emit errorOccurred(reason);
+            m_player->setSource(QUrl());
+            if (++m_consecutiveErrors < rowCount())
+                QTimer::singleShot(0, this, &PlaybackController::next);
+            else
+                m_player->stop();
+            return;
+        }
         const QString partial =
             cacheable ? MediaCache::partialFileForItem(playbackItem, item.url)
                       : QString();
@@ -676,8 +692,19 @@ void PlaybackController::playRowInternal(int row, bool autoAdvance)
                 proxied = proxy->proxyUrlFor(url, headers, cachePath, identity, origin);
             },
             Qt::BlockingQueuedConnection);
-        if (invoked && proxied.isValid())
-            source = proxied;
+        if (!invoked || !proxied.isValid()) {
+            const QString reason = tr("无法建立本机播放代理，已阻止直连上游");
+            MVP_LOG_WARNING(lcPlayer) << "播放代理建立失败，禁止直连上游：" << reason
+                                      << HttpClient::redactUrl(playbackUrl);
+            emit errorOccurred(reason);
+            m_player->setSource(QUrl());
+            if (++m_consecutiveErrors < rowCount())
+                QTimer::singleShot(0, this, &PlaybackController::next);
+            else
+                m_player->stop();
+            return;
+        }
+        source = proxied;
     }
 
     // 新 source 的首片还没就绪，此时任何 setPosition 都会被播放器丢弃，

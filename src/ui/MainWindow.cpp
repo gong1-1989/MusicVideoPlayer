@@ -5,7 +5,7 @@
 #include "ui_MainWindow.h"
 
 #include "core/PlaylistModel.h"
-#include "cache/HlsCacheBuilder.h"
+#include "cache/HlsCacheCoordinator.h"
 #include "download/DownloadPaths.h"
 #include "net/HttpClient.h"
 #include "net/MediaPageResolver.h"
@@ -124,14 +124,14 @@ MainWindow::MainWindow(QWidget *parent)
     }
     m_coordinator = new SearchCoordinator(m_registry, m_http, this);
 
-    // 下载对话框、HLS 后缀处理、任务进度与结果提示交给控制器
+    // 下载对话框、HLS 后缀处理、任务进度与结果提示交给控制器。
+    // 播放缓存与下载缓存必须共用一个协调器；控制器创建后主窗口直接取用，
+    // 进程内不再出现第二个 HlsCacheBuilder。
     m_downloads = new DownloadController(m_http, this, this);
+    m_hlsCache = m_downloads->hlsCacheCoordinator();
 
-    // HLS 影视播放时后台把全部分片合并转成 MP4 缓存；它不是用户下载任务，
-    // 只跟随当前播放条目，避免和下载队列抢并发/抢同一个目标文件。
-    m_hlsCache = new HlsCacheBuilder(m_http, this);
-    // 后台缓存要跟随播放器当前实际打开的码率，而不是主列表里最高的码率：
-    // 播放器把最近一次视频/音频播放列表 URL 回传给缓存器，由它匹配主列表。
+    // 唯一的 HLS 缓存构建器跟随播放器当前实际打开的码率，而不是主列表里
+    // 最高的码率：播放器把最近一次视频/音频播放列表 URL 回传给协调器。
     m_hlsCache->setPlaybackTrackResolvers(
         [this] { return m_player->lastHlsVideoPlaylistUrl(); },
         [this] { return m_player->lastHlsAudioPlaylistUrl(); });
@@ -147,23 +147,30 @@ MainWindow::MainWindow(QWidget *parent)
         };
     m_hlsCache->setProxyUrlResolver(hlsProxyUrlResolver);
     m_downloads->setHlsProxyUrlResolver(hlsProxyUrlResolver);
-    // 当前播放仍拿着代理地址时，缓存完成不能立刻删轨道/索引，否则播放会
-    // 在 100% 的瞬间退回直连；延迟到切换条目或程序退出再回收。
-    m_hlsCache->setRetainCompletedTrackFiles(true);
-    connect(m_hlsCache, &HlsCacheBuilder::progressChanged, this,
-            [this](const MediaItem &, int percent, const QString &detail) {
-                // 缓存是进行中任务：缓存期间占住状态行，结束后再让位给通知或
-                // 播放状态。percent 已包含在 detail 文案里。
+
+    const QString playbackRequestId = HlsCacheCoordinator::playbackRequestId();
+    connect(m_hlsCache, &HlsCacheCoordinator::progressChanged, this,
+            [this, playbackRequestId](const QString &requestId, const MediaItem &,
+                                      int percent, const QString &detail) {
+                // 协调器同时承载下载请求，状态行只显示当前播放缓存。
                 Q_UNUSED(percent);
+                if (requestId != playbackRequestId)
+                    return;
                 m_status->showProgress(detail);
             });
-    connect(m_hlsCache, &HlsCacheBuilder::completed, this,
-            [this](const MediaItem &item, const QString &) {
+    connect(m_hlsCache, &HlsCacheCoordinator::completed, this,
+            [this, playbackRequestId](const QString &requestId, const MediaItem &item,
+                                      const QString &) {
+                if (requestId != playbackRequestId)
+                    return;
                 m_status->finishProgress(
                     tr("影视缓存完成：%1").arg(item.displayName()));
             });
-    connect(m_hlsCache, &HlsCacheBuilder::failed, this,
-            [this](const MediaItem &item, const QString &message) {
+    connect(m_hlsCache, &HlsCacheCoordinator::failed, this,
+            [this, playbackRequestId](const QString &requestId, const MediaItem &item,
+                                      const QString &message) {
+                if (requestId != playbackRequestId)
+                    return;
                 // 加密/直播列表失败是正常能力边界，不弹窗打断播放；但这是
                 // 任务失败，优先级高于普通通知，至少保留数秒让用户看到原因。
                 m_status->finishProgress();
@@ -221,9 +228,11 @@ MainWindow::MainWindow(QWidget *parent)
             [this](const MediaItem &item, const QString &localPath) {
                 m_playlists->updateDownloadedItem(item, localPath);
                 // 手动下载已经产出完整 MP4，后台整段缓存不再需要继续补；
-                // 只清除这一个条目的“下载结束再恢复”现场，避免完成后又回源。
-                if (m_hlsCache != nullptr)
-                    m_hlsCache->cancelPausedForItem(item);
+                // 只撤销正在缓存的同一条目，不能打断用户当前播放的其他影视。
+                if (m_hlsCache != nullptr
+                    && mediaIdentity(m_player->currentItem()) == mediaIdentity(item)) {
+                    m_hlsCache->cancelPlayback();
+                }
             });
     // 下载队列变化时同步缓存压力：当前影视正在手动下载就暂停后台整段缓存，
     // 下载结束/失败/用户暂停后恢复；已有完整下载则不再恢复，避免重复回源。
@@ -232,16 +241,19 @@ MainWindow::MainWindow(QWidget *parent)
             return;
         const MediaItem current = m_player->currentItem();
         if (!current.isValid() || current.type != MediaType::Video || !current.online) {
-            m_hlsCache->cancelPausedForDownload();
+            m_hlsCache->cancelPlayback();
             return;
         }
         const QUrl source = m_player->activeUpstreamUrl();
         if (m_downloads->hasActiveDownloadFor(current)) {
-            m_hlsCache->suspendForDownload(current, source);
+            // 协调器只有一个构建器：手动下载启动即撤销同一条目的播放缓存，
+            // 下载结束后由下面的 else 分支重新请求续传，而不是另起一个实例。
+            m_hlsCache->cancelPlayback();
         } else if (m_downloads->hasCompletedDownloadFor(current)) {
-            m_hlsCache->cancelPausedForItem(current);
-        } else {
-            m_hlsCache->resumeAfterDownload(current, source);
+            // 已有完整下载文件，播放会直接走本地文件，不再重复缓存。
+            m_hlsCache->cancelPlayback();
+        } else if (source.isValid() && !source.isEmpty()) {
+            m_hlsCache->requestPlayback(current, source);
         }
     });
 
@@ -260,9 +272,10 @@ MainWindow::MainWindow(QWidget *parent)
             [this](const QString &text) { m_status->showError(text, 10000); });
     connect(m_playlists, &PlaylistController::playbackInvalidated,
             this, [this] {
-                // 先停后台 HLS 缓存再删缓存目录，避免分片下载句柄让删除一直重试。
+                // 先撤销唯一的缓存构建器再删缓存目录，避免分片下载句柄让
+                // 删除一直重试。缓存目录由 PlaylistController 负责删除。
                 if (m_hlsCache != nullptr)
-                    m_hlsCache->cancelAndRemove();
+                    m_hlsCache->cancelPlayback();
                 clearPlaybackUi();
             });
     connect(m_playlists, &PlaylistController::downloadRequested, this,
@@ -382,16 +395,17 @@ MainWindow::MainWindow(QWidget *parent)
                     m_musicVisual->hide();
                     ui->videoWidget->show();
                 }
-                // 同一部影视正在手动下载时，后台整段缓存先让路：两条链路
-                // 都从网络补齐同一批分片会重复回源。下载结束/暂停后再恢复。
+                // 播放缓存和手动下载共用一个协调器：正在下载同一条目时
+                // 播放侧不另外启动构建器，避免两条链路重复回源。
                 if (m_hlsCache != nullptr && item.type == MediaType::Video && item.online) {
+                    const QUrl source = m_player->activeUpstreamUrl();
                     if (m_downloads != nullptr && m_downloads->hasActiveDownloadFor(item))
-                        m_hlsCache->suspendForDownload(item, m_player->activeUpstreamUrl());
+                        m_hlsCache->cancelPlayback();
                     else if (m_downloads != nullptr
                              && m_downloads->hasCompletedDownloadFor(item))
-                        m_hlsCache->cancelPausedForItem(item);
-                    else
-                        m_hlsCache->start(item, m_player->activeUpstreamUrl());
+                        m_hlsCache->cancelPlayback();
+                    else if (source.isValid() && !source.isEmpty())
+                        m_hlsCache->requestPlayback(item, source);
                 }
             });
     connect(m_player, &PlaybackController::playbackStateChanged, this,
@@ -543,7 +557,7 @@ MainWindow::~MainWindow()
     }
     // 退出时中止 HLS 后台分片，但保留已下载轨道和续传点；下次播放继续缓存。
     if (m_hlsCache != nullptr)
-        m_hlsCache->stopForExit();
+        m_hlsCache->shutdown();
     if (m_fullscreen != nullptr)
         m_fullscreen->exitFullScreen();
     delete ui;
