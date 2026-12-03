@@ -44,7 +44,7 @@ DownloadController::DownloadController(HttpClient *http, QWidget *dialogParent,
 {
     if (m_hlsCoordinator == nullptr)
         m_hlsCoordinator = new HlsCacheCoordinator(http, this);
-    m_manager = new DownloadManager(http, this, m_hlsCoordinator);
+    m_manager = new DownloadManager(http, this);
     MVP_LOG_INFO(lcDownloadController) << "初始化下载控制器";
     connect(m_manager, &DownloadManager::statusMessage,
             this, &DownloadController::statusMessage);
