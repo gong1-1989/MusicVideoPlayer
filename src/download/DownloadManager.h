@@ -99,7 +99,8 @@ public:
     void shutdownForExit();
 
     bool removeJob(const QString &id);
-    /// 暂停正在下载/转封装/暂存复制的任务：保留半成品，之后可继续。
+    /// 暂停正在下载/转封装/暂存复制的任务，或冻结排队中的任务；两者都保留
+    /// 已下载进度，之后可继续。排队任务不会在并发槽位空出后自动开始。
     bool pauseJob(const QString &id);
     /// 继续已暂停任务；不重置续传字节。
     bool resumeJob(const QString &id);

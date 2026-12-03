@@ -7,13 +7,17 @@
 #include "core/PlaylistTreeModel.h"
 #include "cache/MediaCache.h"
 #include "cache/LyricsCache.h"
+#include "download/DownloadJob.h"
+#include "download/DownloadManager.h"
 #include "media/MediaItem.h"
 #include "net/HttpClient.h"
 #include "net/SearchCoordinator.h"
 #include "net/SourceRegistry.h"
 #include "settings/AppSettings.h"
+#include "storage/StoragePaths.h"
 #include "util/ScreenWakeGuard.h"
 #include "ui/LyricsController.h"
+#include "ui/DownloadManagerDialog.h"
 #include "ui/ListMetrics.h"
 #include "ui/PanelOverlayController.h"
 #include "ui/PlaylistController.h"
@@ -41,6 +45,9 @@
 #include <QFrame>
 #include <QImage>
 #include <QItemSelectionModel>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLineEdit>
 #include <QListView>
 #include <QLabel>
@@ -67,6 +74,7 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeView>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -138,6 +146,7 @@ private slots:
     void playlistSaveFailureKeepsDirtyAndRetries();
     void videoTreeViewDrawsChevronWithoutCrash();
     void settingsDialogMovesLayoutShortcutsAndConcurrency();
+    void downloadDialogSplitsUnfinishedAndCompleted();
     void previewItemNeverPersistsUnlessPromoted();
     void addSearchItemsAddsWholeCollectionInOneBatch();
     void playlistSplitsCollectionsWhenSearchKeyIsReused();
@@ -1696,6 +1705,98 @@ void UiLogicTest::settingsDialogMovesLayoutShortcutsAndConcurrency()
     QCOMPARE(speedLimit->count(), 7);
     QCOMPARE(speedLimit->itemData(0).toInt(), 0);
     QCOMPARE(speedLimit->itemData(6).toInt(), 10240);
+}
+
+/// @brief 下载窗口必须把未完成与已完成拆成两个任务页，按钮也各自归属。
+void UiLogicTest::downloadDialogSplitsUnfinishedAndCompleted()
+{
+    const QByteArray oldDataDir = qgetenv("MVP_DATA_DIR");
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    qputenv("MVP_DATA_DIR", temp.path().toUtf8());
+    QVERIFY(QDir(StoragePaths::dataDir()).exists()
+            || QDir().mkpath(StoragePaths::dataDir()));
+
+    auto makeJob = [&temp](const QString &id, const QString &title,
+                           DownloadJob::Status status) {
+        DownloadJob job;
+        job.id = id;
+        job.item.type = MediaType::Music;
+        job.item.title = title;
+        job.item.url = QUrl(QStringLiteral("https://example.invalid/%1.mp3").arg(id));
+        job.url = job.item.url;
+        job.filePath = temp.filePath(id + QStringLiteral(".mp3"));
+        job.status = status;
+        // Paused 且 pausedByUser=false 才代表“等待下载”的排队任务；
+        // 本测试要冻结的正是这种任务。
+        job.pausedByUser = false;
+        job.createdAt = QDateTime::currentDateTime();
+        return job;
+    };
+
+    QJsonArray jobs;
+    jobs.append(makeJob(QStringLiteral("active-a"), QStringLiteral("未完成任务"),
+                        DownloadJob::Status::Paused).toJson());
+    jobs.append(makeJob(QStringLiteral("failed-a"), QStringLiteral("失败任务"),
+                        DownloadJob::Status::Failed).toJson());
+    jobs.append(makeJob(QStringLiteral("done-a"), QStringLiteral("已完成任务"),
+                        DownloadJob::Status::Completed).toJson());
+    QJsonObject root;
+    root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("jobs"), jobs);
+
+    QFile state(StoragePaths::dataFile(QStringLiteral("downloads.json")));
+    QVERIFY(state.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    state.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    state.close();
+
+    {
+        HttpClient http;
+        DownloadManager manager(&http);
+        DownloadManagerDialog dialog(&manager, nullptr);
+
+        QTabWidget *tabs = dialog.findChild<QTabWidget *>(QStringLiteral("tab_main"));
+        QVERIFY(tabs != nullptr);
+        QCOMPARE(tabs->count(), 3);
+        QVERIFY(tabs->tabText(0).contains(QStringLiteral("未完成")));
+        QVERIFY(tabs->tabText(1).contains(QStringLiteral("已完成")));
+        QVERIFY(tabs->tabText(2).contains(QStringLiteral("缓存内容")));
+
+        QTreeWidget *activeTree =
+            dialog.findChild<QTreeWidget *>(QStringLiteral("downloadManagerTree"));
+        QTreeWidget *completedTree =
+            dialog.findChild<QTreeWidget *>(QStringLiteral("completedManagerTree"));
+        QVERIFY(activeTree != nullptr);
+        QVERIFY(completedTree != nullptr);
+        QCOMPARE(activeTree->topLevelItemCount(), 2);
+        QCOMPARE(completedTree->topLevelItemCount(), 1);
+        QCOMPARE(completedTree->topLevelItem(0)->text(0), QStringLiteral("已完成任务"));
+
+        // 全选未完成任务（含失败项）时，主按钮必须优先变成“暂停选中”，
+        // 不能因为选区里有失败任务就退回“重试失败”，否则排队任务无法一键冻结。
+        for (int i = 0; i < activeTree->topLevelItemCount(); ++i)
+            activeTree->topLevelItem(i)->setSelected(true);
+        QPushButton *primary =
+            dialog.findChild<QPushButton *>(QStringLiteral("btn_primaryAction"));
+        QVERIFY(primary != nullptr);
+        QCOMPARE(primary->text(), QStringLiteral("暂停选中"));
+
+        // 完成页的操作按钮在第二个页签内，不能出现在未完成页。
+        QWidget *completedPage = tabs->widget(1);
+        QPushButton *clearButton =
+            dialog.findChild<QPushButton *>(QStringLiteral("btn_completedClear"));
+        QPushButton *stopButton =
+            dialog.findChild<QPushButton *>(QStringLiteral("btn_downloadRemove"));
+        QVERIFY(clearButton != nullptr);
+        QVERIFY(stopButton != nullptr);
+        QVERIFY(completedPage->isAncestorOf(clearButton));
+        QVERIFY(!completedPage->isAncestorOf(stopButton));
+    }
+
+    if (oldDataDir.isEmpty())
+        qunsetenv("MVP_DATA_DIR");
+    else
+        qputenv("MVP_DATA_DIR", oldDataDir);
 }
 
 QTEST_MAIN(UiLogicTest)

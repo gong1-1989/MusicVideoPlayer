@@ -27,9 +27,10 @@ class DownloadManagerDialog;
 }
 QT_END_NAMESPACE
 
-/// 下载与缓存窗口：第一页是正在下载/暂停/失败任务，第二页是 media-cache
-/// 内容；非模态，下载过程中可以继续用播放器。两个页签共用同一套主题和
-/// 窗口入口，但各自保留独立的列与操作语义。
+/// 下载与缓存窗口：第一页是未完成任务（下载中/排队/暂停/失败），第二页
+/// 是已完成记录，第三页是 media-cache 内容；非模态，下载过程中可以继续
+/// 用播放器。未完成页和已完成页各自保留独立按钮与右键菜单，避免批量操作
+/// 跨状态误用。
 class DownloadManagerDialog : public QDialog
 {
     Q_OBJECT
@@ -52,25 +53,29 @@ private:
         RetryFailed,
         Pause,
         Resume,
-        OpenFile,
-        OpenFolder,
     };
 
     void applyHeaderStyle();
+    void configureTree(QTreeWidget *tree);
     void rebuild();
     void refreshJobs();
     void updateButtons();
+    void updateCompletedButtons();
     void updateTabLabels();
     void handlePrimaryAction();
+    QTreeWidget *taskTreeForCurrentPage() const;
     const DownloadJob *selectedJob() const;
     const DownloadJob *jobById(const QString &id) const;
+    QStringList selectedIdsIn(const QTreeWidget *tree) const;
     QStringList selectedIds() const;
+    QStringList selectedUserPausedIds() const;
     QStringList selectedIdsWithStatus(DownloadJob::Status status) const;
     QString jobIdAt(const QPoint &pos) const;
     void beginDrag();
     void finishDrag();
     void handleDrop(const QPoint &pos, bool *accepted);
     void showContextMenu(const QPoint &pos);
+    void showCompletedContextMenu(const QPoint &pos);
     void openSelectedFile();
     void openSelectedFolder();
     void retrySelected();
@@ -84,16 +89,21 @@ private:
     QTabWidget *m_tabs = nullptr;
     CacheCenterWidget *m_cachePage = nullptr;
     QTreeWidget *m_tree = nullptr;
+    QTreeWidget *m_completedTree = nullptr;
     QLabel *m_summary = nullptr;
+    QLabel *m_completedSummary = nullptr;
     QLabel *m_statusLabel = nullptr;
     QPushButton *m_primary = nullptr;
     QPushButton *m_remove = nullptr;
+    QPushButton *m_completedOpenFile = nullptr;
+    QPushButton *m_completedOpenFolder = nullptr;
+    QPushButton *m_completedRemove = nullptr;
+    QPushButton *m_completedClear = nullptr;
     PrimaryAction m_primaryAction = PrimaryAction::None;
-    /// 任务 id 到树行/进度条的映射；进度刷新只改这些已有控件，不再整树重建。
+    /// 任务 id 到树行/进度条的映射；未完成与已完成任务各自只出现在一页，
+    /// 因此两张树可以共用同一份 id 索引。
     QHash<QString, QTreeWidgetItem *> m_jobRows;
     QHash<QString, QProgressBar *> m_jobBars;
-    QTreeWidgetItem *m_activeGroup = nullptr;
-    QTreeWidgetItem *m_completedGroup = nullptr;
     QSet<QString> m_selectedIds;
     QString m_currentId;
     QStringList m_dragIds;

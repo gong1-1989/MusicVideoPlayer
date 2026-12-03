@@ -847,48 +847,55 @@ bool DownloadManager::removeJob(const QString &id)
     return true;
 }
 
-/// @brief 暂停当前任务：中止网络/复制/转封装，但保留暂存半成品供继续。
+/// @brief 暂停任务：正在下载的立即中止并保留半成品；排队中的直接标记为
+///        用户暂停，避免并发槽位空出后被 pumpQueue 自动拉起。
 bool DownloadManager::pauseJob(const QString &id)
 {
     const int index = indexOf(id);
     if (index < 0 || m_shuttingDown)
         return false;
     DownloadJob &job = m_jobs[index];
-    if (job.status != DownloadJob::Status::Downloading)
+    const bool downloading = job.status == DownloadJob::Status::Downloading;
+    const bool queued = job.status == DownloadJob::Status::Paused && !job.pausedByUser;
+    if (!downloading && !queued)
         return false;
 
-    // 三种中间阶段都可能正在占用 UI 背后的 I/O：播放缓存种子复制、
-    // 完整缓存复制、FFmpeg 转封装。先保留已写入部分并停掉它们。
-    cancelSeedCopy(id, false);
-    cancelCacheCopy(id, false);
-    // 正在跨盘发布时，源文件仍在暂存区；删掉下载目录里的临时副本，
-    // 继续后由 startStagedCompletion 重新发布。
-    cancelPublishCopy(id, true);
-    // cache-backed HLS 的下载器是 HlsCacheBuilder，不是 m_tasks；
-    // 先停它并保留 media-cache 轨道续传点。
-    stopCacheBuilder(id);
-    // 正在从两轨合成 MP4：暂停只丢半成品输出，轨道继续保留。
-    stopCacheCompose(id);
+    if (downloading) {
+        // 三种中间阶段都可能正在占用 UI 背后的 I/O：播放缓存种子复制、
+        // 完整缓存复制、FFmpeg 转封装。先保留已写入部分并停掉它们。
+        cancelSeedCopy(id, false);
+        cancelCacheCopy(id, false);
+        // 正在跨盘发布时，源文件仍在暂存区；删掉下载目录里的临时副本，
+        // 继续后由 startStagedCompletion 重新发布。
+        cancelPublishCopy(id, true);
+        // cache-backed HLS 的下载器是 HlsCacheBuilder，不是 m_tasks；
+        // 先停它并保留 media-cache 轨道续传点。
+        stopCacheBuilder(id);
+        // 正在从两轨合成 MP4：暂停只丢半成品输出，轨道继续保留。
+        stopCacheCompose(id);
 
-    if (m_remuxes.contains(id)) {
-        MediaRemux *remux = m_remuxes.take(id);
-        m_remuxOutputs.remove(id);
-        if (remux != nullptr) {
-            remux->cancel();
-            remux->deleteLater();
+        if (m_remuxes.contains(id)) {
+            MediaRemux *remux = m_remuxes.take(id);
+            m_remuxOutputs.remove(id);
+            if (remux != nullptr) {
+                remux->cancel();
+                remux->deleteLater();
+            }
         }
-    }
 
-    // DownloadTask::stopForExit() 会补发最后一次 checkpoint 再关闭文件，
-    // 不发 failed；直接复用它可以保证暂停后的字节数与磁盘一致。
-    if (QPointer<DownloadTask> task = m_tasks.take(id); task != nullptr)
-        task->stopForExit();
+        // DownloadTask::stopForExit() 会补发最后一次 checkpoint 再关闭文件，
+        // 不发 failed；直接复用它可以保证暂停后的字节数与磁盘一致。
+        if (QPointer<DownloadTask> task = m_tasks.take(id); task != nullptr)
+            task->stopForExit();
+    }
 
     job.status = DownloadJob::Status::Paused;
     job.pausedByUser = true;
     job.message = tr("已暂停，点击继续下载");
     scheduleSave();
     scheduleNotify();
+    // 无论暂停的是活动任务还是排队任务，都让调度器按新状态重排；
+    // 排队任务已被 pausedByUser 挡住，不会被后续空槽位拉起。
     QTimer::singleShot(0, this, &DownloadManager::pumpQueue);
     return true;
 }

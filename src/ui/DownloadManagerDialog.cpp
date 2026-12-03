@@ -1,5 +1,5 @@
 /// @file DownloadManagerDialog.cpp
-/// @brief “下载与缓存”窗口的数据绑定、双页签、批量操作与队列拖拽实现。
+/// @brief “下载与缓存”窗口的数据绑定、三页签、批量操作与队列拖拽实现。
 #include "ui/DownloadManagerDialog.h"
 #include "ui_DownloadManagerDialog.h"
 
@@ -47,8 +47,6 @@ namespace {
 
 /// 拖拽队列只在本窗口内部使用；不放行默认 InternalMove，避免源行被删。
 const char *kJobMime = "application/x-mvp-download-jobs";
-const int kGroupRole = Qt::UserRole + 1;
-const QString kCompletedGroup = QStringLiteral("completed");
 
 /// @brief 把字节数格式化为便于阅读的 KB/MB/GB。
 QString humanSize(qint64 bytes)
@@ -87,7 +85,7 @@ QString speedText(qint64 bytesPerSecond)
 
 } // namespace
 
-/// @brief 构建“下载与缓存”窗口，并把缓存内容页嵌入第二个页签。
+/// @brief 构建“下载与缓存”窗口，并把缓存内容页嵌入第三个页签。
 DownloadManagerDialog::DownloadManagerDialog(DownloadManager *manager,
                                              DownloadController *downloads,
                                              QWidget *parent)
@@ -99,28 +97,23 @@ DownloadManagerDialog::DownloadManagerDialog(DownloadManager *manager,
     ui->setupUi(this);
     m_tabs = ui->tab_main;
     m_tree = ui->downloadManagerTree;
-    // 下载列表是两级的“分组 + 任务”，但不需要树干分支列：Windows 上
-    // QTreeWidget 即使行内没有箭头，也会在每行左侧保留 branch/indent 区域，
-    // 浅色主题下显示成一块白色占位符。缩进归零后分支区消失，分组行仍可
-    // 通过双击展开/收起。
-    m_tree->setRootIsDecorated(false);
-    m_tree->setIndentation(0);
-    m_tree->setItemsExpandable(true);
-    m_tree->setExpandsOnDoubleClick(true);
-    m_tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    // 默认 InternalMove 会移动源行并在重建刷新时丢任务；这里只允许自绘拖拽，
-    // 真正排序交给 DownloadManager::moveJobs()。
-    m_tree->setDragEnabled(false);
+    m_completedTree = ui->completedManagerTree;
+    configureTree(m_tree);
+    configureTree(m_completedTree);
+    // 未完成页支持拖拽排队；已完成页只读，不进入下载队列拖拽逻辑。
     m_tree->setAcceptDrops(true);
     m_tree->viewport()->setAcceptDrops(true);
     m_tree->viewport()->installEventFilter(this);
-    m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
-    m_tree->setHeaderLabels({tr("名称"), tr("状态"), tr("进度"), tr("速度"),
-                             tr("大小"), tr("保存位置")});
+
     m_summary = ui->label_downloadSummary;
+    m_completedSummary = ui->label_completedSummary;
     m_statusLabel = ui->label_downloadStatus;
     m_primary = ui->btn_primaryAction;
     m_remove = ui->btn_downloadRemove;
+    m_completedOpenFile = ui->btn_completedOpenFile;
+    m_completedOpenFolder = ui->btn_completedOpenFolder;
+    m_completedRemove = ui->btn_completedRemove;
+    m_completedClear = ui->btn_completedClear;
 
     QFont titleFont = ui->downloadManagerTitle->font();
     titleFont.setPointSize(titleFont.pointSize() + 3);
@@ -137,13 +130,6 @@ DownloadManagerDialog::DownloadManagerDialog(DownloadManager *manager,
                 applyHeaderStyle();
             });
 
-    m_tree->header()->setStretchLastSection(true);
-    m_tree->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    m_tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    m_tree->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    m_tree->header()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    m_tree->header()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
-    m_tree->header()->setSectionResizeMode(5, QHeaderView::Stretch);
     applyHeaderStyle();
 
     const QString baseHint =
@@ -154,7 +140,7 @@ DownloadManagerDialog::DownloadManagerDialog(DownloadManager *manager,
         baseHint
         + tr("支持 Ctrl/Shift 多选和拖拽排队；下载中可暂停并保留进度，“停止选中”会删除未完成部分。"));
 
-    // 页签二承载原来的“缓存与内容中心”，只共用窗口入口和主题，
+    // 页签三承载原来的“缓存与内容中心”，只共用窗口入口和主题，
     // 不改缓存条目的列和操作语义。
     m_cachePage = new CacheCenterWidget(downloads, this);
     ui->layout_cachePage->addWidget(m_cachePage);
@@ -165,14 +151,28 @@ DownloadManagerDialog::DownloadManagerDialog(DownloadManager *manager,
             &DownloadManagerDialog::handlePrimaryAction);
     connect(m_remove, &QPushButton::clicked, this,
             &DownloadManagerDialog::removeSelected);
+    connect(m_completedOpenFile, &QPushButton::clicked, this,
+            &DownloadManagerDialog::openSelectedFile);
+    connect(m_completedOpenFolder, &QPushButton::clicked, this,
+            &DownloadManagerDialog::openSelectedFolder);
+    connect(m_completedRemove, &QPushButton::clicked, this,
+            &DownloadManagerDialog::removeSelected);
+    connect(m_completedClear, &QPushButton::clicked, this,
+            &DownloadManagerDialog::clearCompleted);
 
     connect(m_tree, &QTreeWidget::itemSelectionChanged, this,
             &DownloadManagerDialog::updateButtons);
+    connect(m_completedTree, &QTreeWidget::itemSelectionChanged, this,
+            &DownloadManagerDialog::updateCompletedButtons);
     connect(m_tree, &QTreeWidget::customContextMenuRequested, this,
             &DownloadManagerDialog::showContextMenu);
+    connect(m_completedTree, &QTreeWidget::customContextMenuRequested, this,
+            &DownloadManagerDialog::showCompletedContextMenu);
     connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
-        if (index == 1 && m_cachePage != nullptr)
+        if (index == 2 && m_cachePage != nullptr)
             m_cachePage->refresh();
+        updateButtons();
+        updateCompletedButtons();
         updateTabLabels();
     });
 
@@ -195,7 +195,38 @@ DownloadManagerDialog::~DownloadManagerDialog()
     delete ui;
 }
 
-/// @brief 按当前明暗主题重设树表头样式。
+/// @brief 统一两张任务树的列、选择与拖拽基础设置。
+/// @note 只做通用配置；未完成页的拖放能力在构造函数里单独开启，已完成页
+///       保持只读，避免把完成记录拖进下载队列。
+void DownloadManagerDialog::configureTree(QTreeWidget *tree)
+{
+    if (tree == nullptr)
+        return;
+    // 行内不再有分组层级，缩进归零可去掉 Windows 上左侧的 branch 占位区。
+    tree->setRootIsDecorated(false);
+    tree->setIndentation(0);
+    tree->setItemsExpandable(false);
+    tree->setExpandsOnDoubleClick(false);
+    tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    // 默认 InternalMove 会移动源行并在重建刷新时丢任务；未完成页只允许自绘
+    // 拖拽，真正排序交给 DownloadManager::moveJobs()。
+    tree->setDragEnabled(false);
+    tree->setAcceptDrops(false);
+    tree->setContextMenuPolicy(Qt::CustomContextMenu);
+    tree->setHeaderLabels({tr("名称"), tr("状态"), tr("进度"), tr("速度"),
+                           tr("大小"), tr("保存位置")});
+    if (tree->header() != nullptr) {
+        tree->header()->setStretchLastSection(true);
+        tree->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+        tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+        tree->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+        tree->header()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+        tree->header()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
+        tree->header()->setSectionResizeMode(5, QHeaderView::Stretch);
+    }
+}
+
+/// @brief 按当前明暗主题重设两张任务树的表头样式。
 void DownloadManagerDialog::applyHeaderStyle()
 {
     if (m_tree == nullptr || m_tree->header() == nullptr)
@@ -210,31 +241,37 @@ void DownloadManagerDialog::applyHeaderStyle()
     const QColor border = dark ? QColor(160, 190, 255, 52)
                                : QColor(80, 110, 200, 38);
 
-    auto *header = m_tree->header();
-    header->setStyleSheet(
-        QStringLiteral(
-            "QHeaderView { background-color: %1; border: none; }"
-            "QHeaderView::section {"
-            " background-color: %1; color: %2; border: none;"
-            " border-right: 1px solid %3; border-bottom: 1px solid %3;"
-            " padding: 8px 10px; font-weight: 600; }")
-            .arg(background.name(), text.name(), border.name(QColor::HexArgb)));
-    QPalette palette = header->palette();
-    palette.setColor(QPalette::Button, background);
-    palette.setColor(QPalette::ButtonText, text);
-    palette.setColor(QPalette::Window, background);
-    palette.setColor(QPalette::WindowText, text);
-    header->setPalette(palette);
-    header->setAutoFillBackground(true);
-    header->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    header->setHighlightSections(false);
+    auto styleHeader = [&](QTreeWidget *tree) {
+        if (tree == nullptr || tree->header() == nullptr)
+            return;
+        auto *header = tree->header();
+        header->setStyleSheet(
+            QStringLiteral(
+                "QHeaderView { background-color: %1; border: none; }"
+                "QHeaderView::section {"
+                " background-color: %1; color: %2; border: none;"
+                " border-right: 1px solid %3; border-bottom: 1px solid %3;"
+                " padding: 8px 10px; font-weight: 600; }")
+                .arg(background.name(), text.name(), border.name(QColor::HexArgb)));
+        QPalette palette = header->palette();
+        palette.setColor(QPalette::Button, background);
+        palette.setColor(QPalette::ButtonText, text);
+        palette.setColor(QPalette::Window, background);
+        palette.setColor(QPalette::WindowText, text);
+        header->setPalette(palette);
+        header->setAutoFillBackground(true);
+        header->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        header->setHighlightSections(false);
+    };
+    styleHeader(m_tree);
+    styleHeader(m_completedTree);
 }
 
 void DownloadManagerDialog::showEvent(QShowEvent *event)
 {
     QDialog::showEvent(event);
     ThemeManager::instance().applyWindowChrome(this);
-    if (m_cachePage != nullptr && m_tabs != nullptr && m_tabs->currentIndex() == 1)
+    if (m_cachePage != nullptr && m_tabs != nullptr && m_tabs->currentIndex() == 2)
         m_cachePage->refresh();
 }
 
@@ -247,137 +284,143 @@ void DownloadManagerDialog::setStatusMessage(const QString &text)
     m_statusLabel->setVisible(!text.isEmpty());
 }
 
-/// @brief 依据 DownloadManager 的当前任务快照重建整棵树。
-/// @note 重建前保存全部选中 id（多选），重建后按 id 恢复；下载进度刷新
-///       不能把用户正在批量操作的选区清掉。
+/// @brief 依据 DownloadManager 的当前任务快照重建未完成页与已完成页。
+/// @note 重建前保存两页的选中 id（多选），重建后按 id 恢复；进度刷新不能
+///       把用户正在批量操作的选区清掉。任务只出现在其中一页，因此两张树
+///       可以共用同一份 id 到行的索引。
 void DownloadManagerDialog::rebuild()
 {
-    if (m_manager == nullptr)
+    if (m_manager == nullptr || m_tree == nullptr || m_completedTree == nullptr)
+        return;
+    if (m_dragActive)
         return;
 
-    if (!m_dragActive) {
-        m_selectedIds.clear();
-        for (const QString &id : selectedIds())
-            m_selectedIds.insert(id);
-        const QTreeWidgetItem *current = m_tree->currentItem();
-        m_currentId = current != nullptr
-            ? current->data(0, Qt::UserRole).toString()
-            : QString();
-    } else {
-        return;
-    }
+    m_selectedIds.clear();
+    for (const QString &id : selectedIdsIn(m_tree))
+        m_selectedIds.insert(id);
+    for (const QString &id : selectedIdsIn(m_completedTree))
+        m_selectedIds.insert(id);
+    QTreeWidget *currentTree = taskTreeForCurrentPage();
+    const QTreeWidgetItem *current = currentTree != nullptr ? currentTree->currentItem()
+                                                            : nullptr;
+    m_currentId = current != nullptr
+        ? current->data(0, Qt::UserRole).toString()
+        : QString();
 
     {
-    const QSignalBlocker blocker(m_tree);
-    // 结构重建只在任务增删或完成分组变化时发生；批量构建期间关掉重绘，
-    // 避免每插一行就触发一次布局和表头 ResizeToContents。
-    const bool treeUpdates = m_tree->updatesEnabled();
-    const bool viewportUpdates = m_tree->viewport()->updatesEnabled();
-    m_tree->setUpdatesEnabled(false);
-    m_tree->viewport()->setUpdatesEnabled(false);
-    m_jobRows.clear();
-    m_jobBars.clear();
-    m_activeGroup = nullptr;
-    m_completedGroup = nullptr;
-    m_tree->clear();
+        const QSignalBlocker activeBlocker(m_tree);
+        const QSignalBlocker completedBlocker(m_completedTree);
+        // 批量构建期间关掉重绘，避免每插一行就触发一次布局和表头
+        // ResizeToContents。
+        const bool activeUpdates = m_tree->updatesEnabled();
+        const bool activeViewport = m_tree->viewport()->updatesEnabled();
+        const bool completedUpdates = m_completedTree->updatesEnabled();
+        const bool completedViewport = m_completedTree->viewport()->updatesEnabled();
+        m_tree->setUpdatesEnabled(false);
+        m_tree->viewport()->setUpdatesEnabled(false);
+        m_completedTree->setUpdatesEnabled(false);
+        m_completedTree->viewport()->setUpdatesEnabled(false);
 
-    QVector<DownloadJob> active;
-    QVector<DownloadJob> completed;
-    for (const DownloadJob &job : m_manager->jobs()) {
-        if (job.status == DownloadJob::Status::Completed)
-            completed.append(job);
-        else
-            active.append(job);
-    }
+        m_jobRows.clear();
+        m_jobBars.clear();
+        m_tree->clear();
+        m_completedTree->clear();
 
-    qint64 totalSpeed = 0;
-    for (const DownloadJob &job : active) {
-        if (job.status == DownloadJob::Status::Downloading)
-            totalSpeed += job.bytesPerSecond;
-    }
-    m_summary->setText(tr("未完成 %1 个 · 已完成 %2 个 · 总速度 %3 · 普通任务退出后自动续传，快照任务不会")
-                            .arg(active.size())
-                            .arg(completed.size())
-                            .arg(speedText(totalSpeed)));
+        QVector<DownloadJob> active;
+        QVector<DownloadJob> completed;
+        for (const DownloadJob &job : m_manager->jobs()) {
+            if (job.status == DownloadJob::Status::Completed)
+                completed.append(job);
+            else
+                active.append(job);
+        }
 
-    auto makeGroup = [this](const QString &text, const QString &kind) {
-        auto *group = new QTreeWidgetItem(m_tree);
-        group->setFirstColumnSpanned(true);
-        group->setFlags(Qt::ItemIsEnabled);
-        group->setData(0, kGroupRole, kind);
-        QFont font = group->font(0);
-        font.setBold(true);
-        group->setFont(0, font);
-        group->setText(0, text);
-        group->setExpanded(true);
-        return group;
-    };
+        qint64 totalSpeed = 0;
+        for (const DownloadJob &job : active) {
+            if (job.status == DownloadJob::Status::Downloading)
+                totalSpeed += job.bytesPerSecond;
+        }
+        m_summary->setText(tr("未完成 %1 个 · 总速度 %2")
+                               .arg(active.size())
+                               .arg(speedText(totalSpeed)));
+        m_completedSummary->setText(tr("已完成 %1 个 · 可打开文件或移除记录")
+                                        .arg(completed.size()));
 
-    QTreeWidgetItem *currentRow = nullptr;
-    auto addJob = [this, &currentRow](QTreeWidgetItem *group, const DownloadJob &job) {
-        auto *row = new QTreeWidgetItem(group);
-        row->setData(0, Qt::UserRole, job.id);
-        row->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-        row->setText(0, job.item.title);
-        row->setToolTip(0, job.item.title);
-        row->setText(1, job.statusText());
-        row->setToolTip(1, job.statusText());
-        const QString speed = job.status == DownloadJob::Status::Downloading
-            ? speedText(job.bytesPerSecond)
-            : QStringLiteral("—");
-        row->setText(3, speed);
-        row->setToolTip(3, speed);
-        row->setText(4, sizeText(job));
-        const QString path = QFileInfo(job.filePath).absoluteFilePath();
-        row->setText(5, path);
-        row->setToolTip(5, path);
+        QTreeWidgetItem *currentRow = nullptr;
+        auto addJob = [this, &currentRow](QTreeWidget *tree, const DownloadJob &job,
+                                          bool withProgress) {
+            auto *row = new QTreeWidgetItem(tree);
+            row->setData(0, Qt::UserRole, job.id);
+            row->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+            row->setText(0, job.item.title);
+            row->setToolTip(0, job.item.title);
+            row->setText(1, job.statusText());
+            row->setToolTip(1, job.statusText());
+            const QString speed = job.status == DownloadJob::Status::Downloading
+                ? speedText(job.bytesPerSecond)
+                : QStringLiteral("—");
+            row->setText(3, speed);
+            row->setToolTip(3, speed);
+            row->setText(4, sizeText(job));
+            const QString path = QFileInfo(job.filePath).absoluteFilePath();
+            row->setText(5, path);
+            row->setToolTip(5, path);
 
-        auto *bar = new QProgressBar(m_tree);
-        // 进度条只用于展示；让鼠标事件穿透到 viewport，否则按在进度列
-        // 无法起拖，也无法用 Ctrl/Shift 在整行任意位置多选。
-        bar->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-        bar->setRange(0, 100);
-        bar->setValue(job.percent());
-        bar->setTextVisible(true);
-        bar->setFormat(QStringLiteral("%1%").arg(job.percent()));
-        bar->setMinimumWidth(150);
-        m_tree->setItemWidget(row, 2, bar);
-        m_jobRows.insert(job.id, row);
-        m_jobBars.insert(job.id, bar);
+            if (withProgress) {
+                auto *bar = new QProgressBar(tree);
+                // 进度条只用于展示；让鼠标事件穿透到 viewport，否则按在
+                // 进度列无法起拖，也无法用 Ctrl/Shift 在整行任意位置多选。
+                bar->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+                bar->setRange(0, 100);
+                bar->setValue(job.percent());
+                bar->setTextVisible(true);
+                bar->setFormat(QStringLiteral("%1%").arg(job.percent()));
+                bar->setMinimumWidth(150);
+                tree->setItemWidget(row, 2, bar);
+                m_jobBars.insert(job.id, bar);
+            } else {
+                // 已完成记录不再维护进度条，固定显示 100%，也避免完成页
+                // 为大量历史记录创建无意义的子控件。
+                row->setText(2, QStringLiteral("100%"));
+            }
+            m_jobRows.insert(job.id, row);
 
-        if (m_selectedIds.contains(job.id))
-            row->setSelected(true);
-        if (job.id == m_currentId)
-            currentRow = row;
-    };
+            if (m_selectedIds.contains(job.id))
+                row->setSelected(true);
+            if (job.id == m_currentId)
+                currentRow = row;
+        };
 
-    if (active.isEmpty()) {
-        m_activeGroup = makeGroup(tr("正在下载 / 未完成 (0)"), QStringLiteral("active"));
-        auto *empty = new QTreeWidgetItem(m_activeGroup);
-        empty->setText(0, tr("暂无未完成的下载"));
-        empty->setFlags(Qt::ItemIsEnabled);
-        empty->setFirstColumnSpanned(true);
-    } else {
-        m_activeGroup = makeGroup(tr("正在下载 / 未完成 (%1)").arg(active.size()),
-                                  QStringLiteral("active"));
         for (const DownloadJob &job : active)
-            addJob(m_activeGroup, job);
-    }
+            addJob(m_tree, job, true);
+        if (active.isEmpty()) {
+            auto *empty = new QTreeWidgetItem(m_tree);
+            empty->setText(0, tr("暂无未完成的下载"));
+            empty->setFlags(Qt::ItemIsEnabled);
+            empty->setFirstColumnSpanned(true);
+        }
 
-    if (!completed.isEmpty()) {
-        m_completedGroup = makeGroup(tr("下载完成 (%1)").arg(completed.size()),
-                                     kCompletedGroup);
         for (const DownloadJob &job : completed)
-            addJob(m_completedGroup, job);
-    }
+            addJob(m_completedTree, job, false);
+        if (completed.isEmpty()) {
+            auto *empty = new QTreeWidgetItem(m_completedTree);
+            empty->setText(0, tr("暂无已完成记录"));
+            empty->setFlags(Qt::ItemIsEnabled);
+            empty->setFirstColumnSpanned(true);
+        }
 
-    if (currentRow != nullptr)
-        m_tree->setCurrentItem(currentRow, 0, QItemSelectionModel::NoUpdate);
-    m_tree->viewport()->setUpdatesEnabled(viewportUpdates);
-    m_tree->setUpdatesEnabled(treeUpdates);
+        if (currentRow != nullptr)
+            currentRow->treeWidget()->setCurrentItem(
+                currentRow, 0, QItemSelectionModel::NoUpdate);
+
+        m_completedTree->viewport()->setUpdatesEnabled(completedViewport);
+        m_completedTree->setUpdatesEnabled(completedUpdates);
+        m_tree->viewport()->setUpdatesEnabled(activeViewport);
+        m_tree->setUpdatesEnabled(activeUpdates);
     }
 
     updateButtons();
+    updateCompletedButtons();
     updateTabLabels();
 }
 
@@ -399,10 +442,8 @@ void DownloadManagerDialog::refreshJobs()
                 break;
             }
             const bool jobCompleted = job.status == DownloadJob::Status::Completed;
-            const bool rowInExpectedGroup = jobCompleted
-                ? (m_completedGroup != nullptr && rowIt.value()->parent() == m_completedGroup)
-                : (m_activeGroup != nullptr && rowIt.value()->parent() == m_activeGroup);
-            if (!rowInExpectedGroup) {
+            if (rowIt.value()->treeWidget()
+                != (jobCompleted ? m_completedTree : m_tree)) {
                 structuralChange = true;
                 break;
             }
@@ -469,71 +510,95 @@ void DownloadManagerDialog::refreshJobs()
         }
     }
 
-    m_summary->setText(tr("未完成 %1 个 · 已完成 %2 个 · 总速度 %3 · 普通任务退出后自动续传，快照任务不会")
+    m_summary->setText(tr("未完成 %1 个 · 总速度 %2")
                            .arg(activeCount)
-                           .arg(completedCount)
                            .arg(speedText(totalSpeed)));
+    m_completedSummary->setText(tr("已完成 %1 个 · 可打开文件或移除记录")
+                                    .arg(completedCount));
 
     // 只有状态变化才会影响按钮可用性和页签里的未完成计数；纯进度/速度
     // 变化不碰这两个函数，避免它们再遍历一次全部任务。
     if (statusChanged) {
         updateButtons();
+        updateCompletedButtons();
         updateTabLabels();
     }
 }
 
-/// @brief 按当前选中集合启用按钮；多选时批量操作。
+/// @brief 未完成页按钮：只处理下载中、排队、暂停和失败任务。
 void DownloadManagerDialog::updateButtons()
 {
-    const QStringList ids = selectedIds();
+    const QStringList ids = selectedIdsIn(m_tree);
     bool anyDownloading = false;
-    bool anyPaused = false;
+    bool anyQueued = false;
+    bool anyUserPaused = false;
     bool anyFailed = false;
-    bool allCompleted = !ids.isEmpty();
     for (const QString &id : ids) {
         const DownloadJob *job = jobById(id);
         if (job == nullptr)
             continue;
         anyDownloading = anyDownloading || job->status == DownloadJob::Status::Downloading;
-        anyPaused = anyPaused || job->status == DownloadJob::Status::Paused;
+        anyQueued = anyQueued
+            || (job->status == DownloadJob::Status::Paused && !job->pausedByUser);
+        anyUserPaused = anyUserPaused
+            || (job->status == DownloadJob::Status::Paused && job->pausedByUser);
         anyFailed = anyFailed || job->status == DownloadJob::Status::Failed;
-        allCompleted = allCompleted && job->status == DownloadJob::Status::Completed;
     }
 
-    const bool single = ids.size() == 1;
-    const DownloadJob *job = single ? jobById(ids.first()) : nullptr;
-    const bool fileExists = job != nullptr
-        && job->status == DownloadJob::Status::Completed
-        && QFileInfo::exists(job->filePath);
-
     m_remove->setEnabled(!ids.isEmpty());
-    m_remove->setText(allCompleted ? tr("移除记录") : tr("停止选中"));
+    m_remove->setText(tr("停止选中"));
 
     // 主按钮只呈现当前选区最可能执行的一个动作；其余批量操作仍在右键菜单。
+    // 优先级按“活动任务 → 可继续任务 → 失败任务”排序：全选未完成任务时
+    // 即使夹着失败项，也要先给出“暂停选中”，否则排队任务无法一键冻结。
     m_primaryAction = PrimaryAction::None;
     m_primary->setEnabled(false);
     m_primary->setText(tr("选择任务"));
-    if (anyFailed) {
-        m_primaryAction = PrimaryAction::RetryFailed;
-        m_primary->setText(tr("重试失败"));
-        m_primary->setEnabled(true);
-    } else if (anyDownloading) {
+    if (anyDownloading || anyQueued) {
+        // 排队任务与下载中任务都算“可暂停”：暂停排队任务会立即冻结它，
+        // 避免并发槽位空出后自动开始。
         m_primaryAction = PrimaryAction::Pause;
         m_primary->setText(ids.size() > 1 ? tr("暂停选中") : tr("暂停下载"));
         m_primary->setEnabled(true);
-    } else if (anyPaused) {
+    } else if (anyUserPaused) {
         m_primaryAction = PrimaryAction::Resume;
         m_primary->setText(tr("继续选中"));
         m_primary->setEnabled(true);
-    } else if (fileExists) {
-        m_primaryAction = PrimaryAction::OpenFile;
-        m_primary->setText(tr("打开文件"));
-        m_primary->setEnabled(true);
-    } else if (job != nullptr && job->status == DownloadJob::Status::Completed) {
-        m_primaryAction = PrimaryAction::OpenFolder;
-        m_primary->setText(tr("打开目录"));
+    } else if (anyFailed) {
+        m_primaryAction = PrimaryAction::RetryFailed;
+        m_primary->setText(tr("重试失败"));
         m_primary->setEnabled(true);
     }
+}
+
+/// @brief 已完成页按钮：只启用打开文件、打开目录、移除记录和清空已完成。
+void DownloadManagerDialog::updateCompletedButtons()
+{
+    const QStringList ids = selectedIdsIn(m_completedTree);
+    const DownloadJob *single = ids.size() == 1 ? jobById(ids.first()) : nullptr;
+    const bool fileExists = single != nullptr
+        && single->status == DownloadJob::Status::Completed
+        && QFileInfo::exists(single->filePath);
+
+    if (m_completedOpenFile != nullptr)
+        m_completedOpenFile->setEnabled(fileExists);
+    if (m_completedOpenFolder != nullptr)
+        m_completedOpenFolder->setEnabled(single != nullptr
+                                          && !single->filePath.isEmpty());
+    if (m_completedRemove != nullptr)
+        m_completedRemove->setEnabled(!ids.isEmpty());
+
+    bool hasCompleted = false;
+    if (m_manager != nullptr) {
+        for (const DownloadJob &job : m_manager->jobs()) {
+            if (job.status == DownloadJob::Status::Completed) {
+                hasCompleted = true;
+                break;
+            }
+        }
+    }
+    if (m_completedClear != nullptr)
+        m_completedClear->setEnabled(hasCompleted);
 }
 
 /// @brief 更新两个页签上的实时计数。
@@ -542,15 +607,19 @@ void DownloadManagerDialog::updateTabLabels()
     if (m_tabs == nullptr)
         return;
     int unfinished = 0;
+    int completed = 0;
     if (m_manager != nullptr) {
         for (const DownloadJob &job : m_manager->jobs()) {
-            if (job.status != DownloadJob::Status::Completed)
+            if (job.status == DownloadJob::Status::Completed)
+                ++completed;
+            else
                 ++unfinished;
         }
     }
-    m_tabs->setTabText(0, tr("下载任务 (%1)").arg(unfinished));
+    m_tabs->setTabText(0, tr("未完成 (%1)").arg(unfinished));
+    m_tabs->setTabText(1, tr("已完成 (%1)").arg(completed));
     const int cacheEntries = m_cachePage != nullptr ? m_cachePage->entryCount() : 0;
-    m_tabs->setTabText(1, tr("缓存内容 (%1)").arg(cacheEntries));
+    m_tabs->setTabText(2, tr("缓存内容 (%1)").arg(cacheEntries));
 }
 
 /// @brief 执行底部主按钮当前对应的动作。
@@ -566,21 +635,24 @@ void DownloadManagerDialog::handlePrimaryAction()
     case PrimaryAction::Resume:
         resumeSelected();
         break;
-    case PrimaryAction::OpenFile:
-        openSelectedFile();
-        break;
-    case PrimaryAction::OpenFolder:
-        openSelectedFolder();
-        break;
     case PrimaryAction::None:
         break;
     }
 }
 
-QStringList DownloadManagerDialog::selectedIds() const
+/// @brief 当前任务页对应的任务树；缓存页没有选中任务，默认回未完成页。
+QTreeWidget *DownloadManagerDialog::taskTreeForCurrentPage() const
+{
+    return (m_tabs != nullptr && m_tabs->currentIndex() == 1) ? m_completedTree
+                                                               : m_tree;
+}
+
+QStringList DownloadManagerDialog::selectedIdsIn(const QTreeWidget *tree) const
 {
     QStringList ids;
-    const QList<QTreeWidgetItem *> items = m_tree->selectedItems();
+    if (tree == nullptr)
+        return ids;
+    const QList<QTreeWidgetItem *> items = tree->selectedItems();
     for (const QTreeWidgetItem *item : items) {
         const QString id = item->data(0, Qt::UserRole).toString();
         if (!id.isEmpty() && !ids.contains(id))
@@ -589,10 +661,29 @@ QStringList DownloadManagerDialog::selectedIds() const
     return ids;
 }
 
+QStringList DownloadManagerDialog::selectedIds() const
+{
+    return selectedIdsIn(taskTreeForCurrentPage());
+}
+
+/// @brief 只收集用户主动暂停的任务；“等待下载”的排队任务不算可继续项。
+QStringList DownloadManagerDialog::selectedUserPausedIds() const
+{
+    QStringList ids;
+    for (const QString &id : selectedIdsIn(m_tree)) {
+        const DownloadJob *job = jobById(id);
+        if (job != nullptr && job->status == DownloadJob::Status::Paused
+            && job->pausedByUser) {
+            ids.append(id);
+        }
+    }
+    return ids;
+}
+
 QStringList DownloadManagerDialog::selectedIdsWithStatus(DownloadJob::Status status) const
 {
     QStringList ids;
-    for (const QString &id : selectedIds()) {
+    for (const QString &id : selectedIdsIn(m_tree)) {
         const DownloadJob *job = jobById(id);
         if (job != nullptr && job->status == status)
             ids.append(id);
@@ -613,7 +704,8 @@ const DownloadJob *DownloadManagerDialog::jobById(const QString &id) const
 
 const DownloadJob *DownloadManagerDialog::selectedJob() const
 {
-    const QTreeWidgetItem *item = m_tree->currentItem();
+    QTreeWidget *tree = taskTreeForCurrentPage();
+    const QTreeWidgetItem *item = tree != nullptr ? tree->currentItem() : nullptr;
     if (item == nullptr)
         return nullptr;
     return jobById(item->data(0, Qt::UserRole).toString());
@@ -730,25 +822,18 @@ void DownloadManagerDialog::handleDrop(const QPoint &pos, bool *accepted)
         return;
 
     QTreeWidgetItem *item = m_tree->itemAt(pos);
-    if (item != nullptr && item->data(0, kGroupRole).toString() == kCompletedGroup)
-        return;
-
     QString beforeId;
     if (item != nullptr) {
         const QString id = item->data(0, Qt::UserRole).toString();
         if (id.isEmpty()) {
-            // 落在分组标题上：插到该组第一行之前；空组视为末尾。
-            if (item->childCount() > 0)
-                beforeId = item->child(0)->data(0, Qt::UserRole).toString();
+            // 落在空状态占位行上：按“放到末尾”处理。
+            beforeId.clear();
         } else {
             const QRect rect = m_tree->visualItemRect(item);
             if (pos.y() > rect.center().y()) {
-                QTreeWidgetItem *parent = item->parent();
-                if (parent != nullptr) {
-                    const int next = parent->indexOfChild(item) + 1;
-                    if (next < parent->childCount())
-                        beforeId = parent->child(next)->data(0, Qt::UserRole).toString();
-                }
+                const int next = m_tree->indexOfTopLevelItem(item) + 1;
+                if (next < m_tree->topLevelItemCount())
+                    beforeId = m_tree->topLevelItem(next)->data(0, Qt::UserRole).toString();
             } else {
                 beforeId = id;
             }
@@ -764,8 +849,7 @@ void DownloadManagerDialog::handleDrop(const QPoint &pos, bool *accepted)
         m_pendingRebuild = true;
 }
 
-/// @brief 选中行右键菜单：批量暂停/继续/重试/移除，并承接原“更多”里的
-///        打开文件、打开目录和清空已完成，避免删掉按钮后功能失去入口。
+/// @brief 未完成页右键菜单：只提供暂停/继续/重试/停止，不出现完成记录操作。
 void DownloadManagerDialog::showContextMenu(const QPoint &pos)
 {
     QTreeWidgetItem *item = m_tree->itemAt(pos);
@@ -780,26 +864,68 @@ void DownloadManagerDialog::showContextMenu(const QPoint &pos)
         updateButtons();
     }
 
-    const QStringList ids = selectedIds();
-    const DownloadJob *singleJob = ids.size() == 1 ? jobById(ids.first()) : nullptr;
+    const QStringList ids = selectedIdsIn(m_tree);
+    if (ids.isEmpty())
+        return;
+
     bool anyDownloading = false;
-    bool anyPaused = false;
+    bool anyQueued = false;
+    bool anyUserPaused = false;
     bool anyFailed = false;
-    bool anyUnfinished = false;
     for (const QString &selectedId : ids) {
         const DownloadJob *job = jobById(selectedId);
         if (job == nullptr)
             continue;
         anyDownloading = anyDownloading || job->status == DownloadJob::Status::Downloading;
-        anyPaused = anyPaused || job->status == DownloadJob::Status::Paused;
+        anyQueued = anyQueued
+            || (job->status == DownloadJob::Status::Paused && !job->pausedByUser);
+        anyUserPaused = anyUserPaused
+            || (job->status == DownloadJob::Status::Paused && job->pausedByUser);
         anyFailed = anyFailed || job->status == DownloadJob::Status::Failed;
-        anyUnfinished = anyUnfinished || job->status != DownloadJob::Status::Completed;
     }
 
+    QMenu menu(this);
+    if (anyDownloading || anyQueued) {
+        connect(menu.addAction(tr("暂停选中")), &QAction::triggered, this,
+                &DownloadManagerDialog::pauseSelected);
+    }
+    if (anyUserPaused) {
+        connect(menu.addAction(tr("继续选中")), &QAction::triggered, this,
+                &DownloadManagerDialog::resumeSelected);
+    }
+    if (anyFailed) {
+        connect(menu.addAction(tr("重试失败")), &QAction::triggered, this,
+                &DownloadManagerDialog::retrySelected);
+    }
+    if (!menu.actions().isEmpty())
+        menu.addSeparator();
+    connect(menu.addAction(tr("停止选中")), &QAction::triggered, this,
+            &DownloadManagerDialog::removeSelected);
+
+    menu.exec(m_tree->viewport()->mapToGlobal(pos));
+}
+
+/// @brief 已完成页右键菜单：只提供打开文件/目录、移除记录和清空已完成。
+void DownloadManagerDialog::showCompletedContextMenu(const QPoint &pos)
+{
+    QTreeWidgetItem *item = m_completedTree->itemAt(pos);
+    const QString id = item != nullptr ? item->data(0, Qt::UserRole).toString() : QString();
+    if (!id.isEmpty() && !item->isSelected()) {
+        {
+            const QSignalBlocker blocker(m_completedTree);
+            m_completedTree->clearSelection();
+            item->setSelected(true);
+            m_completedTree->setCurrentItem(item);
+        }
+        updateCompletedButtons();
+    }
+
+    const QStringList ids = selectedIdsIn(m_completedTree);
+    const DownloadJob *single = ids.size() == 1 ? jobById(ids.first()) : nullptr;
     bool hasCompleted = false;
     if (m_manager != nullptr) {
-        for (const DownloadJob &entry : m_manager->jobs()) {
-            if (entry.status == DownloadJob::Status::Completed) {
+        for (const DownloadJob &job : m_manager->jobs()) {
+            if (job.status == DownloadJob::Status::Completed) {
                 hasCompleted = true;
                 break;
             }
@@ -809,39 +935,22 @@ void DownloadManagerDialog::showContextMenu(const QPoint &pos)
         return;
 
     QMenu menu(this);
-    if (anyDownloading) {
-        connect(menu.addAction(tr("暂停选中")), &QAction::triggered, this,
-                &DownloadManagerDialog::pauseSelected);
-    }
-    if (anyPaused) {
-        connect(menu.addAction(tr("继续选中")), &QAction::triggered, this,
-                &DownloadManagerDialog::resumeSelected);
-    }
-    if (anyFailed) {
-        connect(menu.addAction(tr("重试失败")), &QAction::triggered, this,
-                &DownloadManagerDialog::retrySelected);
-    }
-
-    if (singleJob != nullptr && singleJob->status == DownloadJob::Status::Completed) {
-        if (!menu.actions().isEmpty())
-            menu.addSeparator();
+    if (single != nullptr && single->status == DownloadJob::Status::Completed) {
         auto *openFile = menu.addAction(tr("打开文件"));
-        openFile->setEnabled(QFileInfo::exists(singleJob->filePath));
+        openFile->setEnabled(QFileInfo::exists(single->filePath));
         connect(openFile, &QAction::triggered, this,
                 &DownloadManagerDialog::openSelectedFile);
         auto *openFolder = menu.addAction(tr("打开目录"));
-        openFolder->setEnabled(!singleJob->filePath.isEmpty());
+        openFolder->setEnabled(!single->filePath.isEmpty());
         connect(openFolder, &QAction::triggered, this,
                 &DownloadManagerDialog::openSelectedFolder);
     }
-
     if (!ids.isEmpty()) {
         if (!menu.actions().isEmpty())
             menu.addSeparator();
-        connect(menu.addAction(anyUnfinished ? tr("移除 / 停止选中") : tr("移除记录")),
-                &QAction::triggered, this, &DownloadManagerDialog::removeSelected);
+        connect(menu.addAction(tr("移除记录")), &QAction::triggered, this,
+                &DownloadManagerDialog::removeSelected);
     }
-
     if (hasCompleted) {
         if (!menu.actions().isEmpty())
             menu.addSeparator();
@@ -850,7 +959,7 @@ void DownloadManagerDialog::showContextMenu(const QPoint &pos)
     }
 
     if (!menu.actions().isEmpty())
-        menu.exec(m_tree->viewport()->mapToGlobal(pos));
+        menu.exec(m_completedTree->viewport()->mapToGlobal(pos));
 }
 
 void DownloadManagerDialog::openSelectedFile()
@@ -923,8 +1032,9 @@ void DownloadManagerDialog::pauseSelected()
 {
     if (m_manager == nullptr)
         return;
-    const int count = m_manager->pauseJobs(selectedIdsWithStatus(
-        DownloadJob::Status::Downloading));
+    // 不再只筛 Downloading：排队中的任务也必须冻结，否则并发槽位一空出
+    // 就会自动开始，和用户点击“暂停选中”的意图相反。
+    const int count = m_manager->pauseJobs(selectedIdsIn(m_tree));
     if (count > 0)
         setStatusMessage(tr("已暂停 %1 个下载任务").arg(count));
     refreshJobs();
@@ -934,8 +1044,7 @@ void DownloadManagerDialog::resumeSelected()
 {
     if (m_manager == nullptr)
         return;
-    const int count = m_manager->resumeJobs(selectedIdsWithStatus(
-        DownloadJob::Status::Paused));
+    const int count = m_manager->resumeJobs(selectedUserPausedIds());
     if (count > 0)
         setStatusMessage(tr("已继续 %1 个下载任务").arg(count));
     refreshJobs();

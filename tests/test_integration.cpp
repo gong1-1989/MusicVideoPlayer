@@ -318,6 +318,7 @@ private slots:
     void pageResolutionDoesNotReviveStoppedOrSwitchedPlayback();
     void pageResolutionCacheInvalidatesOnDemand();
     void downloadQueueReorderBatchAndSpeedLimit();
+    void downloadQueuePauseFreezesQueuedTasks();
 
 private:
     QTemporaryDir m_tempDir;
@@ -5526,6 +5527,62 @@ void IntegrationTest::downloadQueueReorderBatchAndSpeedLimit()
 
     manager.setSpeedLimitBytesPerSecond(1024 * 1024);
     QCOMPARE(manager.speedLimitBytesPerSecond(), qint64(1024 * 1024));
+}
+
+/// @brief 暂停选中必须同时冻结排队任务，不能只停正在下载的那一条。
+/// @note 三个任务都以“等待下载”状态落盘；pauseJobs 在事件循环启动
+///       resumePending 前把全部任务标记为用户暂停。
+void IntegrationTest::downloadQueuePauseFreezesQueuedTasks()
+{
+    auto makeJob = [this](const QString &id, const QString &title) {
+        DownloadJob job;
+        job.id = id;
+        job.item.type = MediaType::Music;
+        job.item.title = title;
+        job.item.url = QUrl(QStringLiteral("https://example.invalid/%1.mp3").arg(id));
+        job.url = job.item.url;
+        job.filePath = m_tempDir.filePath(id + QStringLiteral(".mp3"));
+        job.status = DownloadJob::Status::Paused;
+        job.pausedByUser = false;
+        job.message = QStringLiteral("等待下载");
+        job.createdAt = QDateTime::currentDateTime();
+        return job;
+    };
+
+    QJsonArray jobs;
+    jobs.append(makeJob(QStringLiteral("queued-a"), QStringLiteral("A")).toJson());
+    jobs.append(makeJob(QStringLiteral("queued-b"), QStringLiteral("B")).toJson());
+    jobs.append(makeJob(QStringLiteral("queued-c"), QStringLiteral("C")).toJson());
+    QJsonObject root;
+    root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("jobs"), jobs);
+
+    QFile state(StoragePaths::dataFile(QStringLiteral("downloads.json")));
+    QVERIFY(state.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    state.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    state.close();
+
+    HttpClient http;
+    DownloadManager manager(&http);
+    manager.setMaxConcurrentDownloads(1);
+    QCOMPARE(manager.jobs().size(), 3);
+
+    QCOMPARE(manager.pauseJobs({QStringLiteral("queued-a"), QStringLiteral("queued-b"),
+                                QStringLiteral("queued-c")}),
+             3);
+    for (const DownloadJob &job : manager.jobs()) {
+        QCOMPARE(job.status, DownloadJob::Status::Paused);
+        QVERIFY2(job.pausedByUser, qPrintable(job.id + QStringLiteral(" 未被冻结")));
+    }
+
+    // 让 resumePending/pumpQueue 的 singleShot 跑完：全部任务已由用户暂停，
+    // 并发槽位即使空着也不能自动开始。
+    QCoreApplication::processEvents();
+    QCOMPARE(manager.activeCount(), 0);
+    for (const DownloadJob &job : manager.jobs()) {
+        QCOMPARE(job.status, DownloadJob::Status::Paused);
+        QVERIFY(job.pausedByUser);
+    }
 }
 
 QTEST_GUILESS_MAIN(IntegrationTest)

@@ -424,6 +424,14 @@ add_executable(mvp_ui_tests
     src/ui/SourceProbeDialog.cpp
     src/ui/SourceProbeDialog.ui
     src/ui/SearchPanelController.cpp
+    # 下载窗口分页回归直接构造 DownloadManagerDialog，链接期需要其实现
+    # 和“缓存内容”页的 CacheCenterWidget。
+    src/ui/DownloadManagerDialog.cpp
+    src/ui/DownloadManagerDialog.ui
+    src/ui/CacheCenterDialog.cpp
+    # CacheCenterWidget 的导出动作调用 DownloadController::exportCacheEntry，
+    # 链接期必须提供该实现。
+    src/ui/DownloadController.cpp
     src/ui/ThemeManager.cpp
     src/ui/UiIcons.cpp
     src/ui/WindowChrome.cpp
