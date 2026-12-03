@@ -1123,6 +1123,10 @@ bool HlsCacheBuilder::startTrack(bool video, const QUrl &source, const QString &
             [this, video](qint64 received, qint64 total) {
                 onTrackProgress(video, received, total);
             });
+    connect(task, &DownloadTask::bytesProgress, this,
+            [this, video](qint64 received, qint64 total) {
+                onTrackBytes(video, received, total);
+            });
     connect(task, &DownloadTask::succeeded, this,
             [this, video, basePath, trackSegmentCount](const QString &path) {
                 TrackResume &state = video ? m_videoResume : m_audioResume;
@@ -1264,8 +1268,7 @@ void HlsCacheBuilder::stopMigrations()
     }
 }
 
-/// @brief 记录单条轨道的下载进度并触发总体进度汇总。
-/// @param total 总字节数；<=0 表示服务器未给出总长，百分比按未知处理。
+/// @brief 记录单条轨道的分片进度；received/total 是分片序号，不是字节数。
 void HlsCacheBuilder::onTrackProgress(bool video, qint64 received, qint64 total)
 {
     if (!m_active)
@@ -1278,10 +1281,21 @@ void HlsCacheBuilder::onTrackProgress(bool video, qint64 received, qint64 total)
     }
     if (video) {
         m_videoPct = percent;
+    } else {
+        m_audioPct = percent;
+    }
+    emitProgress();
+}
+
+/// @brief 记录真实字节进度；与分片序号分开，避免把 753 片显示成 753 字节。
+void HlsCacheBuilder::onTrackBytes(bool video, qint64 received, qint64 total)
+{
+    if (!m_active)
+        return;
+    if (video) {
         m_videoReceived = qMax<qint64>(0, received);
         m_videoTotal = qMax<qint64>(0, total);
     } else {
-        m_audioPct = percent;
         m_audioReceived = qMax<qint64>(0, received);
         m_audioTotal = qMax<qint64>(0, total);
     }

@@ -2312,12 +2312,18 @@ void IntegrationTest::downloadHlsMergesAndRemuxes()
         DownloadTask::start(&http, server.url(QStringLiteral("/hls/index.m3u8")), mergedTs);
     QSignalSpy succeeded(task, &DownloadTask::succeeded);
     QSignalSpy failed(task, &DownloadTask::failed);
+    QSignalSpy bytesSpy(task, &DownloadTask::bytesProgress);
     QTRY_VERIFY_WITH_TIMEOUT(succeeded.count() + failed.count() > 0, 10000);
     QCOMPARE(failed.count(), 0);
     QCOMPARE(succeeded.count(), 1);
     QVERIFY(task->isHls());
     QCOMPARE(server.requests.size(), 3);
     QCOMPARE(QFileInfo(mergedTs).size(), tsBytes.size());
+    // HLS 的 progress 仍是分片序号；bytesProgress 必须给出真实字节，
+    // 否则下载列表会把第 753 片显示成 753 字节、速度恒为几 B/s。
+    QVERIFY(!bytesSpy.isEmpty());
+    QCOMPARE(bytesSpy.last().at(0).toLongLong(), qint64(tsBytes.size()));
+    QCOMPARE(bytesSpy.last().at(1).toLongLong(), qint64(tsBytes.size()));
 
     MediaRemux remux;
     QSignalSpy finished(&remux, &MediaRemux::finished);

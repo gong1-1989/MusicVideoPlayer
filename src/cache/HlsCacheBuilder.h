@@ -143,6 +143,7 @@ private:
                              const QList<HlsPreloadEntry> &entries, const QString &error);
     void stopMigrations();
     void onTrackProgress(bool video, qint64 received, qint64 total);
+    void onTrackBytes(bool video, qint64 received, qint64 total);
     void onTrackFinished(bool video, const QString &path);
     void onTrackFailed(bool video, const QString &message);
     void maybeRemux();

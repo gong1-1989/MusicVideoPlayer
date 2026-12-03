@@ -53,9 +53,12 @@ QString humanSize(qint64 bytes)
 {
     if (bytes <= 0)
         return QStringLiteral("—");
-    const double mb = double(bytes) / (1024.0 * 1024.0);
-    if (mb < 1.0)
-        return QStringLiteral("%1 KB").arg(qMax<qint64>(1, bytes / 1024));
+    if (bytes < 1024)
+        return QStringLiteral("%1 B").arg(bytes);
+    const double kb = double(bytes) / 1024.0;
+    if (kb < 1024.0)
+        return QStringLiteral("%1 KB").arg(kb, 0, 'f', 1);
+    const double mb = kb / 1024.0;
     if (mb < 1024.0)
         return QStringLiteral("%1 MB").arg(mb, 0, 'f', 1);
     return QStringLiteral("%1 GB").arg(mb / 1024.0, 0, 'f', 2);
@@ -64,9 +67,14 @@ QString humanSize(qint64 bytes)
 /// @brief 生成“已下载 / 总大小”文本；总大小未知时只显示已下载量。
 QString sizeText(const DownloadJob &job)
 {
-    if (job.bytesTotal > 0)
-        return QStringLiteral("%1 / %2").arg(humanSize(job.bytesReceived),
-                                             humanSize(job.bytesTotal));
+    if (job.bytesTotal > 0) {
+        QString total = humanSize(job.bytesTotal);
+        // HLS 播放列表通常没有逐片字节总长，下载中的总量按已完成分片平均值
+        // 估算；用 ≈ 明确它不是服务器给出的精确 Content-Length。
+        if (job.hls && job.bytesReceived > 0 && job.bytesReceived < job.bytesTotal)
+            total.prepend(QStringLiteral("≈"));
+        return QStringLiteral("%1 / %2").arg(humanSize(job.bytesReceived), total);
+    }
     return humanSize(job.bytesReceived);
 }
 

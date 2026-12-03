@@ -91,6 +91,9 @@ public:
 signals:
     /// 普通下载是总字节数；HLS 合并是“已完成分片数 / 总分片数”
     void progress(qint64 received, qint64 total);
+    /// 实际网络/落盘字节进度。HLS 的 progress 承载的是分片序号，不能再被
+    /// 当成字节数；总大小未知时 total 为 -1，缓存界面的速度采样只用 received。
+    void bytesProgress(qint64 received, qint64 total);
     /// 每完成一个 HLS 分片或普通下载写入一段后更新；供下载管理器持久化续传点
     void checkpoint(qint64 bytesWritten, int segmentIndex, int segmentCount);
     /// HLS 分片已完整写入合并轨道文件；url/range 定位上游分片，offset/size
@@ -198,6 +201,11 @@ private:
     void startNextSegment();
     void startSegmentRequest(const HlsDownloadSession::Segment &segment);
     void onSegmentFinished(QNetworkReply *reply);
+    /// HLS 没有逐片字节总长，按已完成分片的平均大小估算剩余字节；仅用于
+    /// 下载列表的大小列，不参与完成判定。
+    qint64 estimatedHlsTotalBytes() const;
+    /// HLS 的 progress 发分片序号，本函数单独把真实已写字节发给缓存界面。
+    void emitHlsByteProgress();
     /// 分片级瞬时失败（5xx/408/429/超时/连接中断）的有界重试；返回 true
     /// 表示已经安排下一次请求，调用方不应再走整任务失败。
     bool retrySegmentAfterTransientFailure(const QString &reason);

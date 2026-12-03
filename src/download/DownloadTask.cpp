@@ -804,6 +804,7 @@ void DownloadTask::onPlaylistFinished(QNetworkReply *reply)
     }
 
     emit progress(m_hls.segmentIndex, m_hls.segments.size());
+    emitHlsByteProgress();
     if (m_hls.segmentIndex >= m_hls.segments.size()) {
         // 上次可能已经拉完所有分片，只差改名落盘。
         commitFile();
@@ -1411,7 +1412,46 @@ void DownloadTask::onSegmentFinished(QNetworkReply *reply)
     // 对应的一定是完整分片前缀，重启后可安全截断半截分片并重下该片。
     emit checkpoint(m_bytesWritten, m_hls.segmentIndex, m_hls.segments.size());
     emit progress(m_hls.segmentIndex, m_hls.segments.size());
+    emitHlsByteProgress();
     startNextSegment();
+}
+
+/// @brief HLS 总字节只能估算：播放列表通常只有 EXTINF，没有每片长度。
+/// @note 用已完整分片的平均值推算剩余分片；估算值只用于界面，不参与校验。
+qint64 DownloadTask::estimatedHlsTotalBytes() const
+{
+    const int totalSegments = m_hls.segments.size();
+    const int completedSegments = m_hls.segmentIndex;
+    if (totalSegments <= 0 || completedSegments <= 0)
+        return -1;
+
+    // 分片进行中时 segmentFileOffset 是本片起点，不能把半片算进平均值；
+    // 分片刚完成时 segmentInProgress 已清零，用 m_bytesWritten 才是完整前缀。
+    const qint64 completedBytes = m_hls.segmentInProgress
+        ? m_hls.segmentFileOffset
+        : m_bytesWritten;
+    if (completedBytes <= 0)
+        return -1;
+
+    const double averageBytes = double(completedBytes) / double(completedSegments);
+    return completedBytes
+           + qint64(averageBytes * double(totalSegments - completedSegments));
+}
+
+/// @brief 发出真实 HLS 字节进度，避免分片序号被缓存界面当成 1 KB。
+void DownloadTask::emitHlsByteProgress()
+{
+    if (!m_isHls)
+        return;
+    // AES 分片完整收齐前只在内存里，已写文件仍是前缀；把密文字节计入
+    // received 才能让速度反映当前网络吞吐，但总大小仍按明文前缀估算。
+    qint64 received = m_bytesWritten;
+    if (m_hls.segmentInProgress)
+        received += m_hls.segmentCipher.size();
+    qint64 total = estimatedHlsTotalBytes();
+    if (total > 0)
+        total = qMax(total, received);
+    emit bytesProgress(received, total);
 }
 
 /// @brief 直链下载完成：校验魔数与总长度，补精确检查点后提交。
@@ -1558,6 +1598,7 @@ void DownloadTask::writeReplyData(QNetworkReply *reply, bool drain)
         m_hls.segmentCipher.append(chunk);
         m_hls.segmentBytes += chunk.size();
         emit progress(m_hls.segmentIndex, m_hls.segments.size());
+        emitHlsByteProgress();
         if (!drain && m_rateLimiter != nullptr && reply->bytesAvailable() > 0)
             scheduleRateRetry(reply, retryAfterMs);
         return;
@@ -1584,6 +1625,7 @@ void DownloadTask::writeReplyData(QNetworkReply *reply, bool drain)
     if (m_isHls) {
         // HLS 的续传点按分片边界记录，避免把半截分片写进状态。
         emit progress(m_hls.segmentIndex, m_hls.segments.size());
+    emitHlsByteProgress();
     } else {
         emit progress(m_bytesWritten, m_expectedBytes);
         // 普通下载每个 readyRead 都写状态会放大磁盘写；最多每秒一次，
