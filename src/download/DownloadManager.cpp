@@ -13,6 +13,7 @@
 #include "download/MediaRemux.h"
 #include "media/MediaItem.h"
 #include "net/HttpClient.h"
+#include "net/NetLimits.h"
 #include "settings/AppSettings.h"
 #include "storage/StoragePaths.h"
 #include "util/HeaderPolicy.h"
@@ -49,6 +50,28 @@ bool sameQueueIdentity(const MediaItem &a, const MediaItem &b)
     // 否则同一站点所有 `outer/url?id=...` 歌曲都会被当成同一条任务。
     return a.type == b.type && mediaIdentity(a) == mediaIdentity(b)
            && a.title == b.title && a.artist == b.artist && a.url == b.url;
+}
+
+/// @brief 从 `media.video.ts` / `media.audio.ts` 反推条目缓存正文 `media`。
+/// @return 无法识别轨道文件名时返回空。
+QString cacheBodyFromTrackPath(const QString &trackPath)
+{
+    if (trackPath.trimmed().isEmpty())
+        return QString();
+    const QFileInfo info(trackPath);
+    const QString name = info.fileName();
+    int marker = name.indexOf(QStringLiteral(".video"), 0, Qt::CaseInsensitive);
+    if (marker <= 0)
+        marker = name.indexOf(QStringLiteral(".audio"), 0, Qt::CaseInsensitive);
+    if (marker <= 0)
+        return QString();
+    return info.absolutePath() + QLatin1Char('/') + name.left(marker);
+}
+
+/// @brief 下载任务的有效单文件上限；0 表示使用全局默认。
+qint64 effectiveDownloadLimit(const DownloadJob &job)
+{
+    return job.maxBytes > 0 ? job.maxBytes : NetLimits::kDownloadBytes;
 }
 
 void backupCorruptState(const QString &statePath)
@@ -278,10 +301,10 @@ QString DownloadManager::enqueue(const MediaItem &item, const QUrl &url,
         return QString();
     }
     job.hls = hls;
-    // 影视 HLS 直接以播放缓存轨道为数据源：HlsCacheBuilder 会把双轨分片
-    // 合并/转封装成 media-cache 里的最终 MP4，下载暂存区只保留这一份 MP4
-    // 的发布中间态，不再额外保存整段合并 TS。旧任务和新出现的直播/快照
-    // 任务仍走原有暂存链路。
+    // 影视 HLS 直接以播放缓存两轨为数据源：HlsCacheBuilder 只把视频/音轨
+    // 写入 media-cache，下载管理器再从两轨直接合成最终 MP4。下载暂存区只
+    // 保留最终 MP4 的发布中间态，不再保存整段合并 TS，也不复制缓存正文。
+    // 旧任务和直播/快照任务仍走原有暂存链路。
     job.cacheBacked = hls && item.type == MediaType::Video;
     job.cacheAliasUrl = preResolutionUrl;
     job.cachePercent = job.cacheBacked ? 0 : -1;
@@ -310,10 +333,11 @@ QString DownloadManager::enqueue(const MediaItem &item, const QUrl &url,
     // 所有下载统一进暂存区：音乐/影视、直链/HLS 都不在下载目录里产生半成品，
     // 成功后才发布到 job.filePath。cache-backed HLS 要等播放缓存完成后才
     // 创建最终 MP4 的暂存路径，下载过程中不再预建整段 TS。
-    const QString stagingSuffix =
-        hls ? QStringLiteral("ts") : QFileInfo(job.filePath).suffix();
-    if (!job.cacheBacked)
+    if (!job.cacheBacked) {
+        const QString stagingSuffix =
+            hls ? QStringLiteral("ts") : QFileInfo(job.filePath).suffix();
         job.stagingPath = stagingPathForJob(job, stagingSuffix);
+    }
     if (seed != nullptr && seed->bytes > 0 && !seed->sourcePath.isEmpty()) {
         job.seedSourcePath = seed->sourcePath;
         job.seedBytes = seed->bytes;
@@ -332,11 +356,12 @@ QString DownloadManager::enqueue(const MediaItem &item, const QUrl &url,
     return job.id;
 }
 
-/// @brief 把已完整落盘的播放缓存直接登记为下载完成，避免重复下载。
-/// @return 导入任务的 id；缓存不可用或不归本条目时返回空。
+/// @brief 从完整播放缓存生成下载文件，避免重复网络下载。
+/// @return 导入任务的 id；缓存不可用、超限或不归本条目时返回空。
 QString DownloadManager::importFromCache(const MediaItem &item, const QString &cachePath,
                                          const QString &filePath, qint64 maxBytes,
-                                         QString *queuedPath, bool *alreadyQueued)
+                                         QString *queuedPath, bool *alreadyQueued,
+                                         bool stageInDownloadCache)
 {
     if (alreadyQueued != nullptr)
         *alreadyQueued = false;
@@ -390,11 +415,14 @@ QString DownloadManager::importFromCache(const MediaItem &item, const QString &c
         emit statusMessage(tr("无法为下载分配唯一文件名，请检查下载目录"));
         return QString();
     }
-    // 完整缓存也要先落到应用暂存区，再统一发布到下载目录；这样下载目录里
-    // 不会出现任务中间态，也能在退出后按同一套暂存状态恢复。
-    const QString stagingSuffix =
-        hlsJob ? QStringLiteral("mp4") : QFileInfo(job.filePath).suffix();
-    job.stagingPath = stagingPathForJob(job, stagingSuffix);
+    // 默认先落到应用暂存区，再统一发布到下载目录；下载目录里不会出现任务
+    // 中间态。完整 HLS 影视缓存走直接发布时，避开 download-cache 里的整段
+    // 正文副本，只在本任务最终目录写 `.mvpdownload`。
+    if (stageInDownloadCache) {
+        const QString stagingSuffix =
+            hlsJob ? QStringLiteral("mp4") : QFileInfo(job.filePath).suffix();
+        job.stagingPath = stagingPathForJob(job, stagingSuffix);
+    }
     job.cacheCopySourcePath = cachePath;
     job.bytesTotal = sourceSize;
     job.bytesReceived = 0;
@@ -680,7 +708,7 @@ void DownloadManager::shutdownForExit()
         // 两轨缓存已完成、正在合成 MP4：退出时终止 FFmpeg，轨道保留，
         // 下次启动从“合成”阶段重来，不重新下载分片。
         if (m_cacheRemuxes.contains(job.id)) {
-            stopCacheCompose(job.id, true);
+            stopCacheCompose(job.id);
             job.message = tr("程序退出，已暂停；下次启动继续从播放缓存合成 MP4");
         }
 
@@ -735,7 +763,7 @@ bool DownloadManager::removeJob(const QString &id)
     // cache-backed 下载器独立于 m_tasks；停止后保留 media-cache 轨道，
     // 这是播放缓存而不是本任务私有的暂存文件，删除记录不擅自清理。
     stopCacheBuilder(id);
-    stopCacheCompose(id, true);
+    stopCacheCompose(id);
     // 先断信号、从表里摘掉，再取消：cancel() 会同步发 failed/finished，
     // 虽然已 disconnect，这个顺序也能避免以后加回调时重入 m_tasks/m_jobs。
     if (QPointer<DownloadTask> task = m_tasks.take(id); !task.isNull()) {
@@ -816,7 +844,7 @@ bool DownloadManager::pauseJob(const QString &id)
     // 先停它并保留 media-cache 轨道续传点。
     stopCacheBuilder(id);
     // 正在从两轨合成 MP4：暂停只丢半成品输出，轨道继续保留。
-    stopCacheCompose(id, true);
+    stopCacheCompose(id);
 
     if (m_remuxes.contains(id)) {
         MediaRemux *remux = m_remuxes.take(id);
@@ -2050,7 +2078,8 @@ void DownloadManager::stopCacheBuilder(const QString &id)
 /// @brief 启动 cache-backed HLS 下载：两轨缓存完成 → 直接合成 MP4 → 发布。
 /// @note 下载过程中 download-cache 不出现整段 TS；缓存器只写 media-cache
 ///       两轨，完成后再由本管理器用轨道合成最终 MP4，不再复制 media-cache
-///       正文，也不额外生成一份缓存 MP4。
+///       正文，也不额外生成一份缓存 MP4。完整播放缓存已存在时直接复用正文，
+///       不重新下载两轨。
 void DownloadManager::startCacheBackedJob(const QString &id)
 {
     const int index = indexOf(id);
@@ -2061,29 +2090,45 @@ void DownloadManager::startCacheBackedJob(const QString &id)
         return;
 
     // 旧版本留下的 committed 成品：只有记录过最终字节数且磁盘一致才认。
+    // 同时复核单文件上限，避免旧版本超限发布留下的成品被当成成功延续。
     const qint64 finalSize = QFileInfo(job.filePath).size();
     if (job.committed && job.bytesReceived > 0 && finalSize == job.bytesReceived) {
-        finishJob(id, job.filePath, true, tr("下载完成"));
+        if (finalSize > effectiveDownloadLimit(job)) {
+            job.committed = false;
+            job.bytesReceived = 0;
+            job.bytesTotal = -1;
+            finishJob(id, job.filePath, false, tr("最终文件超过单文件下载上限"));
+        } else {
+            finishJob(id, job.filePath, true, tr("下载完成"));
+        }
         return;
     }
 
     // 合成已完成但尚未发布（例如退出发生在 rename 与 publish 之间）。
-    if (!job.stagingPath.isEmpty()
-        && job.stagingPath.endsWith(QLatin1String(".mp4"), Qt::CaseInsensitive)
-        && QFileInfo(job.stagingPath).size() > 0) {
-        startStagedCompletion(id);
-        return;
+    if (job.stagingPath.endsWith(QLatin1String(".mp4"), Qt::CaseInsensitive)) {
+        if (!isValidStagingPath(job, job.stagingPath, QStringLiteral("mp4"))) {
+            job.stagingPath.clear();
+            scheduleSave();
+        } else if (QFileInfo(job.stagingPath).size() > 0) {
+            startStagedCompletion(id);
+            return;
+        }
     }
 
     // 两轨路径已持久化：退出/暂停发生在合成阶段时，不再拉播放列表，
-    // 直接从已有缓存轨道继续合成。
-    if (!job.cacheVideoPath.isEmpty()
-        && QFileInfo(job.cacheVideoPath).isFile()) {
-        if (!job.cacheHasAudio
-            || (!job.cacheAudioPath.isEmpty()
-                && QFileInfo(job.cacheAudioPath).isFile())) {
-            startCacheCompose(id, job.cacheVideoPath, job.cacheAudioPath,
-                              job.cacheHasAudio);
+    // 直接从已有缓存轨道继续合成。路径必须仍属于本任务缓存目录，
+    // 防止状态文件被编辑后拿根外文件合成。
+    if (!job.cacheVideoPath.isEmpty() || !job.cacheAudioPath.isEmpty()) {
+        const bool videoOk = isValidCacheTrackPath(job, job.cacheVideoPath, true);
+        const bool audioOk = !job.cacheHasAudio
+                             || isValidCacheTrackPath(job, job.cacheAudioPath, false);
+        if (!videoOk || !audioOk) {
+            job.cacheVideoPath.clear();
+            job.cacheAudioPath.clear();
+            job.cacheHasAudio = false;
+            scheduleSave();
+        } else if (startCacheCompose(id, job.cacheVideoPath, job.cacheAudioPath,
+                                     job.cacheHasAudio)) {
             return;
         }
     }
@@ -2112,21 +2157,39 @@ void DownloadManager::startCacheBackedJob(const QString &id)
         cacheItem.alternateUrls.clear();
     }
 
-    // 快照/无 ENDLIST 任务不能用 HlsCacheBuilder（它只缓存完整 VOD），
-    // 保留旧的强制下载链路。
-    if (job.allowIncomplete || !DownloadTask::looksLikeHls(job.url)) {
-        job.cacheBacked = false;
+    // 播放缓存已经完整：直接复制为下载文件，不重新拉两轨，也不在
+    // download-cache 里再留一份完整正文。HLS 影视直接写最终目录的
+    // `.mvpdownload`，复制完成后原子改名。
+    const QString completeCache = MediaCache::completeFileForItem(cacheItem);
+    if (!completeCache.isEmpty() && MediaCache::isManagedCachePath(completeCache)
+        && QFileInfo(completeCache).isFile()
+        && QFileInfo(completeCache).size() > 0
+        && QFileInfo(completeCache).size() <= effectiveDownloadLimit(job)) {
+        job.cacheCopySourcePath = completeCache;
+        job.stagingPath.clear();
         job.cachePercent = -1;
-        job.cacheVideoPath.clear();
-        job.cacheAudioPath.clear();
-        job.cacheHasAudio = false;
-        job.stagingPath = stagingPathForJob(job, QStringLiteral("ts"));
-        job.message = tr("改用直连 HLS 下载");
+        job.bytesReceived = 0;
+        job.bytesTotal = QFileInfo(completeCache).size();
+        job.committed = false;
+        job.message = tr("正在从完整播放缓存生成下载文件");
         scheduleSave();
-        QTimer::singleShot(0, this, [this, id] {
-            if (!m_shuttingDown)
-                startJob(id);
-        });
+        if (startCacheCopy(id, completeCache))
+            return;
+        job.cacheCopySourcePath.clear();
+        job.stagingPath.clear();
+        job.bytesReceived = 0;
+        job.bytesTotal = -1;
+        scheduleSave();
+    }
+
+    // 快照/无 ENDLIST 任务不能用 HlsCacheBuilder（它只缓存完整 VOD），
+    // 保留旧的强制下载链路。没有 FFmpeg 时也必须回退：新链路需要合成
+    // 两轨，缺工具会在缓存完整后失败，旧链路至少能直接把 TS 交给用户。
+    if (job.allowIncomplete || !DownloadTask::looksLikeHls(job.url)
+        || !MediaRemux::isAvailable()) {
+        fallbackCacheBackedToLegacy(
+            id, !MediaRemux::isAvailable() ? tr("没有找到 FFmpeg，改用直连 HLS 下载")
+                                           : tr("改用直连 HLS 下载"));
         return;
     }
 
@@ -2168,7 +2231,14 @@ void DownloadManager::startCacheBackedJob(const QString &id)
                 job.cacheAudioPath = audioPath;
                 job.cacheHasAudio = hasAudio;
                 scheduleSave();
+                // FFmpeg 可能在缓存期间被清理/拦截；此时不能把任务直接判失败，
+                // 退回旧 TS 链路，至少能交付完整视频。
+                if (!MediaRemux::isAvailable()) {
+                    fallbackCacheBackedToLegacy(id, tr("没有找到 FFmpeg，改用直连 HLS 下载"));
+                    return;
+                }
                 if (!startCacheCompose(id, videoPath, audioPath, hasAudio)) {
+                    job.cachePercent = 0;
                     finishJob(id, job.filePath, false,
                               tr("播放缓存已完成，但无法合成 MP4"));
                 }
@@ -2205,6 +2275,8 @@ void DownloadManager::startCacheBackedJob(const QString &id)
     job.cacheVideoPath.clear();
     job.cacheAudioPath.clear();
     job.cacheHasAudio = false;
+    job.cacheCopySourcePath.clear();
+    job.committed = false;
     scheduleSave();
     // 立即通知界面：同一部影视若正在播放，MainWindow 会在同步回调里暂停
     // 播放侧 HlsCacheBuilder，避免两个构建器同时写 media.video/.audio。
@@ -2220,24 +2292,88 @@ void DownloadManager::startCacheBackedJob(const QString &id)
     m_hlsBuilders.remove(id);
     builder->disconnect(this);
     builder->deleteLater();
+    fallbackCacheBackedToLegacy(id, tr("播放缓存不可用，改用暂存下载"));
+}
+
+/// @brief 把 cache-backed 任务退回原有暂存 TS 链路。
+/// @note 清空仅属于新链路的缓存路径和状态；media-cache 两轨保留，后续重试
+///       仍可重新合成。调用方负责确保构建器/合成器已停止。
+void DownloadManager::fallbackCacheBackedToLegacy(const QString &id,
+                                                  const QString &message)
+{
+    const int index = indexOf(id);
+    if (index < 0 || m_shuttingDown)
+        return;
+    DownloadJob &job = m_jobs[index];
     job.cacheBacked = false;
     job.cachePercent = -1;
     job.cacheVideoPath.clear();
     job.cacheAudioPath.clear();
     job.cacheHasAudio = false;
+    job.cacheCopySourcePath.clear();
+    job.committed = false;
+    job.bytesReceived = 0;
+    job.bytesTotal = -1;
     job.stagingPath = stagingPathForJob(job, QStringLiteral("ts"));
-    job.message = tr("播放缓存不可用，改用暂存下载");
+    job.message = message;
     scheduleSave();
+    scheduleNotify();
     QTimer::singleShot(0, this, [this, id] {
         if (!m_shuttingDown)
             startJob(id);
     });
 }
 
+/// @brief 用解析前地址还原播放缓存身份。
+MediaItem DownloadManager::cacheItemForJob(const DownloadJob &job) const
+{
+    MediaItem cacheItem = job.item;
+    if (job.cacheAliasUrl.isValid() && !job.cacheAliasUrl.isEmpty()) {
+        cacheItem.url = job.cacheAliasUrl;
+        cacheItem.alternateUrls.clear();
+    }
+    return cacheItem;
+}
+
+/// @brief 校验持久化的两轨路径仍属于本任务的 media-cache 缓存目录。
+bool DownloadManager::isValidCacheTrackPath(const DownloadJob &job,
+                                            const QString &path, bool video) const
+{
+    if (path.isEmpty() || !MediaCache::isManagedCachePath(path))
+        return false;
+    const QFileInfo info(path);
+    if (!info.isFile() || info.size() <= 0)
+        return false;
+
+    const QString body = MediaCache::filePathForItem(cacheItemForJob(job));
+    if (body.isEmpty())
+        return false;
+    const QFileInfo bodyInfo(body);
+    if (!DownloadPaths::pathsReferToSameFile(info.absolutePath(),
+                                             bodyInfo.absolutePath())) {
+        return false;
+    }
+    const QString expectedPrefix =
+        bodyInfo.fileName() + (video ? QStringLiteral(".video")
+                                     : QStringLiteral(".audio"));
+    return info.fileName().startsWith(expectedPrefix, Qt::CaseInsensitive);
+}
+
+/// @brief 校验暂存路径等于本任务计算出的路径，避免状态被改成根外文件。
+bool DownloadManager::isValidStagingPath(const DownloadJob &job, const QString &path,
+                                         const QString &suffix) const
+{
+    if (path.isEmpty())
+        return false;
+    const QString expected = stagingPathForJob(job, suffix);
+    return !expected.isEmpty() && DownloadPaths::pathsReferToSameFile(path, expected);
+}
+
 
 /// @brief 两轨缓存完成后直接合成下载 MP4。
 /// @note 输出写在暂存区 `.mp4`，成功后由 startStagedCompletion 发布；
-///       失败时保留 media-cache 两轨，重试不需要重新下载。
+///       失败时保留 media-cache 两轨，重试不需要重新下载，但会删掉本次
+///       超限/半成品 MP4，避免重试或重启把它当成可发布成品。
 bool DownloadManager::startCacheCompose(const QString &id, const QString &videoPath,
                                         const QString &audioPath, bool hasAudio)
 {
@@ -2247,16 +2383,15 @@ bool DownloadManager::startCacheCompose(const QString &id, const QString &videoP
     DownloadJob &job = m_jobs[index];
     if (m_cacheRemuxes.contains(id))
         return false;
-    if (videoPath.isEmpty() || !QFileInfo(videoPath).isFile()) {
+    if (!MediaRemux::isAvailable())
         return false;
-    }
-    if (hasAudio
-        && (audioPath.isEmpty() || !QFileInfo(audioPath).isFile())) {
+    if (!isValidCacheTrackPath(job, videoPath, true))
         return false;
-    }
+    if (hasAudio && !isValidCacheTrackPath(job, audioPath, false))
+        return false;
 
     const QString staging = stagingPathForJob(job, QStringLiteral("mp4"));
-    if (staging.isEmpty())
+    if (staging.isEmpty() || !isValidStagingPath(job, staging, QStringLiteral("mp4")))
         return false;
     // MediaRemux 拒绝覆盖已有目标；重试前先清掉上次的半成品。
     QFile::remove(staging);
@@ -2269,7 +2404,9 @@ bool DownloadManager::startCacheCompose(const QString &id, const QString &videoP
     job.bytesReceived = 0;
     job.bytesTotal = -1;
     job.committed = false;
-    job.cachePercent = 100;
+    // 合成可能持续很久，不能固定 100%；先按未知进度显示，发布阶段再由
+    // 最终文件字节数接管。
+    job.cachePercent = -1;
     job.status = DownloadJob::Status::Downloading;
     job.message = tr("正在从播放缓存合成 MP4");
     scheduleSave();
@@ -2289,20 +2426,32 @@ bool DownloadManager::startCacheCompose(const QString &id, const QString &videoP
                 if (index < 0)
                     return;
                 DownloadJob &job = m_jobs[index];
+                const qint64 limit = effectiveDownloadLimit(job);
                 if (!success) {
+                    job.cachePercent = 0;
                     finishJob(id, job.filePath, false,
                               error.isEmpty() ? tr("合成 MP4 失败") : error);
                     return;
                 }
                 const QFileInfo info(outputPath);
-                const qint64 limit = job.maxBytes > 0 ? job.maxBytes
-                                                       : NetLimits::kDownloadBytes;
                 if (!info.isFile() || info.size() <= 0) {
+                    QFile::remove(outputPath);
+                    job.cachePercent = 0;
+                    job.stagingPath.clear();
                     finishJob(id, job.filePath, false,
                               tr("合成后的 MP4 不存在或为空"));
                     return;
                 }
                 if (info.size() > limit) {
+                    // 必须删掉超限暂存，否则失败后点“重试”或崩溃重启时，
+                    // startStagedCompletion 只看 .mp4 非空就会再次发布。
+                    QFile::remove(outputPath);
+                    QFile::remove(outputPath + QStringLiteral(".mvpremux"));
+                    job.stagingPath.clear();
+                    job.cachePercent = 0;
+                    job.bytesReceived = 0;
+                    job.bytesTotal = -1;
+                    job.committed = false;
                     finishJob(id, job.filePath, false,
                               tr("合成后的 MP4 超过单文件下载上限"));
                     return;
@@ -2319,26 +2468,34 @@ bool DownloadManager::startCacheCompose(const QString &id, const QString &videoP
 }
 
 /// @brief 停止两轨合成进程；轨道缓存保持不动。
-void DownloadManager::stopCacheCompose(const QString &id, bool removeTemp)
+void DownloadManager::stopCacheCompose(const QString &id)
 {
     QPointer<MediaRemux> remux = m_cacheRemuxes.take(id);
     const bool hadCompose = !remux.isNull();
     if (hadCompose) {
         // 断开本管理器的 finished，避免 cancel 后迟到的回调重入任务状态。
         remux->disconnect(this);
+        // cancel() 会 kill 并做有限等待，确保旧进程不再占用/清理本次
+        // `.mvpremux`；随后本管理器再删除暂存 MP4，避免暂停后继续时把
+        // 上一次输出当成品发布。
         remux->cancel();
         remux->deleteLater();
     }
     // 只有真正处于“从两轨合成”阶段才允许清暂存 MP4；普通音乐/直链任务的
     // stagingPath 是整条下载的工作路径，不能在这里被清空。
-    if (!removeTemp || !hadCompose)
+    if (!hadCompose)
         return;
     const int index = indexOf(id);
     if (index < 0)
         return;
     DownloadJob &job = m_jobs[index];
+    job.cachePercent = -1;
     if (job.stagingPath.isEmpty())
         return;
+    if (!isValidStagingPath(job, job.stagingPath, QStringLiteral("mp4"))) {
+        job.stagingPath.clear();
+        return;
+    }
     QFile::remove(job.stagingPath);
     QFile::remove(job.stagingPath + QStringLiteral(".mvpremux"));
     job.stagingPath.clear();
@@ -2479,8 +2636,34 @@ void DownloadManager::startStagedCompletion(const QString &id)
     if (work.isEmpty())
         return;
 
+    // 持久化的 stagingPath 也可能被状态文件编辑/旧版本写坏；发布前先确认
+    // 它仍是本任务计算出的暂存路径，不能把任意本地文件搬进下载目录。
+    if (!isValidStagingPath(job, work,
+                            work.endsWith(QLatin1String(".mp4"), Qt::CaseInsensitive)
+                                ? QStringLiteral("mp4")
+                                : (job.hls ? QStringLiteral("ts")
+                                           : QFileInfo(job.filePath).suffix()))) {
+        job.stagingPath.clear();
+        finishJob(id, job.filePath, false, tr("暂存路径异常，已停止发布"));
+        return;
+    }
+
     if (work.endsWith(QLatin1String(".mp4"), Qt::CaseInsensitive)
         && QFileInfo(work).size() > 0) {
+        const qint64 limit = effectiveDownloadLimit(job);
+        if (QFileInfo(work).size() > limit) {
+            // 失败任务点“重试”或崩溃重启后会再次进入这里；超限 MP4 必须
+            // 删除并清空暂存，否则会绕过 maxBytes 被当成成品发布。
+            QFile::remove(work);
+            QFile::remove(work + QStringLiteral(".mvpremux"));
+            job.stagingPath.clear();
+            job.cachePercent = 0;
+            job.bytesReceived = 0;
+            job.bytesTotal = -1;
+            job.committed = false;
+            finishJob(id, job.filePath, false, tr("暂存 MP4 超过单文件下载上限"));
+            return;
+        }
         QString published;
         if (publishStagedFile(id, work, &published))
             finishJob(id, published, true, tr("下载完成（MP4）"));
@@ -2495,6 +2678,18 @@ void DownloadManager::startStagedCompletion(const QString &id)
     const QString stagedMp4 = workInfo.absolutePath() + QLatin1Char('/')
                               + workInfo.completeBaseName() + QStringLiteral(".mp4");
     if (QFileInfo(stagedMp4).size() > 0) {
+        if (QFileInfo(stagedMp4).size() > effectiveDownloadLimit(job)) {
+            QFile::remove(stagedMp4);
+            QFile::remove(stagedMp4 + QStringLiteral(".mvpremux"));
+            job.stagingPath.clear();
+            job.cachePercent = 0;
+            job.bytesReceived = 0;
+            job.bytesTotal = -1;
+            job.committed = false;
+            finishJob(id, job.filePath, false,
+                      tr("暂存 MP4 超过单文件下载上限"));
+            return;
+        }
         QString published;
         if (publishStagedFile(id, stagedMp4, &published))
             finishJob(id, published, true, tr("下载完成（MP4）"));
@@ -2524,7 +2719,14 @@ void DownloadManager::startStagedCompletion(const QString &id)
     // 否则暂存目录被外部清理后，用户同名旧文件会被误认为下载成品。
     const qint64 finalSize = QFileInfo(job.filePath).size();
     if (job.committed && job.bytesReceived > 0 && finalSize == job.bytesReceived) {
-        finishJob(id, job.filePath, true, tr("下载完成"));
+        if (finalSize > effectiveDownloadLimit(job)) {
+            job.committed = false;
+            job.bytesReceived = 0;
+            job.bytesTotal = -1;
+            finishJob(id, job.filePath, false, tr("最终文件超过单文件下载上限"));
+        } else {
+            finishJob(id, job.filePath, true, tr("下载完成"));
+        }
         return;
     }
 
@@ -2555,6 +2757,18 @@ bool DownloadManager::publishStagedFile(const QString &id, const QString &source
     const QFileInfo sourceInfo(sourcePath);
     if (!sourceInfo.isFile() || sourceInfo.size() <= 0)
         return false;
+    if (sourceInfo.size() > effectiveDownloadLimit(job)) {
+        // 所有发布路径统一兜底：即使某个恢复分支漏了上限检查，也不能把
+        // 超限文件搬进下载目录。属于本任务暂存区的源文件顺手删掉，避免
+        // 下一次重试继续命中。
+        if (!job.stagingPath.isEmpty()
+            && DownloadPaths::pathsReferToSameFile(sourcePath, job.stagingPath)) {
+            QFile::remove(sourcePath);
+            QFile::remove(sourcePath + QStringLiteral(".mvpremux"));
+            job.stagingPath.clear();
+        }
+        return false;
+    }
 
     const QFileInfo finalInfo(job.filePath);
     if (finalInfo.absolutePath().isEmpty())
@@ -3198,11 +3412,20 @@ void DownloadManager::finishJob(const QString &id, const QString &path, bool suc
     job.status = success ? DownloadJob::Status::Completed
                          : DownloadJob::Status::Failed;
     // 先记下缓存源路径：成功分支会清掉 cacheCopySourcePath，但若开启了
-    // “下载完成后删除播放缓存”，还需要这个精确路径做清理。
+    // “下载完成后删除播放缓存”，还需要这个精确路径做清理。新建的
+    // cache-backed 任务没有 cacheCopySourcePath/seed，必须从两轨路径反推
+    // 条目正文目录；否则 cacheAliasUrl 与 job.item 身份不一致时，
+    // removeForItem 找不到实际目录，默认清理会留下两轨。
     const QString copiedCachePath = job.cacheCopySourcePath;
-    const QString cleanupSource = !copiedCachePath.isEmpty()
+    QString cleanupSource = !copiedCachePath.isEmpty()
         ? copiedCachePath
         : job.seedCacheBodyPath;
+    if (cleanupSource.isEmpty())
+        cleanupSource = cacheBodyFromTrackPath(job.cacheVideoPath);
+    if (cleanupSource.isEmpty())
+        cleanupSource = cacheBodyFromTrackPath(job.cacheAudioPath);
+    if (!cleanupSource.isEmpty() && !MediaCache::isManagedCachePath(cleanupSource))
+        cleanupSource.clear();
     if (success) {
         job.committed = true;
         job.pausedByUser = false;
@@ -3220,6 +3443,14 @@ void DownloadManager::finishJob(const QString &id, const QString &path, bool suc
                 job.cleanupCachePath = cleanupSource;
         }
         job.seedCacheBodyPath.clear();
+        // 两轨已在成功后删除/安排删除，完成记录不能再指向已不存在的缓存。
+        job.cacheVideoPath.clear();
+        job.cacheAudioPath.clear();
+        job.cacheHasAudio = false;
+    } else {
+        // 合成/缓存失败后不能继续显示 100%；失败行应回到可重试的进度。
+        if (job.cacheBacked && job.cachePercent >= 100)
+            job.cachePercent = 0;
     }
     QString finalMessage = message;
     if (success && job.snapshot && !finalMessage.contains(QStringLiteral("快照"))) {

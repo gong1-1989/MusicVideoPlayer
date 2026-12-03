@@ -225,8 +225,11 @@ void DownloadController::downloadToDirectory(const MediaItem &item,
         MVP_LOG_INFO(lcDownloadController) << "发现完整播放缓存，转为本地复制" << cached;
         QString queuedPath;
         bool alreadyQueued = false;
-        const QString copyId = m_manager->importFromCache(resolved, cached, target, limit,
-                                                         &queuedPath, &alreadyQueued);
+        // HLS 影视已经完整缓存时直接写最终目录的 `.mvpdownload`，不再经
+        // download-cache 复制一份完整正文；复制完成后原子改名。直链音乐/
+        // 影视仍走应用暂存区，保持既有发布与续传行为。
+        const QString copyId = m_manager->importFromCache(
+            resolved, cached, target, limit, &queuedPath, &alreadyQueued, !hlsVideo);
         if (alreadyQueued) {
             MVP_LOG_INFO(lcDownloadController) << "条目已在下载队列中，忽略重复请求"
                                                << resolved.displayName();

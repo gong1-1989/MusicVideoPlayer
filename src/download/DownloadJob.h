@@ -61,13 +61,15 @@ struct DownloadJob
     /// 旧状态文件没有这个字段时按 false 处理，继续走原有暂存链路。
     bool cacheBacked = false;
     /// cache-backed 任务在播放缓存里的进度；-1 表示未知。
-    /// 进入最终 MP4 复制/发布阶段后清回 -1，改用字节进度。
+    /// HlsCacheBuilder 完成后 %100；FFmpeg 合成阶段清回 -1，发布阶段改用
+    /// bytesTotal/bytesReceived，避免合成期间一直显示 100%。
     int cachePercent = -1;
     /// 网页播放页解析前的原始地址；HlsCacheBuilder 需要靠它还原播放缓存的
     /// 条目身份。只用于 cache-backed 下载，普通任务为空。
     QUrl cacheAliasUrl;
     /// TracksOnly 缓存完成后的两轨路径。下载任务据此直接合成最终 MP4，
-    /// 不再复制 media-cache 正文；进入合成阶段后路径仍保留，便于失败重试。
+    /// 不再复制 media-cache 正文；进入合成阶段后路径仍保留，便于失败重试；
+    /// 成功后清除，避免完成记录指向已删除的缓存。
     QString cacheVideoPath;
     QString cacheAudioPath;
     bool cacheHasAudio = false;

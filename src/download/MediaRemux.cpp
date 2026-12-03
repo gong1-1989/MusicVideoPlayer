@@ -61,10 +61,11 @@ QString MediaRemux::ffmpegExecutable()
     return fromPath;
 }
 
-/// @brief 终止正在运行的 FFmpeg，并异步删除 .mvpremux 临时文件。
-/// @note 取消路径不能同步等待进程退出：Windows 上删除被占用的输出文件会
-///       阻塞 UI。这里断开 finished 回调后 kill，由进程退出信号负责删除临时
-///       文件；调用方不会收到 finished。
+/// @brief 终止正在运行的 FFmpeg，并在短等待后清理 .mvpremux 临时文件。
+/// @note 取消路径只做有限等待（2 秒），避免 Windows 上删除被占用的输出文件
+///       长时间阻塞 UI；但暂停后立刻继续时，旧进程与新的同路径临时文件会
+///       竞争，必须先让旧进程退出，否则旧清理回调可能删掉新进程的输出。
+///       等待超时仍由进程退出信号负责删除临时文件；调用方不会收到 finished。
 void MediaRemux::cancel()
 {
     if (m_process != nullptr) {
@@ -81,6 +82,10 @@ void MediaRemux::cancel()
                 });
         if (process->state() != QProcess::NotRunning) {
             process->kill();
+            if (!process->waitForFinished(2000)) {
+                MVP_LOG_WARNING(lcMediaRemux) << "FFmpeg 取消等待超时，临时文件稍后清理"
+                                              << tempPath;
+            }
         } else {
             if (!tempPath.isEmpty())
                 QFile::remove(tempPath);

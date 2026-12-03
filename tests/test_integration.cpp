@@ -259,6 +259,7 @@ private slots:
     void downloadManagerKeepsExistingFinalFile();
     void downloadManagerSameNameGetsDistinctFiles();
     void downloadManagerImportsCompleteCache();
+    void downloadManagerImportsCompleteCacheDirectly();
     void downloadManagerCleansPreexistingCacheWithoutSeed();
     void downloadManagerStagesMusicAndReusesPlaybackCache();
     void downloadManagerPausesAndResumesMusic();
@@ -979,10 +980,14 @@ void IntegrationTest::downloadManagerComposesDualTracksWithoutCacheBody()
     QVERIFY2(probeLog.contains(QStringLiteral("Audio:")), qPrintable(probeLog));
 
     // 下载=缓存两轨+合成 MP4：media-cache 只应有 .video/.audio，不能再生成
-    // 一份播放正文。设置“下载后保留播放缓存”时这里必须仍是空正文。
-    QVERIFY(QFileInfo(MediaCache::filePathForItem(item) + QStringLiteral(".video.ts")).isFile());
-    QVERIFY(QFileInfo(MediaCache::filePathForItem(item) + QStringLiteral(".audio.ts")).isFile());
+    // 一份播放正文，也不能在下载暂存区留下整段 TS 或缓存正文副本。
+    const QString bodyPath = MediaCache::filePathForItem(item);
+    QVERIFY(QFileInfo(bodyPath + QStringLiteral(".video.ts")).isFile());
+    QVERIFY(QFileInfo(bodyPath + QStringLiteral(".audio.ts")).isFile());
     QVERIFY(MediaCache::completeFileForItem(item).isEmpty());
+    QVERIFY(!QFileInfo::exists(bodyPath));
+    QVERIFY(!QDir(StoragePaths::dataFile(QStringLiteral("download-cache"))
+                  + QLatin1Char('/') + id).exists());
 
     AppSettings::setRemovePlaybackCacheAfterDownload(true);
     manager.shutdownForExit();
@@ -1421,6 +1426,78 @@ void IntegrationTest::downloadManagerImportsCompleteCache()
     }
     manager.shutdownForExit();
 }
+
+void IntegrationTest::downloadManagerImportsCompleteCacheDirectly()
+{
+    const QString dir = m_tempDir.filePath(QStringLiteral("dl-cache-direct"));
+    QVERIFY(QDir(dir).removeRecursively() || !QFileInfo::exists(dir));
+    QVERIFY(QDir().mkpath(dir));
+
+    MediaItem item;
+    item.type = MediaType::Video;
+    item.title = QStringLiteral("完整缓存直接下载");
+    item.url = QStringLiteral("https://example.com/direct/master.m3u8");
+    item.online = true;
+
+    const QString cacheBody = MediaCache::filePathForItem(item);
+    QVERIFY(!cacheBody.isEmpty());
+    QVERIFY(QDir().mkpath(QFileInfo(cacheBody).absolutePath()));
+    const QByteArray expected("complete-video-cache-body");
+    {
+        QFile file(cacheBody);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(expected), qint64(expected.size()));
+    }
+    QVERIFY(MediaCache::writeState(cacheBody, MediaCache::cacheIdentity(item), item.url,
+                                   "video/mp4", expected.size(), true, ".mp4"));
+
+    const QString target = QDir(dir).filePath(QStringLiteral("直接导入.mp4"));
+    AppSettings::setRemovePlaybackCacheAfterDownload(true);
+
+    HttpClient http;
+    DownloadManager manager(&http);
+    QStringList completed;
+    connect(&manager, &DownloadManager::jobCompleted,
+            [&completed](const MediaItem &, const QString &path) { completed.append(path); });
+
+    // 第 7 个参数为 false：HLS 影视完整缓存直接写最终目录的 .mvpdownload，
+    // 不再经过 download-cache 暂存区。
+    const QString id = manager.importFromCache(item, cacheBody, target, 0,
+                                              nullptr, nullptr, false);
+    QVERIFY(!id.isEmpty());
+
+    QString staging;
+    for (const DownloadJob &job : manager.jobs()) {
+        if (job.id == id)
+            staging = job.stagingPath;
+    }
+    QVERIFY(staging.isEmpty());
+    QVERIFY(!QDir(StoragePaths::dataFile(QStringLiteral("download-cache"))
+                  + QLatin1Char('/') + id).exists());
+
+    QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 5000);
+    QCOMPARE(completed.first(), target);
+    QVERIFY(!QFileInfo::exists(target + QStringLiteral(".mvpdownload")));
+    QFile saved(target);
+    QVERIFY(saved.open(QIODevice::ReadOnly));
+    QCOMPARE(saved.readAll(), expected);
+
+    // 下载成功后仍按完整缓存源路径精确清理播放缓存，不依赖 job.item 的
+    // 身份是否能与 cacheAliasUrl 对上。
+    QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(cacheBody), 3000);
+    QVERIFY(!QFileInfo::exists(cacheBody + QStringLiteral(".json")));
+
+    for (const DownloadJob &job : manager.jobs()) {
+        if (job.id == id) {
+            QCOMPARE(job.status, DownloadJob::Status::Completed);
+            QVERIFY(job.stagingPath.isEmpty());
+            QVERIFY(job.cacheVideoPath.isEmpty());
+            QVERIFY(job.cacheAudioPath.isEmpty());
+        }
+    }
+    manager.shutdownForExit();
+}
+
 
 void IntegrationTest::downloadManagerCleansPreexistingCacheWithoutSeed()
 {

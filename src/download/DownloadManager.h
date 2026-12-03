@@ -24,7 +24,8 @@ class QTimer;
 /// 下载队列与持久化：
 /// - 任务状态写 Data/downloads.json，退出后保留临时文件并在下次启动时自动续传；
 /// - 所有任务完成后，如果是视频且列表里存在同一来源，发出 jobCompleted 供播放列表改成本地路径；
-/// - 有 FFmpeg 时，HLS 合并出的 TS 会再无损转成 MP4。
+/// - HLS 影视优先让 HlsCacheBuilder 只缓存两轨，再直接合成 MP4；没有 FFmpeg
+///   或快照任务回退到“合并 TS 再无损转 MP4”的旧链路。
 class DownloadManager : public QObject
 {
     Q_OBJECT
@@ -61,10 +62,14 @@ public:
                     const QUrl &preResolutionUrl = QUrl());
     /// 命中完整播放缓存时，从无后缀缓存异步复制出带正确后缀的下载文件。
     /// 不占用下载并发槽位，但同样走 `.mvpdownload` 临时文件与完成信号。
+    /// @param stageInDownloadCache true 时先写 download-cache 再发布；
+    ///        false 时直接写下载目录的 `.mvpdownload` 后改名，避免大文件在
+    ///        download-cache 里再存一份完整正文副本。
     QString importFromCache(const MediaItem &item, const QString &cachePath,
                             const QString &filePath, qint64 maxBytes = 0,
                             QString *queuedPath = nullptr,
-                            bool *alreadyQueued = nullptr);
+                            bool *alreadyQueued = nullptr,
+                            bool stageInDownloadCache = true);
     /// 在下载队列范围内分配不冲突的目标名；先由界面调用显示文件名，
     /// enqueue 内部还会再校验一次，避免调用方绕过队列。
     QString reserveFilePath(const QString &directory, const QString &fileName) const;
@@ -170,14 +175,26 @@ private:
     void armScheduleTimer();
     void startJob(const QString &id);
     /// cache-backed HLS 下载：先让 HlsCacheBuilder 在 media-cache 完成双轨
-    /// 下载与转封装，再把最终 MP4 复制到下载暂存区发布。
+    /// 下载，再从两轨直接合成最终 MP4 发布。
     void startCacheBackedJob(const QString &id);
     /// 停止 cache-backed 构建器并保留轨道续传现场；暂停/退出/删除共用。
     void stopCacheBuilder(const QString &id);
+    /// 把 cache-backed 任务退回原有 TS 暂存链路；没有 FFmpeg、快照列表或
+    /// 构建器无法启动时使用。
+    void fallbackCacheBackedToLegacy(const QString &id, const QString &message);
+    /// 用解析前地址还原播放缓存身份，和 HlsCacheBuilder 创建缓存目录时一致。
+    MediaItem cacheItemForJob(const DownloadJob &job) const;
+    /// 两轨路径必须位于 media-cache、属于本任务的缓存目录，且文件名是
+    /// `media.video*` / `media.audio*`；避免状态文件被篡改后合成根外文件。
+    bool isValidCacheTrackPath(const DownloadJob &job, const QString &path,
+                               bool video) const;
+    /// 暂存路径必须等于 stagingPathForJob 计算出的本任务路径。
+    bool isValidStagingPath(const DownloadJob &job, const QString &path,
+                            const QString &suffix) const;
     /// 两轨缓存完成后直接合成最终 MP4；输出先落暂存区，再原子发布。
     bool startCacheCompose(const QString &id, const QString &videoPath,
                            const QString &audioPath, bool hasAudio);
-    void stopCacheCompose(const QString &id, bool removeTemp);
+    void stopCacheCompose(const QString &id);
     bool startCacheCopy(const QString &id, const QString &sourcePath);
     void startRemux(const QString &id);
     /// 三套复制共用的分块搬运循环，按 kind 走各自的完成/失败分支。

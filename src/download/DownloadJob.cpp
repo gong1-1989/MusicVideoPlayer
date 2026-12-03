@@ -54,8 +54,8 @@ int DownloadJob::percent() const
     if (status == Status::Completed)
         return 100;
     // cache-backed 下载的进度来自 HlsCacheBuilder 的双轨加权百分比。
-    // 一旦进入最终 MP4 复制/发布阶段，cachePercent 会被清回 -1，
-    // 后续仍按暂存文件字节进度展示。
+    // 两轨完成后进入 FFmpeg 合成阶段时 cachePercent 为 -1（未知），
+    // 此时返回 0；发布阶段由 bytesTotal/bytesReceived 接管，不能固定 100。
     if (cacheBacked && cachePercent >= 0)
         return qBound(0, cachePercent, 100);
     if (hls && segmentCount > 0)

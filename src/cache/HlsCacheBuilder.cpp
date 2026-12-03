@@ -142,8 +142,9 @@ void HlsCacheBuilder::setTracksOnly(bool tracksOnly)
 /// @brief 开始为指定在线 HLS 影视条目构建完整缓存。
 /// @param item 当前播放条目，必须是在线视频且是 HLS。
 /// @param sourceUrl 播放器实际使用的上游地址；空时回退到条目的首选地址。
-/// @return 已启动返回 true；非 HLS 或已有完整缓存返回 false。
-/// @note 已有完整缓存时直接跳过；未完成缓存保留现场，下次从续传点继续。
+/// @return 已启动返回 true；非 HLS 返回 false。
+/// @note 普通播放缓存遇到已有完整正文会跳过；TracksOnly 下载缓存即使正文
+///       存在也继续，以便复用/重建两轨后直接合成下载文件。
 bool HlsCacheBuilder::start(const MediaItem &item, const QUrl &sourceUrl)
 {
     // 上一条目如果已经生成完整 MP4，但当前会话仍可能从轨道分片索引继续读，
