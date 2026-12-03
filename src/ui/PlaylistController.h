@@ -58,6 +58,8 @@ public:
     bool isGroupIndex(MediaType type, const QModelIndex &index) const;
 
     void restore();
+    /// 测试用开关：关闭删除/清空前的模态确认；生产界面必须保持默认开启。
+    void setDestructiveConfirmationEnabled(bool enabled) { m_confirmDestructive = enabled; }
     /// 退出前记录当前正在播放的列表条目，供下次启动默认选中。
     /// 只在播放的条目属于持久化播放列表时写入；搜索试听等临时条目不记录。
     void rememberPlayingItem();
@@ -160,6 +162,8 @@ private:
     QString m_videoTabTitle;
     /// 保存失败后界面仍保留修改；页签加 * 并在右键菜单提供重试
     bool m_dirty = false;
+    /// 删除条目/清空列表前是否弹模态确认；测试可关闭，生产默认开启。
+    bool m_confirmDestructive = true;
     /// 读取失败且无法备份原文件：保存被冻结，避免空模型覆盖
     bool m_storageBlocked = false;
     /// 递增后让更早排队的防抖保存失效，避免一次操作重复写盘。

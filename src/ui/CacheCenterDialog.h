@@ -45,6 +45,7 @@ private slots:
     void togglePinSelected();
     void exportSelected();
     void removeSelected();
+    void mergeDuplicates();
     void showContextMenu(const QPoint &pos);
 
 private:
@@ -62,6 +63,7 @@ private:
     QPushButton *m_pin = nullptr;
     QPushButton *m_export = nullptr;
     QPushButton *m_remove = nullptr;
+    QPushButton *m_merge = nullptr;
     QVector<MediaCache::Entry> m_entries;
 };
 

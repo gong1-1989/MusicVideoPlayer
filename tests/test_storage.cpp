@@ -91,6 +91,8 @@ private slots:
     void sourceRegistryRehydratesPlaylistCredentials();
     void mediaCacheRefusesAmbiguousLegacyQueryCache();
     void mediaCacheCenterIndexesAndPins();
+    void mediaCacheVideoKeyReusesAcrossWebUrl();
+    void mediaCacheDuplicatePlanKeepsBestCopy();
 
 private:
     QTemporaryDir m_tempDir;
@@ -1176,6 +1178,81 @@ void StorageTest::mediaCacheCenterIndexesAndPins()
     QVERIFY(MediaCache::removeCachePath(videoPath));
     QVERIFY(!QFileInfo::exists(QFileInfo(videoPath).absolutePath()));
     QVERIFY(MediaCache::listEntries().isEmpty());
+}
+
+/// @brief 同一集换播放页/线路后仍必须落到同一个缓存目录。
+void StorageTest::mediaCacheVideoKeyReusesAcrossWebUrl()
+{
+    MediaItem first = makeVideo(QStringLiteral("铁臂阿童木·第23话"));
+    first.collectionTitle = QStringLiteral("铁臂阿童木");
+    first.sourceId = QStringLiteral("web_atom");
+    first.year = QStringLiteral("1980");
+
+    MediaItem second = first;
+    second.webUrl = QUrl(QStringLiteral("https://mirror.example.com/detail/23"));
+    second.url = QUrl(QStringLiteral("https://mirror.example.com/23.m3u8"));
+    second.title = QStringLiteral("铁臂阿童木 第23集");
+
+    QVERIFY(MediaCache::cacheIdentity(first) != MediaCache::cacheIdentity(second));
+    QCOMPARE(MediaCache::videoCacheKey(first), MediaCache::videoCacheKey(second));
+
+    const QString firstPath = MediaCache::filePathForItem(first);
+    QVERIFY(QDir().mkpath(QFileInfo(firstPath).absolutePath()));
+    {
+        QFile body(firstPath);
+        QVERIFY(body.open(QIODevice::WriteOnly));
+        QVERIFY(body.write(QByteArray(64, 'v')) == 64);
+    }
+    QVERIFY(MediaCache::writePartialIdentity(firstPath, MediaCache::cacheIdentity(first),
+                                             MediaCache::videoCacheKey(first)));
+
+    // identity 不同，但稳定键相同：不能新建 " (2)"，必须复用第一个目录。
+    QCOMPARE(MediaCache::filePathForItem(second), firstPath);
+
+    MediaItem otherEpisode = first;
+    otherEpisode.title = QStringLiteral("铁臂阿童木·第24话");
+    QVERIFY(MediaCache::videoCacheKey(otherEpisode) != MediaCache::videoCacheKey(first));
+    QVERIFY(MediaCache::filePathForItem(otherEpisode) != firstPath);
+
+    QVERIFY(MediaCache::removeCachePath(firstPath));
+}
+
+/// @brief 重复缓存规划必须优先保留完整、体积更大的副本。
+void StorageTest::mediaCacheDuplicatePlanKeepsBestCopy()
+{
+    MediaItem item = makeVideo(QStringLiteral("铁臂阿童木·第23话"));
+    item.collectionTitle = QStringLiteral("铁臂阿童木");
+    item.sourceId = QStringLiteral("web_atom");
+
+    const QString root = MediaCache::rootDir();
+    const QString smallPath = root + QStringLiteral("/铁臂阿童木·第23话/media");
+    const QString largePath = root + QStringLiteral("/铁臂阿童木·第23话 (2)/media");
+    QVERIFY(QDir().mkpath(QFileInfo(smallPath).absolutePath()));
+    QVERIFY(QDir().mkpath(QFileInfo(largePath).absolutePath()));
+    {
+        QFile body(smallPath);
+        QVERIFY(body.open(QIODevice::WriteOnly));
+        QVERIFY(body.write(QByteArray(32, 's')) == 32);
+    }
+    {
+        QFile body(largePath);
+        QVERIFY(body.open(QIODevice::WriteOnly));
+        QVERIFY(body.write(QByteArray(128, 'l')) == 128);
+    }
+
+    // 模拟升级前没有稳定键的两份旁车：identity 相同，标题相同。
+    const QString identity = MediaCache::cacheIdentity(item);
+    QVERIFY(MediaCache::writeState(smallPath, identity, item.url, "video/mp4",
+                                   32, false, ".mp4"));
+    QVERIFY(MediaCache::writeState(largePath, identity, item.url, "video/mp4",
+                                   128, false, ".mp4"));
+
+    const QVector<QString> remove = MediaCache::duplicateCachePathsToRemove();
+    QCOMPARE(remove.size(), 1);
+    QCOMPARE(remove.first(), smallPath);
+
+    QVERIFY(MediaCache::removeCachePath(smallPath));
+    QVERIFY(MediaCache::removeCachePath(largePath));
 }
 
 QTEST_GUILESS_MAIN(StorageTest)

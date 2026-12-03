@@ -1044,6 +1044,8 @@ void UiLogicTest::playlistReordersRowsAndBatchRemovesSelection()
     QVERIFY(controller.selectedItem(&selectedItem, &selectedRow));
     QCOMPARE(selectedRow, 0);
     QCOMPARE(selectedItem.title, QStringLiteral("歌曲2"));
+    // 测试环境没有用户点“确定”，关闭删除前的模态确认；生产默认仍会弹窗。
+    controller.setDestructiveConfirmationEnabled(false);
     controller.removeSelectedRows(MediaType::Music);
 
     QCOMPARE(controller.musicModel()->size(), 2);

@@ -22,6 +22,8 @@ namespace MediaCache {
 struct State
 {
     QString identity;
+    /// 影视条目的稳定缓存键。旧缓存没有该字段时为空，读取端回落到 identity。
+    QString cacheKey;
     QUrl url;
     QString contentType;
     /// 带点的小写扩展名，例如 ".mp3"；仅用于下载时给目标文件命名。
@@ -60,6 +62,8 @@ struct Entry
     QString artist;
     QString sourceId;
     QString identity;
+    /// 影视条目的稳定缓存键；音乐为空。用于合并同集的不同线路副本。
+    QString cacheKey;
     QUrl url;
     MediaType type = MediaType::Music;
     QString extension;
@@ -83,6 +87,11 @@ QString entryBaseName(const MediaItem &item);
 /// 缓存归属身份。不能直接用 mediaIdentity：在线直链的查询串里常常才是
 /// 真正的歌曲/视频 id，而 mediaIdentity 为了去重会把查询串整个丢掉。
 QString cacheIdentity(const MediaItem &item);
+/// 影视条目的稳定缓存键：来源 + 年份 + 规范化剧名 + 集号。
+/// @note 同一集换线路后 webUrl/直链会变，identity 也会变；缓存目录不能跟着
+///       换新名字，否则同一集会生成 “ (2)”“ (3)” 副本。音乐和无来源标识的
+///       条目返回空，退回原有 identity，避免同名不同内容被误合并。
+QString videoCacheKey(const MediaItem &item);
 /// 解析前地址对应的缓存身份；网页播放页解析换了 URL 后，缓存正文仍按
 /// 原始条目身份写入，流代理续写时必须用这个身份才能接上原缓存目录。
 QString cacheIdentityForItem(const MediaItem &item,
@@ -95,8 +104,11 @@ QString metaPathForFile(const QString &cachePath);
 /// 未完成 HLS 缓存的归属标记：正文旁车 JSON 只在完成后写入，退出时还没有
 /// 完成元数据；没有这个标记，下次会因目录非空而错误跳到 " (2)" 新目录。
 QString partialStatePathForFile(const QString &cachePath);
-bool writePartialIdentity(const QString &cachePath, const QString &identity);
+bool writePartialIdentity(const QString &cachePath, const QString &identity,
+                          const QString &cacheKey = QString());
 QString readPartialIdentity(const QString &cachePath);
+/// 读取未完成缓存里的稳定键；旧标记没有该字段时返回空。
+QString readPartialCacheKey(const QString &cachePath);
 bool removePartialIdentity(const QString &cachePath);
 /// 缓存中心的置顶/保留标记文件：`<正文>.pin`。标记只影响展示和后续清理策略，
 /// 不改变缓存正文或旁车 JSON 的格式。
@@ -108,6 +120,16 @@ bool setPinned(const QString &cachePath, bool pinned);
 /// @note 只读扫描，不触发旧缓存迁移，不修改任何缓存文件；按最后使用/写入时间倒序。
 ///       正文缺失但旁车/未完成标记仍在的条目也会返回，便于缓存中心清理孤儿。
 QVector<Entry> listEntries();
+
+/// 缓存根目录下存在但不是可识别缓存的目录数量。
+/// @note listEntries() 只返回带 media/旁车/续传标记的目录；界面必须把这个
+///       差额说明出来，否则用户会把“目录 32 个、条目 28 条”当成数据丢失。
+int ignoredDirectoryCount();
+/// 计算可安全删除的重复影视缓存副本（同剧同集只保留一份）。
+/// @return 待删除的正文路径集合；调用方确认后再逐条 removeCachePath()。
+/// @note 只做规划，不删除任何文件。保留顺序：完整优先、占用字节更大、
+///       更新时间更近；正在播放的条目不会被列为待删。
+QVector<QString> duplicateCachePathsToRemove();
 
 /// 删除条目自己的缓存（音乐删正文与 JSON，影视删整个文件夹）；
 /// 不存在视为成功。Windows 上文件被播放器占用时会失败，调用方可延迟重试。
@@ -135,7 +157,8 @@ bool readState(const QString &cachePath, State *state);
 /// 否则 m3u8 地址会被推断成 ".m3u8" 或 ".ts"。
 bool writeState(const QString &cachePath, const QString &identity, const QUrl &url,
                 const QByteArray &contentType, qint64 totalBytes, bool complete,
-                const QString &extension = QString());
+                const QString &extension = QString(),
+                const QString &cacheKey = QString());
 /// 已完成缓存才算可离线播放：要求元数据里有总长，且文件大小正好等于总长。
 /// 数据已完整但元数据来不及标 complete（例如刚写完就崩溃）也按完成处理。
 /// @param preResolutionUrl 解析网页播放页之前的原始地址。网页解析会把条目

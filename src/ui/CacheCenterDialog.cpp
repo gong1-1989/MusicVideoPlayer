@@ -82,10 +82,12 @@ CacheCenterWidget::CacheCenterWidget(DownloadController *downloads, QWidget *par
     buttons->setSpacing(8);
     m_export = new QPushButton(tr("转为下载"), this);
     m_pin = new QPushButton(tr("保留选中"), this);
+    m_merge = new QPushButton(tr("合并重复"), this);
     m_remove = new QPushButton(tr("删除选中"), this);
 
     buttons->addWidget(m_export);
     buttons->addWidget(m_pin);
+    buttons->addWidget(m_merge);
     buttons->addWidget(m_remove);
     buttons->addStretch(1);
     layout->addLayout(buttons);
@@ -104,6 +106,7 @@ CacheCenterWidget::CacheCenterWidget(DownloadController *downloads, QWidget *par
 
     connect(m_export, &QPushButton::clicked, this, &CacheCenterWidget::exportSelected);
     connect(m_pin, &QPushButton::clicked, this, &CacheCenterWidget::togglePinSelected);
+    connect(m_merge, &QPushButton::clicked, this, &CacheCenterWidget::mergeDuplicates);
     connect(m_remove, &QPushButton::clicked, this, &CacheCenterWidget::removeSelected);
     connect(m_table, &QTableWidget::itemSelectionChanged, this,
             &CacheCenterWidget::updateButtons);
@@ -146,6 +149,9 @@ void CacheCenterWidget::showContextMenu(const QPoint &pos)
                                                           : tr("完整性校验"));
     verifyAction->setEnabled(!m_entries.isEmpty());
     menu.addSeparator();
+    QAction *mergeAction = menu.addAction(tr("合并重复缓存"));
+    mergeAction->setEnabled(!m_entries.isEmpty());
+    menu.addSeparator();
     QAction *deleteAction = menu.addAction(tr("删除缓存"));
     deleteAction->setEnabled(!rows.isEmpty());
     menu.addSeparator();
@@ -161,6 +167,8 @@ void CacheCenterWidget::showContextMenu(const QPoint &pos)
         togglePinSelected();
     } else if (chosen == verifyAction) {
         verifySelected();
+    } else if (chosen == mergeAction) {
+        mergeDuplicates();
     } else if (chosen == deleteAction) {
         removeSelected();
     } else if (chosen == refreshAction) {
@@ -250,14 +258,18 @@ void CacheCenterWidget::refresh()
                                               | QItemSelectionModel::Rows);
     }
 
-    m_summary->setText(tr("共 %1 个条目，占用 %2；完整 %3，未完成 %4，异常 %5，保留 %6，播放中 %7。")
-                           .arg(m_entries.size())
-                           .arg(formatBytes(totalBytes))
-                           .arg(complete)
-                           .arg(partial)
-                           .arg(damaged)
-                           .arg(pinned)
-                           .arg(active));
+    const int ignored = MediaCache::ignoredDirectoryCount();
+    QString summary = tr("共 %1 个条目，占用 %2；完整 %3，未完成 %4，异常 %5，保留 %6，播放中 %7。")
+                          .arg(m_entries.size())
+                          .arg(formatBytes(totalBytes))
+                          .arg(complete)
+                          .arg(partial)
+                          .arg(damaged)
+                          .arg(pinned)
+                          .arg(active);
+    if (ignored > 0)
+        summary += tr(" 另有 %1 个目录不是可识别缓存，未计入。").arg(ignored);
+    m_summary->setText(summary);
     MVP_LOG_DEBUG(lcApp) << "缓存中心刷新" << m_entries.size() << totalBytes;
     if (m_entries.isEmpty())
         setStatus(tr("缓存目录为空：%1").arg(QDir::toNativeSeparators(MediaCache::rootDir())));
@@ -302,6 +314,7 @@ void CacheCenterWidget::updateButtons()
     m_export->setEnabled(anyComplete);
     m_remove->setEnabled(!rows.isEmpty());
     m_pin->setEnabled(!rows.isEmpty());
+    m_merge->setEnabled(!m_entries.isEmpty());
     m_pin->setText(allSelectedPinned() ? tr("取消保留") : tr("保留选中"));
 }
 
@@ -468,6 +481,50 @@ void CacheCenterWidget::removeSelected()
                        .arg(failed.mid(0, 5).join(QStringLiteral("、")));
     setStatus(message, activeFailed + failed.size() > 0);
     MVP_LOG_INFO(lcApp) << "缓存中心删除条目" << removed << activeFailed
+                        << failed.size();
+}
+
+/// @brief 合并同剧同集的重复缓存目录，只保留一份。
+/// @note 先规划、再确认、最后逐条删除；正在播放的分组不会被规划进来。
+void CacheCenterWidget::mergeDuplicates()
+{
+    const QVector<QString> paths = MediaCache::duplicateCachePathsToRemove();
+    if (paths.isEmpty()) {
+        setStatus(tr("没有发现可合并的重复缓存。"));
+        return;
+    }
+
+    qint64 bytes = 0;
+    for (const MediaCache::Entry &entry : m_entries) {
+        if (paths.contains(entry.bodyPath))
+            bytes += entry.bytes;
+    }
+    const QMessageBox::StandardButton answer = QMessageBox::question(
+        this, tr("合并重复缓存"),
+        tr("发现 %1 个重复副本，共 %2。\n"
+           "每个同剧同集只保留完整优先、体积更大或更新时间更近的一份，"
+           "其余副本会被删除。\n\n合并后缓存页条目数和目录数会对齐，"
+           "但被删除的副本缓存需要重新下载。确定继续？")
+            .arg(paths.size())
+            .arg(formatBytes(bytes)),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (answer != QMessageBox::Yes)
+        return;
+
+    int removed = 0;
+    QStringList failed;
+    for (const QString &path : paths) {
+        if (MediaCache::removeCachePath(path))
+            ++removed;
+        else
+            failed.append(QFileInfo(path).absolutePath());
+    }
+    refresh();
+    QString message = tr("已合并删除 %1 个重复副本").arg(removed);
+    if (!failed.isEmpty())
+        message += tr("；%1 个删除失败（可能在播放或被占用）").arg(failed.size());
+    setStatus(message, !failed.isEmpty());
+    MVP_LOG_INFO(lcApp) << "缓存中心合并重复" << paths.size() << removed
                         << failed.size();
 }
 

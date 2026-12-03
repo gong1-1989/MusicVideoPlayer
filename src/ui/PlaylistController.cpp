@@ -1558,6 +1558,39 @@ void PlaylistController::removeRowsBatch(MediaType type, QVector<int> rows)
             ? m_videoTreeModel->sourceRowsForGroup(removedCollectionKey).size()
             : 0;
 
+    // 删除是不可撤销的：先让用户确认，并说明只会清理播放缓存，不会删除
+    // 已经下载到本地的文件。整组删除时明确说“整部剧”，避免误以为只删一集。
+    QString confirmText;
+    const bool removingWholeCollection =
+        removedCollectionSize > 0 && removedCollectionSize == removedItems.size();
+    if (removingWholeCollection) {
+        const QString name = removedItems.first().collectionTitle.trimmed().isEmpty()
+                                 ? removedItems.first().title
+                                 : removedItems.first().collectionTitle.trimmed();
+        confirmText = tr("将从列表中移除整部剧《%1》，共 %2 集。\n"
+                         "对应的播放缓存会一起清理，已下载到本地的文件不会删除。\n\n"
+                         "确定继续？")
+                          .arg(name)
+                          .arg(removedItems.size());
+    } else if (removedItems.size() == 1) {
+        confirmText = tr("将从列表中移除“%1”。\n"
+                         "对应的播放缓存会一起清理，已下载到本地的文件不会删除。\n\n"
+                         "确定继续？")
+                          .arg(removedItems.first().displayName());
+    } else {
+        confirmText = tr("将从列表中移除选中的 %1 个条目。\n"
+                         "对应的播放缓存会一起清理，已下载到本地的文件不会删除。\n\n"
+                         "确定继续？")
+                          .arg(removedItems.size());
+    }
+    QWidget *dialogParent = m_ui.tabs != nullptr ? m_ui.tabs->window() : nullptr;
+    if (m_confirmDestructive
+        && QMessageBox::question(dialogParent, tr("移除列表条目"), confirmText,
+                                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
+               != QMessageBox::Yes) {
+        return;
+    }
+
     // 从后往前删，前面行号不会因后面的删除而移动。
     for (int i = rows.size() - 1; i >= 0; --i) {
         const int row = rows.at(i);
@@ -1691,6 +1724,22 @@ void PlaylistController::clearPlaylist(MediaType type)
     PlaylistModel *model = modelFor(type);
     if (model->isEmpty())
         return;
+
+    // 清空列表会把模型里所有条目一次性移除，并清理各自播放缓存；
+    // 这是不可撤销操作，必须先确认，且明确已下载文件不受影响。
+    const QString listName = type == MediaType::Video ? tr("视频列表") : tr("音乐列表");
+    QWidget *dialogParent = m_ui.tabs != nullptr ? m_ui.tabs->window() : nullptr;
+    if (m_confirmDestructive
+        && QMessageBox::question(
+               dialogParent, tr("清空%1").arg(listName),
+               tr("将清空%1中的 %2 个条目，并清理对应的播放缓存。\n"
+                  "已经下载到本地的文件不会删除。\n\n确定继续？")
+                   .arg(listName)
+                   .arg(model->rowCount()),
+               QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
+               != QMessageBox::Yes) {
+        return;
+    }
 
     QVector<MediaItem> removedItems;
     removedItems.reserve(model->rowCount());

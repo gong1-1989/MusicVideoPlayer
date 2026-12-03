@@ -18,6 +18,8 @@
 #include <QLoggingCategory>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QPair>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QStringList>
 #include <QUrlQuery>
@@ -28,6 +30,57 @@ Q_LOGGING_CATEGORY(lcMediaCache, "mvp.cache.media")
 
 namespace {
 constexpr int kMetaVersion = 2;
+
+/// @brief 把标题压成只含字母和数字的稳定键片段。
+/// @note 全角/半角、大小写、空格、`·`、`：` 等写法差异不能影响缓存归属；
+///       中文汉字属于字母，会原样保留。
+QString compactCacheToken(const QString &text)
+{
+    const QString normalized = text.normalized(QString::NormalizationForm_KC);
+    QString compact;
+    compact.reserve(normalized.size());
+    for (const QChar ch : normalized) {
+        if (ch.isLetterOrNumber())
+            compact.append(ch.toCaseFolded());
+    }
+    return compact;
+}
+
+/// @brief 从影视标题里拆出剧名与集号，供跨线路复用同一缓存目录。
+/// @return first 为规范化剧名，second 为规范化集号；没有“第 N 集/话”时
+///         second 为空，调用方退回完整标题。
+QPair<QString, QString> splitVideoSeriesEpisode(const MediaItem &item)
+{
+    static const QRegularExpression episodePattern(
+        QStringLiteral("第\\s*([0-9零〇一二三四五六七八九十百千万]+)\\s*[集话話回期]"));
+    const QString title = item.title.trimmed();
+    const QRegularExpressionMatch match = episodePattern.match(title);
+    QString series = item.collectionTitle.trimmed();
+    if (series.isEmpty()) {
+        series = match.hasMatch() ? title.left(match.capturedStart()).trimmed() : title;
+    }
+    if (series.isEmpty())
+        series = title;
+    const QString episode = match.hasMatch()
+        ? QStringLiteral("ep") + compactCacheToken(match.captured(1))
+        : QString();
+    return {compactCacheToken(series), episode};
+}
+
+/// @brief 从旧 identity 里尽量还原标题，兼容升级前没有 cacheKey 的缓存。
+QString identityTitle(const QString &identity)
+{
+    if (identity.startsWith(QLatin1String("web:"))) {
+        const int separator = identity.lastIndexOf(QLatin1Char('#'));
+        return separator > 0 ? identity.mid(separator + 1) : QString();
+    }
+    if (identity.startsWith(QLatin1String("url:"))) {
+        const QStringList parts = identity.split(QLatin1Char('#'));
+        if (parts.size() >= 3)
+            return parts.at(2);
+    }
+    return QString();
+}
 
 /// 当前播放器正在读取的缓存正文。下载完成后的后台清理与播放并行时，
 /// 仅靠 Windows 共享占用判断不够：播放器可能刚好在两次读取之间关闭句柄，
@@ -230,7 +283,8 @@ bool adoptLegacyCache(const MediaItem &item)
         QFile::remove(legacyData);
     }
     if (!MediaCache::writeState(newPath, MediaCache::cacheIdentity(item),
-                                preferredPlaybackUrl(item), contentType, total, complete)) {
+                                preferredPlaybackUrl(item), contentType, total, complete,
+                                QString(), MediaCache::videoCacheKey(item))) {
         // 不允许出现“正文搬走了、旁车没写成”的半套状态；搬回去让下次再试。
         QFile::rename(newPath, legacyData);
         MVP_LOG_WARNING(lcMediaCache) << "旧版缓存旁车写入失败，已回滚正文" << newPath;
@@ -247,16 +301,52 @@ QString candidateName(const QString &base, int index)
     return index <= 0 ? base : base + QStringLiteral(" (%1)").arg(index + 1);
 }
 
-/// @brief 为条目解析一个可写的缓存正文路径。
-/// @param item 媒体条目。
-/// @return 影视条目为 `<root>/<名称>/media`，音乐条目为 `<root>/<名称>`。
-/// @note 同名冲突时依次尝试 " (2)"…；只有无旁车且无正文的空目录才复用；
-///       1000 个候选仍冲突时退回“名称__8位身份摘要”保证可落盘。
+/// @brief 在已有目录里按稳定缓存键查找，返回命中目录的正文路径。
+/// @note 同一集换播放页后标题/候选目录名也可能变，单靠“当前标题”的候选
+///       序列找不到旧目录，会误建 " (2)"。这里按稳定键扫一层目录兜底。
+QString pathByStableKey(const QString &root, const QString &cacheKey)
+{
+    if (cacheKey.isEmpty())
+        return QString();
+    const QDir dir(root);
+    const QStringList names =
+        dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    QString fallback;
+    for (const QString &name : names) {
+        const QString folder = root + QLatin1Char('/') + name;
+        const QString body = folder + QStringLiteral("/media");
+        MediaCache::State state;
+        if (MediaCache::readState(body, &state) && state.cacheKey == cacheKey) {
+            // 已有重复时优先完整缓存，避免命中另一份半成品后重新下载。
+            if (state.complete)
+                return body;
+            if (fallback.isEmpty())
+                fallback = body;
+            continue;
+        }
+        if (fallback.isEmpty() && MediaCache::readPartialCacheKey(body) == cacheKey)
+            fallback = body;
+    }
+    return fallback;
+}
+
+/// @brief 计算条目的缓存正文路径。
+///       优先稳定键（sourceId + 年份 + 规范化剧名 + 集号），其次当前身份，
+///       最后标题兼容旧缓存；同名冲突才追加 " (N)"。
+/// @note 1000 个候选仍冲突时退回“名称__8位身份摘要”保证可落盘。
 QString resolvedCachePath(const MediaItem &item)
 {
     const QString root = QDir::cleanPath(MediaCache::rootDir());
     const QString base = safeEntryName(item.displayName(), item.type);
     const QString identity = MediaCache::cacheIdentity(item);
+    const QString cacheKey = MediaCache::videoCacheKey(item);
+    // 旧缓存没有 cacheKey；用 identity 还原标题作为一次性兼容依据。
+    const QString itemTitleKey = compactCacheToken(item.title);
+
+    // 稳定键命中已有目录时直接复用，不再依赖当前标题生成的候选名。
+    const QString stablePath = pathByStableKey(root, cacheKey);
+    if (!stablePath.isEmpty())
+        return stablePath;
 
     for (int index = 0; index < 1000; ++index) {
         const QString name = candidateName(base, index);
@@ -284,16 +374,33 @@ QString resolvedCachePath(const MediaItem &item)
         MediaCache::State state;
         const QFileInfo metaInfo(MediaCache::metaPathForFile(path));
         if (metaInfo.exists()) {
-            if (MediaCache::readState(path, &state) && state.identity == identity)
+            if (!MediaCache::readState(path, &state))
+                continue;
+            if (state.identity == identity)
                 return path;
+            if (!cacheKey.isEmpty() && state.cacheKey == cacheKey)
+                return path;
+            // 升级前完成的缓存没有 cacheKey；标题完全一致时视为同一集。
+            // 影视标题已包含剧名和集号，不能为一次线路切换就另建 "(2)"。
+            if (!cacheKey.isEmpty() && state.cacheKey.isEmpty()
+                && compactCacheToken(identityTitle(state.identity)) == itemTitleKey) {
+                return path;
+            }
             continue;
         }
 
         // 未完成缓存没有旁车 JSON，但有身份标记。命中同一条目时继续用原目录，
         // 否则退出后重启会被当成“占用冲突”改选 " (2)"，已下好的分片白费。
         if (item.type == MediaType::Video && !reusable) {
-            if (MediaCache::readPartialIdentity(path) == identity)
+            const QString partialIdentity = MediaCache::readPartialIdentity(path);
+            if (partialIdentity == identity)
                 return path;
+            if (!cacheKey.isEmpty() && MediaCache::readPartialCacheKey(path) == cacheKey)
+                return path;
+            if (!cacheKey.isEmpty() && !partialIdentity.isEmpty()
+                && compactCacheToken(identityTitle(partialIdentity)) == itemTitleKey) {
+                return path;
+            }
             // 没有标记但目录为空，才是可复用的干净目录；非空残留不能覆盖。
             if (!QDir(QFileInfo(path).absolutePath()).isEmpty())
                 continue;
@@ -323,6 +430,7 @@ QString removalPathForItem(const MediaItem &item)
     const QString root = QDir::cleanPath(MediaCache::rootDir());
     const QString base = safeEntryName(item.displayName(), item.type);
     const QString identity = MediaCache::cacheIdentity(item);
+    const QString cacheKey = MediaCache::videoCacheKey(item);
 
     for (int index = 0; index < 1000; ++index) {
         const QString name = candidateName(base, index);
@@ -343,14 +451,19 @@ QString removalPathForItem(const MediaItem &item)
             const bool hasPartialMarker =
                 QFileInfo::exists(MediaCache::partialStatePathForFile(path));
             const QString partialIdentity = MediaCache::readPartialIdentity(path);
-            if (!hasPartialMarker || partialIdentity == identity)
+            const bool sameStableKey = !cacheKey.isEmpty()
+                && MediaCache::readPartialCacheKey(path) == cacheKey;
+            if (!hasPartialMarker || partialIdentity == identity || sameStableKey)
                 return path;
             continue;
         }
 
         MediaCache::State state;
-        if (MediaCache::readState(path, &state) && state.identity == identity)
+        if (MediaCache::readState(path, &state)
+            && (state.identity == identity
+                || (!cacheKey.isEmpty() && state.cacheKey == cacheKey))) {
             return path;
+        }
     }
 
     // 1000 个常规候选位全被占用时，resolvedCachePath 会退到短哈希兜底路径；
@@ -366,11 +479,15 @@ QString removalPathForItem(const MediaItem &item)
             const bool hasPartialMarker =
                 QFileInfo::exists(MediaCache::partialStatePathForFile(fallback));
             const QString partialIdentity = MediaCache::readPartialIdentity(fallback);
-            if (!hasPartialMarker || partialIdentity == identity)
+            const bool sameStableKey = !cacheKey.isEmpty()
+                && MediaCache::readPartialCacheKey(fallback) == cacheKey;
+            if (!hasPartialMarker || partialIdentity == identity || sameStableKey)
                 return fallback;
         } else {
             MediaCache::State state;
-            if (MediaCache::readState(fallback, &state) && state.identity == identity)
+            if (MediaCache::readState(fallback, &state)
+                && (state.identity == identity
+                    || (!cacheKey.isEmpty() && state.cacheKey == cacheKey)))
                 return fallback;
         }
     }
@@ -438,6 +555,29 @@ QString cacheIdentity(const MediaItem &item)
            + QLatin1Char('#') + stableId;
 }
 
+/// @brief 影视条目的稳定缓存键。
+/// @note identity 继续保留原 webUrl 语义，播放列表去重不能跟着改；只有缓存
+///       目录归属改用这个键。同一集换线路、换播放页地址时，键保持不变。
+QString videoCacheKey(const MediaItem &item)
+{
+    if (item.type != MediaType::Video)
+        return QString();
+    // 没有来源标识时无法区分“同一集换线路”和“同名不同内容”，
+    // 稳定键会误合并甚至误删，必须退回原有的 webUrl+标题身份。
+    if (item.sourceId.trimmed().isEmpty())
+        return QString();
+    const auto seriesEpisode = splitVideoSeriesEpisode(item);
+    const QString series = seriesEpisode.first;
+    const QString episode = seriesEpisode.second.isEmpty()
+                                ? compactCacheToken(item.title)
+                                : seriesEpisode.second;
+    // sourceId 参与稳定键；同一来源换线路/换签名不会改键，不同来源不会误合并。
+    const QString source = compactCacheToken(item.sourceId);
+    return QStringLiteral("video:") + source + QLatin1Char('#')
+           + compactCacheToken(item.year) + QLatin1Char('#') + series
+           + QLatin1Char('#') + episode;
+}
+
 /// @brief 条目的缓存文件名基名（已清洗成单级安全名）。
 QString entryBaseName(const MediaItem &item)
 {
@@ -471,7 +611,8 @@ QString partialStatePathForFile(const QString &cachePath)
 }
 
 /// @brief 写入未完成缓存身份，供下次启动找回同一个条目目录。
-bool writePartialIdentity(const QString &cachePath, const QString &identity)
+bool writePartialIdentity(const QString &cachePath, const QString &identity,
+                          const QString &cacheKey)
 {
     if (cachePath.isEmpty() || identity.isEmpty())
         return false;
@@ -479,6 +620,8 @@ bool writePartialIdentity(const QString &cachePath, const QString &identity)
     QJsonObject object;
     object.insert(QStringLiteral("version"), 1);
     object.insert(QStringLiteral("identity"), identity);
+    if (!cacheKey.isEmpty())
+        object.insert(QStringLiteral("cacheKey"), cacheKey);
     object.insert(QStringLiteral("updatedAt"),
                   static_cast<double>(QDateTime::currentMSecsSinceEpoch()));
 
@@ -510,6 +653,18 @@ QString readPartialIdentity(const QString &cachePath)
     if (object.value(QStringLiteral("version")).toInt(-1) != 1)
         return QString();
     return object.value(QStringLiteral("identity")).toString();
+}
+
+/// @brief 读取未完成缓存里的稳定键；旧标记没有该字段时返回空。
+QString readPartialCacheKey(const QString &cachePath)
+{
+    QFile file(partialStatePathForFile(cachePath));
+    if (!file.open(QIODevice::ReadOnly))
+        return QString();
+    const QJsonObject object = QJsonDocument::fromJson(file.readAll()).object();
+    if (object.value(QStringLiteral("version")).toInt(-1) != 1)
+        return QString();
+    return object.value(QStringLiteral("cacheKey")).toString();
 }
 
 /// @brief 删除未完成缓存身份标记；完成/失败/用户删除后调用。
@@ -631,6 +786,7 @@ QVector<Entry> listEntries()
         const bool hasState = readState(entry.bodyPath, &state);
         if (hasState) {
             entry.url = state.url;
+            entry.cacheKey = state.cacheKey;
             entry.extension = state.extension;
             entry.totalBytes = state.totalBytes;
             entry.updatedAtMs = state.updatedAtMs;
@@ -639,6 +795,7 @@ QVector<Entry> listEntries()
             const QString partialIdentity = readPartialIdentity(entry.bodyPath);
             if (!partialIdentity.isEmpty())
                 applyIdentity(&entry, partialIdentity);
+            entry.cacheKey = readPartialCacheKey(entry.bodyPath);
             entry.metadataMissing = hasMeta || hasPartial;
         }
 
@@ -730,6 +887,94 @@ QVector<Entry> listEntries()
         return a.updatedAtMs > b.updatedAtMs;
     });
     return entries;
+}
+
+/// @brief 缓存根目录下存在但不是可识别缓存的目录数量。
+/// @note 只统计影视条目目录的同一层；音乐正文是根目录文件，不参与。
+int ignoredDirectoryCount()
+{
+    const QString root = QDir::cleanPath(rootDir());
+    QDir rootDir(root);
+    if (!rootDir.exists())
+        return 0;
+    int ignored = 0;
+    const QFileInfoList dirs = rootDir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot,
+                                                     QDir::Name);
+    for (const QFileInfo &info : dirs) {
+        const QString body = info.absoluteFilePath() + QStringLiteral("/media");
+        const QString meta = metaPathForFile(body);
+        const QString partial = partialStatePathForFile(body);
+        const QString resume = body + QStringLiteral(".video.resume.json");
+        if (!QFileInfo::exists(body) && !QFileInfo::exists(meta)
+            && !QFileInfo::exists(partial) && !QFileInfo::exists(resume)
+            && !QFileInfo::exists(pinPathForFile(body))) {
+            ++ignored;
+        }
+    }
+    return ignored;
+}
+
+/// @brief 计算重复影视缓存副本的待删路径。
+/// @return 每个“同剧同集”分组只保留一份；返回其余副本的正文路径。
+/// @note 只规划不删除。命中正在播放的分组整体跳过，避免把播放现场删坏。
+QVector<QString> duplicateCachePathsToRemove()
+{
+    QVector<QString> removePaths;
+    const QVector<Entry> entries = listEntries();
+
+    // 旧缓存没有 cacheKey，只能按去掉 " (2)" 的显示名 + 来源分组；
+    // 这两个字段都来自旁车 identity，不会把目录后缀当成剧名。
+    static const QRegularExpression suffixPattern(QStringLiteral("\\s*\\(\\d+\\)\\s*$"));
+    QHash<QString, QVector<int>> groups;
+    for (int i = 0; i < entries.size(); ++i) {
+        const Entry &entry = entries.at(i);
+        if (entry.type != MediaType::Video)
+            continue;
+        QString groupKey;
+        if (!entry.cacheKey.isEmpty()) {
+            groupKey = QStringLiteral("key:") + entry.cacheKey;
+        } else {
+            QString name = entry.displayName;
+            name.remove(suffixPattern);
+            groupKey = QStringLiteral("name:") + compactCacheToken(name)
+                       + QLatin1Char('#') + compactCacheToken(entry.sourceId);
+        }
+        groups[groupKey].append(i);
+    }
+
+    for (auto it = groups.cbegin(); it != groups.cend(); ++it) {
+        const QVector<int> &rows = it.value();
+        if (rows.size() < 2)
+            continue;
+        bool active = false;
+        for (int row : rows)
+            active = active || entries.at(row).active;
+        if (active)
+            continue;
+
+        int keep = rows.first();
+        for (int row : rows) {
+            const Entry &candidate = entries.at(row);
+            const Entry &current = entries.at(keep);
+            if (candidate.complete != current.complete) {
+                if (candidate.complete)
+                    keep = row;
+                continue;
+            }
+            if (candidate.bytes != current.bytes) {
+                if (candidate.bytes > current.bytes)
+                    keep = row;
+                continue;
+            }
+            if (candidate.updatedAtMs > current.updatedAtMs)
+                keep = row;
+        }
+        for (int row : rows) {
+            if (row != keep)
+                removePaths.append(entries.at(row).bodyPath);
+        }
+    }
+    return removePaths;
 }
 
 /// @brief 标记当前播放器正在读取的缓存正文；传空路径清除。
@@ -943,6 +1188,7 @@ bool readState(const QString &cachePath, State *state)
 
     State loaded;
     loaded.identity = object.value(QStringLiteral("identity")).toString();
+    loaded.cacheKey = object.value(QStringLiteral("cacheKey")).toString();
     loaded.url = QUrl(object.value(QStringLiteral("url")).toString());
     loaded.contentType = object.value(QStringLiteral("contentType")).toString();
     loaded.extension = object.value(QStringLiteral("extension")).toString();
@@ -966,7 +1212,7 @@ bool readState(const QString &cachePath, State *state)
 /// @return 提交成功返回 true；短写会 cancelWriting，避免提交截断 JSON。
 bool writeState(const QString &cachePath, const QString &identity, const QUrl &url,
                 const QByteArray &contentType, qint64 totalBytes, bool complete,
-                const QString &extension)
+                const QString &extension, const QString &cacheKey)
 {
     if (cachePath.isEmpty() || identity.isEmpty())
         return false;
@@ -978,6 +1224,8 @@ bool writeState(const QString &cachePath, const QString &identity, const QUrl &u
     QJsonObject object;
     object.insert(QStringLiteral("version"), kMetaVersion);
     object.insert(QStringLiteral("identity"), identity);
+    if (!cacheKey.isEmpty())
+        object.insert(QStringLiteral("cacheKey"), cacheKey);
     // 地址只留 scheme/host/path：CDN 直链的查询串常带临时签名，
     // 缓存旁车没有理由把另一份短期凭据写到磁盘。
     QUrl safeUrl = url;

@@ -229,7 +229,8 @@ bool HlsCacheBuilder::start(const MediaItem &item, const QUrl &sourceUrl)
         return false;
     // 完成前没有旁车 JSON，必须靠这个身份标记让下次启动找回同一目录；
     // 否则非空目录会被当成冲突，改选 " (2)" 后从头下载。
-    if (!MediaCache::writePartialIdentity(m_bodyPath, MediaCache::cacheIdentity(item))) {
+    if (!MediaCache::writePartialIdentity(m_bodyPath, MediaCache::cacheIdentity(item),
+                                          MediaCache::videoCacheKey(item))) {
         MVP_LOG_WARNING(lcHlsCache) << "无法写入未完成缓存身份标记，跳过本次后台缓存："
                               << item.displayName();
         return false;
@@ -1472,7 +1473,8 @@ void HlsCacheBuilder::onRemuxFinished(bool success, const QString &outputPath,
 
     if (!MediaCache::writeState(outputPath, MediaCache::cacheIdentity(m_item),
                                 preferredPlaybackUrl(m_item), "video/mp4", total,
-                                true, QStringLiteral(".mp4"))) {
+                                true, QStringLiteral(".mp4"),
+                                MediaCache::videoCacheKey(m_item))) {
         QFile::remove(outputPath);
         finishFailed(tr("MP4 已生成，但写入缓存元数据失败"));
         return;
