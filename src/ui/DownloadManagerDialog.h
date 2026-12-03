@@ -4,6 +4,7 @@
 #include "download/DownloadJob.h"
 
 #include <QDialog>
+#include <QHash>
 #include <QPoint>
 #include <QPointer>
 #include <QSet>
@@ -16,6 +17,7 @@ class QAction;
 class QComboBox;
 class QLabel;
 class QPushButton;
+class QProgressBar;
 class QShowEvent;
 class QTabWidget;
 class QToolButton;
@@ -59,6 +61,7 @@ private:
 
     void applyHeaderStyle();
     void rebuild();
+    void refreshJobs();
     void updateButtons();
     void updateTabLabels();
     void handlePrimaryAction();
@@ -95,6 +98,11 @@ private:
     QAction *m_clearCompletedAction = nullptr;
     QComboBox *m_speedCombo = nullptr;
     PrimaryAction m_primaryAction = PrimaryAction::None;
+    /// 任务 id 到树行/进度条的映射；进度刷新只改这些已有控件，不再整树重建。
+    QHash<QString, QTreeWidgetItem *> m_jobRows;
+    QHash<QString, QProgressBar *> m_jobBars;
+    QTreeWidgetItem *m_activeGroup = nullptr;
+    QTreeWidgetItem *m_completedGroup = nullptr;
     QSet<QString> m_selectedIds;
     QString m_currentId;
     QStringList m_dragIds;

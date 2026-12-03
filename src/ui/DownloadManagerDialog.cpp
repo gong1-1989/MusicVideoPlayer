@@ -252,7 +252,7 @@ DownloadManagerDialog::DownloadManagerDialog(DownloadManager *manager,
                 m_pendingRebuild = true;
                 return;
             }
-            rebuild();
+            refreshJobs();
         });
     }
 
@@ -338,6 +338,16 @@ void DownloadManagerDialog::rebuild()
 
     {
     const QSignalBlocker blocker(m_tree);
+    // 结构重建只在任务增删或完成分组变化时发生；批量构建期间关掉重绘，
+    // 避免每插一行就触发一次布局和表头 ResizeToContents。
+    const bool treeUpdates = m_tree->updatesEnabled();
+    const bool viewportUpdates = m_tree->viewport()->updatesEnabled();
+    m_tree->setUpdatesEnabled(false);
+    m_tree->viewport()->setUpdatesEnabled(false);
+    m_jobRows.clear();
+    m_jobBars.clear();
+    m_activeGroup = nullptr;
+    m_completedGroup = nullptr;
     m_tree->clear();
 
     QVector<DownloadJob> active;
@@ -401,6 +411,8 @@ void DownloadManagerDialog::rebuild()
         bar->setFormat(QStringLiteral("%1%").arg(job.percent()));
         bar->setMinimumWidth(150);
         m_tree->setItemWidget(row, 2, bar);
+        m_jobRows.insert(job.id, row);
+        m_jobBars.insert(job.id, bar);
 
         if (m_selectedIds.contains(job.id))
             row->setSelected(true);
@@ -409,31 +421,134 @@ void DownloadManagerDialog::rebuild()
     };
 
     if (active.isEmpty()) {
-        auto *group = makeGroup(tr("正在下载 / 未完成 (0)"), QStringLiteral("active"));
-        auto *empty = new QTreeWidgetItem(group);
+        m_activeGroup = makeGroup(tr("正在下载 / 未完成 (0)"), QStringLiteral("active"));
+        auto *empty = new QTreeWidgetItem(m_activeGroup);
         empty->setText(0, tr("暂无未完成的下载"));
         empty->setFlags(Qt::ItemIsEnabled);
         empty->setFirstColumnSpanned(true);
     } else {
-        auto *group = makeGroup(tr("正在下载 / 未完成 (%1)").arg(active.size()),
-                                QStringLiteral("active"));
+        m_activeGroup = makeGroup(tr("正在下载 / 未完成 (%1)").arg(active.size()),
+                                  QStringLiteral("active"));
         for (const DownloadJob &job : active)
-            addJob(group, job);
+            addJob(m_activeGroup, job);
     }
 
     if (!completed.isEmpty()) {
-        auto *group = makeGroup(tr("下载完成 (%1)").arg(completed.size()),
-                                kCompletedGroup);
+        m_completedGroup = makeGroup(tr("下载完成 (%1)").arg(completed.size()),
+                                     kCompletedGroup);
         for (const DownloadJob &job : completed)
-            addJob(group, job);
+            addJob(m_completedGroup, job);
     }
 
     if (currentRow != nullptr)
         m_tree->setCurrentItem(currentRow, 0, QItemSelectionModel::NoUpdate);
+    m_tree->viewport()->setUpdatesEnabled(viewportUpdates);
+    m_tree->setUpdatesEnabled(treeUpdates);
     }
 
     updateButtons();
     updateTabLabels();
+}
+
+/// @brief 只刷新已有行里的状态、进度和速度，避免进度变化触发整树重建。
+/// @note 任务增删、进入/离开“下载完成”分组时才退回 rebuild()；普通进度和
+///       速度变化只更新对应行，开销与已完成任务数量无关。
+void DownloadManagerDialog::refreshJobs()
+{
+    if (m_manager == nullptr)
+        return;
+
+    const QVector<DownloadJob> &jobs = m_manager->jobs();
+    bool structuralChange = m_jobRows.size() != jobs.size();
+    if (!structuralChange) {
+        for (const DownloadJob &job : jobs) {
+            const auto rowIt = m_jobRows.constFind(job.id);
+            if (rowIt == m_jobRows.cend()) {
+                structuralChange = true;
+                break;
+            }
+            const bool jobCompleted = job.status == DownloadJob::Status::Completed;
+            const bool rowInExpectedGroup = jobCompleted
+                ? (m_completedGroup != nullptr && rowIt.value()->parent() == m_completedGroup)
+                : (m_activeGroup != nullptr && rowIt.value()->parent() == m_activeGroup);
+            if (!rowInExpectedGroup) {
+                structuralChange = true;
+                break;
+            }
+        }
+    }
+    if (structuralChange) {
+        rebuild();
+        return;
+    }
+
+    int activeCount = 0;
+    int completedCount = 0;
+    qint64 totalSpeed = 0;
+    bool statusChanged = false;
+    for (const DownloadJob &job : jobs) {
+        if (job.status == DownloadJob::Status::Completed) {
+            ++completedCount;
+            continue;
+        }
+        ++activeCount;
+        if (job.status == DownloadJob::Status::Downloading)
+            totalSpeed += job.bytesPerSecond;
+
+        QTreeWidgetItem *row = m_jobRows.value(job.id, nullptr);
+        if (row == nullptr) {
+            rebuild();
+            return;
+        }
+
+        const QString status = job.statusText();
+        if (row->text(1) != status) {
+            row->setText(1, status);
+            row->setToolTip(1, status);
+            statusChanged = true;
+        }
+
+        const QString speed = job.status == DownloadJob::Status::Downloading
+            ? speedText(job.bytesPerSecond)
+            : QStringLiteral("—");
+        if (row->text(3) != speed) {
+            row->setText(3, speed);
+            row->setToolTip(3, speed);
+        }
+
+        const QString size = sizeText(job);
+        if (row->text(4) != size)
+            row->setText(4, size);
+
+        const QString path = QFileInfo(job.filePath).absoluteFilePath();
+        if (row->text(5) != path) {
+            row->setText(5, path);
+            row->setToolTip(5, path);
+        }
+
+        QProgressBar *bar = m_jobBars.value(job.id, nullptr);
+        if (bar == nullptr) {
+            rebuild();
+            return;
+        }
+        const int percent = job.percent();
+        if (bar->value() != percent) {
+            bar->setValue(percent);
+            bar->setFormat(QStringLiteral("%1%").arg(percent));
+        }
+    }
+
+    m_summary->setText(tr("未完成 %1 个 · 已完成 %2 个 · 总速度 %3 · 普通任务退出后自动续传，快照任务不会")
+                           .arg(activeCount)
+                           .arg(completedCount)
+                           .arg(speedText(totalSpeed)));
+
+    // 只有状态变化才会影响按钮可用性和页签里的未完成计数；纯进度/速度
+    // 变化不碰这两个函数，避免它们再遍历一次全部任务。
+    if (statusChanged) {
+        updateButtons();
+        updateTabLabels();
+    }
 }
 
 /// @brief 按当前选中集合启用按钮；多选时批量操作。
@@ -841,7 +956,7 @@ void DownloadManagerDialog::retrySelected()
             ++count;
     }
     MVP_LOG_INFO(lcDownloadManagerDialog) << "批量重试下载任务" << count;
-    rebuild();
+    refreshJobs();
 }
 
 void DownloadManagerDialog::pauseSelected()
@@ -852,7 +967,7 @@ void DownloadManagerDialog::pauseSelected()
         DownloadJob::Status::Downloading));
     if (count > 0)
         setStatusMessage(tr("已暂停 %1 个下载任务").arg(count));
-    rebuild();
+    refreshJobs();
 }
 
 void DownloadManagerDialog::resumeSelected()
@@ -863,7 +978,7 @@ void DownloadManagerDialog::resumeSelected()
         DownloadJob::Status::Paused));
     if (count > 0)
         setStatusMessage(tr("已继续 %1 个下载任务").arg(count));
-    rebuild();
+    refreshJobs();
 }
 
 /// @brief 批量移除选中记录；已完成只移除记录，未完成会删半成品。
@@ -908,7 +1023,7 @@ void DownloadManagerDialog::removeSelected()
     // 确认框会跑嵌套事件循环，期间任务列表可能刷新；只使用提前复制的 id。
     const int count = m_manager->removeJobs(ids);
     MVP_LOG_INFO(lcDownloadManagerDialog) << "批量移除下载任务" << count;
-    rebuild();
+    refreshJobs();
 }
 
 void DownloadManagerDialog::clearCompleted()
@@ -923,5 +1038,5 @@ void DownloadManagerDialog::clearCompleted()
     }
     MVP_LOG_INFO(lcDownloadManagerDialog) << "清空已完成下载记录";
     m_manager->clearCompleted();
-    rebuild();
+    refreshJobs();
 }
