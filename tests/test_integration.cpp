@@ -317,7 +317,7 @@ private slots:
     void videoPositionRestoredAfterSwitch();
     void pageResolutionDoesNotReviveStoppedOrSwitchedPlayback();
     void pageResolutionCacheInvalidatesOnDemand();
-    void downloadQueueReorderBatchAndSchedule();
+    void downloadQueueReorderBatchAndSpeedLimit();
 
 private:
     QTemporaryDir m_tempDir;
@@ -5474,10 +5474,10 @@ void IntegrationTest::videoPositionRestoredAfterSwitch()
     player.stop();
 }
 
-/// @brief 下载队列的内核回归：多选批量暂停/移除、拖拽重排和计划时间。
+/// @brief 下载队列的内核回归：多选批量暂停/移除、拖拽重排和全局限速。
 /// @note 直接写 downloads.json 后构造管理器，避免依赖真实网络；所有任务
 ///       pausedByUser=true，pumpQueue 不会自动拉起，便于稳定断言队列顺序。
-void IntegrationTest::downloadQueueReorderBatchAndSchedule()
+void IntegrationTest::downloadQueueReorderBatchAndSpeedLimit()
 {
     auto makeJob = [this](const QString &id, const QString &title) {
         DownloadJob job;
@@ -5523,15 +5523,6 @@ void IntegrationTest::downloadQueueReorderBatchAndSchedule()
     QCOMPARE(manager.removeJobs({QStringLiteral("job-b"), QStringLiteral("job-c")}), 2);
     QCOMPARE(manager.jobs().size(), 1);
     QCOMPARE(manager.jobs().first().id, QStringLiteral("job-a"));
-
-    // 计划时间必须写入内存状态，且未到期时 pumpQueue 不能启动。
-    const QDateTime planAt = QDateTime::currentDateTime().addSecs(3600);
-    QCOMPARE(manager.scheduleJobs({QStringLiteral("job-a")}, planAt), 1);
-    QVERIFY(manager.jobs().first().scheduledAt.isValid());
-    QCOMPARE(manager.jobs().first().scheduledAt.toSecsSinceEpoch(),
-             planAt.toSecsSinceEpoch());
-    QCOMPARE(manager.jobs().first().status, DownloadJob::Status::Paused);
-    QVERIFY(manager.jobs().first().statusText().contains(QStringLiteral("计划")));
 
     manager.setSpeedLimitBytesPerSecond(1024 * 1024);
     QCOMPARE(manager.speedLimitBytesPerSecond(), qint64(1024 * 1024));

@@ -93,10 +93,6 @@ public:
     int pauseJobs(const QStringList &ids);
     int resumeJobs(const QStringList &ids);
     int removeJobs(const QStringList &ids);
-    /// 给选中任务设置最早开始时间；已完成的忽略，正在下载的先暂停。
-    int scheduleJobs(const QStringList &ids, const QDateTime &startAt);
-    /// 清除计划时间，任务回到普通暂停队列，由并发槽位决定何时启动。
-    int clearSchedules(const QStringList &ids);
     bool isEmpty() const { return m_jobs.isEmpty(); }
 
     void resumePending();
@@ -173,8 +169,6 @@ private:
     /// 下载目录里还在持续产生缓存。
     void cleanLegacyDownloadCaches();
     void pumpQueue();
-    /// 重新计算最近一条计划任务的到期时间，并启动一次性定时器。
-    void armScheduleTimer();
     void startJob(const QString &id);
     /// cache-backed HLS 下载：先让 HlsCacheBuilder 在 media-cache 完成双轨
     /// 下载，再从两轨直接合成最终 MP4 发布。
@@ -245,7 +239,6 @@ private:
     QHash<QString, TransferRate> m_speedStates;
     QTimer *m_chunkCopyTimer = nullptr;
     QTimer *m_cacheCleanupTimer = nullptr;
-    QTimer *m_scheduleTimer = nullptr;
     DownloadRateLimiter m_rateLimiter;
     QString m_statePath;
     /// 同时下载路数；默认保持旧的 2 路，启动后由下载控制器按设置覆盖。

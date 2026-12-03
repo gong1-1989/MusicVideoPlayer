@@ -203,9 +203,6 @@ DownloadManager::DownloadManager(HttpClient *http, QObject *parent,
     connect(m_cacheCleanupTimer, &QTimer::timeout,
             this, &DownloadManager::cleanupPendingCaches);
 
-    m_scheduleTimer = new QTimer(this);
-    m_scheduleTimer->setSingleShot(true);
-    connect(m_scheduleTimer, &QTimer::timeout, this, &DownloadManager::pumpQueue);
     m_rateLimiter.setBytesPerSecond(
         qint64(AppSettings::downloadSpeedLimitKBps()) * 1024);
 
@@ -264,8 +261,6 @@ DownloadManager::~DownloadManager()
         m_chunkCopyTimer->stop();
     if (m_cacheCleanupTimer != nullptr)
         m_cacheCleanupTimer->stop();
-    if (m_scheduleTimer != nullptr)
-        m_scheduleTimer->stop();
     // 最近完成/暂停的状态可能还在 900 ms 合并窗口里；析构时兜底落盘。
     saveNow();
 }
@@ -659,68 +654,6 @@ int DownloadManager::removeJobs(const QStringList &ids)
     return changed;
 }
 
-/// @brief 给选中任务设置最早开始时间；正在下载的先暂停，已完成的忽略。
-int DownloadManager::scheduleJobs(const QStringList &ids, const QDateTime &startAt)
-{
-    if (!startAt.isValid())
-        return 0;
-
-    int changed = 0;
-    const QDateTime now = QDateTime::currentDateTime();
-    for (const QString &id : ids) {
-        const int index = indexOf(id);
-        if (index < 0)
-            continue;
-        DownloadJob &job = m_jobs[index];
-        if (job.status == DownloadJob::Status::Completed)
-            continue;
-        if (job.status == DownloadJob::Status::Downloading)
-            pauseJob(id);
-        job.status = DownloadJob::Status::Paused;
-        job.pausedByUser = false;
-        job.scheduledAt = startAt;
-        job.message = startAt > now
-            ? tr("等待计划下载 %1")
-                  .arg(startAt.toString(QStringLiteral("MM-dd HH:mm")))
-            : tr("等待下载");
-        ++changed;
-    }
-    if (changed > 0) {
-        scheduleSave();
-        scheduleNotify();
-        pumpQueue();
-        armScheduleTimer();
-    }
-    return changed;
-}
-
-/// @brief 清除计划时间；任务回到普通等待队列。
-int DownloadManager::clearSchedules(const QStringList &ids)
-{
-    int changed = 0;
-    const QDateTime now = QDateTime::currentDateTime();
-    for (const QString &id : ids) {
-        const int index = indexOf(id);
-        if (index < 0)
-            continue;
-        DownloadJob &job = m_jobs[index];
-        if (!job.scheduledAt.isValid())
-            continue;
-        job.scheduledAt = QDateTime();
-        if (job.status == DownloadJob::Status::Paused) {
-            job.pausedByUser = false;
-            job.message = tr("等待下载");
-        }
-        ++changed;
-    }
-    if (changed > 0) {
-        scheduleSave();
-        scheduleNotify();
-        pumpQueue();
-    }
-    return changed;
-}
-
 /// @brief 启动时恢复上次未完成任务，并重新填充下载队列。
 void DownloadManager::resumePending()
 {
@@ -970,7 +903,6 @@ bool DownloadManager::resumeJob(const QString &id)
     if (job.status != DownloadJob::Status::Paused)
         return false;
     job.pausedByUser = false;
-    job.scheduledAt = QDateTime();
     job.message = tr("等待继续下载");
     scheduleSave();
     scheduleNotify();
@@ -1007,7 +939,6 @@ bool DownloadManager::retryJob(const QString &id, bool allowIncomplete)
     }
     job.status = DownloadJob::Status::Paused;
     job.pausedByUser = false;
-    job.scheduledAt = QDateTime();
     job.message = allowIncomplete ? tr("已授权按当前分片强制下载，等待开始")
                                   : tr("等待重试");
     pumpQueue();
@@ -1689,13 +1620,10 @@ void DownloadManager::pumpQueue()
     if (m_shuttingDown)
         return;
 
-    const QDateTime now = QDateTime::currentDateTime();
     while (activeCount() < m_maxConcurrentDownloads) {
         QString nextId;
         for (const DownloadJob &job : std::as_const(m_jobs)) {
             if (job.status != DownloadJob::Status::Paused || job.pausedByUser)
-                continue;
-            if (job.scheduledAt.isValid() && job.scheduledAt > now)
                 continue;
             if (m_tasks.contains(job.id) || m_remuxes.contains(job.id))
                 continue;
@@ -1713,31 +1641,6 @@ void DownloadManager::pumpQueue()
         // startJob 可能因为文件已写完而立即 Completed，也可能转入 remux；
         // 继续循环直到达到并发上限为止。
     }
-    armScheduleTimer();
-}
-
-/// @brief 找出最近的计划任务并安排一次性唤醒；没有计划任务就停表。
-void DownloadManager::armScheduleTimer()
-{
-    if (m_shuttingDown || m_scheduleTimer == nullptr)
-        return;
-    const QDateTime now = QDateTime::currentDateTime();
-    QDateTime earliest;
-    for (const DownloadJob &job : std::as_const(m_jobs)) {
-        if (job.status != DownloadJob::Status::Paused || job.pausedByUser)
-            continue;
-        if (!job.scheduledAt.isValid() || job.scheduledAt <= now)
-            continue;
-        if (!earliest.isValid() || job.scheduledAt < earliest)
-            earliest = job.scheduledAt;
-    }
-    if (!earliest.isValid()) {
-        m_scheduleTimer->stop();
-        return;
-    }
-    const qint64 delayMs =
-        qBound<qint64>(1, now.msecsTo(earliest) + 50, qint64(24 * 3600 * 1000));
-    m_scheduleTimer->start(int(delayMs));
 }
 
 /// @brief 所有下载任务的暂存路径；统一放在应用数据目录，和下载目录分开。
@@ -1906,9 +1809,6 @@ void DownloadManager::startJob(const QString &id)
     task->setMaxBytes(job.maxBytes > 0 ? job.maxBytes : NetLimits::kDownloadBytes);
     task->setRateLimiter(&m_rateLimiter);
     task->setAllowIncompletePlaylist(job.allowIncomplete);
-    // 计划时间只用于“等到点再启动”；一旦真正开始就消费掉，避免失败重试时
-    // 又被旧的未来时间拦住。
-    job.scheduledAt = QDateTime();
     // 手动 HLS 下载与播放/后台整段缓存共用同一个流转代理分片缓存：
     // 已缓存分片直接命中，未缓存分片由代理统一排队，避免下载先跑一段、
     // 后台缓存再回源同一段。identity 必须和 HlsCacheBuilder 完全一致。

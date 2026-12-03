@@ -1026,7 +1026,7 @@ private slots:
     void timeFormat();
     void transferRateSmoothsAndIdles();
     void downloadRateLimiterHonorsBurstAndRefills();
-    void downloadJobPersistsSchedule();
+    void downloadJobMigratesLegacySchedule();
     void spectrumMathMapsToneToBand();
     void lrcParseWithOffsetAndMultipleTimestamps();
     void lrcIndexAt();
@@ -1196,27 +1196,29 @@ void CoreLogicTest::downloadRateLimiterHonorsBurstAndRefills()
     QCOMPARE(limiter.take(12345), qint64(12345));
 }
 
-/// @brief 计划开始时间必须随任务落盘，并在暂停状态显示等待计划文案。
-void CoreLogicTest::downloadJobPersistsSchedule()
+/// @brief 旧存档里的计划任务字段已废弃，升级后必须转为用户暂停。
+void CoreLogicTest::downloadJobMigratesLegacySchedule()
 {
     DownloadJob job;
-    job.id = QStringLiteral("schedule-job");
-    job.filePath = QStringLiteral("C:/tmp/schedule-job.mp4");
+    job.id = QStringLiteral("legacy-schedule-job");
+    job.filePath = QStringLiteral("C:/tmp/legacy-schedule-job.mp4");
     job.item.type = MediaType::Music;
-    job.item.title = QStringLiteral("计划任务");
+    job.item.title = QStringLiteral("旧计划任务");
     job.item.url = QUrl(QStringLiteral("https://example.com/a.mp3"));
     job.url = job.item.url;
     job.status = DownloadJob::Status::Paused;
-    job.scheduledAt = QDateTime::currentDateTime().addSecs(3600);
-    job.message = QStringLiteral("等待计划下载");
+    job.pausedByUser = false;
+
+    QJsonObject object = job.toJson();
+    object.insert(QStringLiteral("scheduledAt"),
+                  QDateTime::currentDateTime().addSecs(3600).toString(Qt::ISODate));
 
     DownloadJob parsed;
     QString error;
-    QVERIFY2(DownloadJob::fromJson(job.toJson(), &parsed, &error), qPrintable(error));
-    QVERIFY(parsed.scheduledAt.isValid());
-    QCOMPARE(parsed.scheduledAt.toSecsSinceEpoch(),
-             job.scheduledAt.toSecsSinceEpoch());
-    QVERIFY(parsed.statusText().contains(QStringLiteral("计划")));
+    QVERIFY2(DownloadJob::fromJson(object, &parsed, &error), qPrintable(error));
+    QCOMPARE(parsed.status, DownloadJob::Status::Paused);
+    QVERIFY(parsed.pausedByUser);
+    QVERIFY(!parsed.statusText().contains(QStringLiteral("计划")));
 }
 
 void CoreLogicTest::spectrumMathMapsToneToBand()

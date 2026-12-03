@@ -25,7 +25,7 @@ QT_END_NAMESPACE
 
 /// 下载管理器窗口：上半区是正在下载/暂停/失败任务，下半区是已完成历史。
 /// 非模态窗口，下载过程中可以继续用播放器；任务状态变化时自动刷新。
-/// 支持多选、批量暂停/继续/移除、拖拽调整队列顺序、全局限速和计划下载。
+/// 支持多选、批量暂停/继续/移除、拖拽调整队列顺序和全局限速。
 class DownloadManagerDialog : public QDialog
 {
     Q_OBJECT
@@ -52,8 +52,6 @@ private:
     void beginDrag();
     void finishDrag();
     void handleDrop(const QPoint &pos, bool *accepted);
-    void scheduleSelected();
-    void clearScheduleSelected();
     void showContextMenu(const QPoint &pos);
     void openSelectedFile();
     void openSelectedFolder();
@@ -76,8 +74,6 @@ private:
     QPushButton *m_remove = nullptr;
     QPushButton *m_clearCompleted = nullptr;
     QComboBox *m_speedCombo = nullptr;
-    QPushButton *m_scheduleButton = nullptr;
-    QPushButton *m_clearScheduleButton = nullptr;
     QSet<QString> m_selectedIds;
     QString m_currentId;
     QStringList m_dragIds;

@@ -12,12 +12,9 @@
 #include <QAction>
 #include <QAbstractItemView>
 #include <QApplication>
-#include <QCalendarWidget>
 #include <QComboBox>
-#include <QDateTime>
-#include <QDateTimeEdit>
+#include <QColor>
 #include <QDesktopServices>
-#include <QDialogButtonBox>
 #include <QDrag>
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
@@ -38,7 +35,6 @@
 #include <QPushButton>
 #include <QShowEvent>
 #include <QSignalBlocker>
-#include <QTime>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QUrl>
@@ -88,147 +84,6 @@ QString speedText(qint64 bytesPerSecond)
     if (kb < 1024.0)
         return QStringLiteral("%1 KB/s").arg(kb, 0, 'f', 1);
     return QStringLiteral("%1 MB/s").arg(kb / 1024.0, 0, 'f', 2);
-}
-
-/// @brief 给 QDateTimeEdit 的日历弹层写入与当前主题一致的调色板。
-/// @note 日历由 QCalendarPopup 顶层窗口承载，只靠 QDialog 后代选择器命中不到；
-///       这里同时对日历、日期视图及弹层宿主设置调色板和局部样式，避免系统
-///       白底渗透到月视图与导航栏。
-void applyScheduleCalendarTheme(QDateTimeEdit *edit)
-{
-    if (edit == nullptr)
-        return;
-    QCalendarWidget *calendar = edit->calendarWidget();
-    if (calendar == nullptr)
-        return;
-
-    const bool dark = ThemeManager::instance().current().fadeColor.lightness() < 128;
-    const QColor background = dark ? QColor(0x14, 0x12, 0x2e) : QColor(0xff, 0xff, 0xff);
-    const QColor base = dark ? QColor(0x0d, 0x10, 0x24) : QColor(0xff, 0xff, 0xff);
-    const QColor navigation = dark ? QColor(0x20, 0x27, 0x47) : QColor(0xe9, 0xe4, 0xff);
-    const QColor text = dark ? QColor(0xdf, 0xe4, 0xff) : QColor(0x2b, 0x2b, 0x45);
-    const QColor selected = dark ? QColor(0x4b, 0x3f, 0xbf) : QColor(0xe6, 0xe0, 0xff);
-    const QColor selectedText = dark ? QColor(Qt::white) : text;
-    const QColor muted = dark ? QColor(0xcd, 0xd7, 0xff, 115) : QColor(0x46, 0x4b, 0x6e, 115);
-
-    QPalette palette = calendar->palette();
-    palette.setColor(QPalette::Window, background);
-    palette.setColor(QPalette::Base, base);
-    palette.setColor(QPalette::AlternateBase, background);
-    palette.setColor(QPalette::Text, text);
-    palette.setColor(QPalette::WindowText, text);
-    palette.setColor(QPalette::Button, navigation);
-    palette.setColor(QPalette::ButtonText, text);
-    palette.setColor(QPalette::Highlight, selected);
-    palette.setColor(QPalette::HighlightedText, selectedText);
-    palette.setColor(QPalette::Disabled, QPalette::Text, muted);
-    calendar->setPalette(palette);
-    calendar->setAutoFillBackground(true);
-
-    for (QAbstractItemView *view : calendar->findChildren<QAbstractItemView *>()) {
-        view->setPalette(palette);
-        if (view->viewport() != nullptr) {
-            view->viewport()->setPalette(palette);
-            view->viewport()->setAutoFillBackground(true);
-        }
-    }
-
-    QWidget *popup = calendar->parentWidget();
-    if (popup != nullptr
-        && QLatin1String(popup->metaObject()->className())
-               == QLatin1String("QCalendarPopup")) {
-        QPalette popupPalette = popup->palette();
-        popupPalette.setColor(QPalette::Window, background);
-        popupPalette.setColor(QPalette::Base, background);
-        popup->setPalette(popupPalette);
-        popup->setAutoFillBackground(true);
-        popup->setStyleSheet(
-            QStringLiteral("background-color: %1;").arg(background.name()));
-    }
-
-    calendar->setStyleSheet(
-        QStringLiteral(
-            "QCalendarWidget { background-color: %1; color: %4; }"
-            "QCalendarWidget QWidget { background-color: %1; color: %4; }"
-            "QCalendarWidget QWidget#qt_calendar_navigationbar { background-color: %3; }"
-            "QCalendarWidget QAbstractItemView:enabled { background-color: %2; color: %4;"
-            " selection-background-color: %5; selection-color: %6; outline: none; }"
-            "QCalendarWidget QAbstractItemView:disabled { color: %7; }"
-            "QCalendarWidget QToolButton { background: transparent; border: none;"
-            " border-radius: 6px; padding: 4px 6px; color: %4; }"
-            "QCalendarWidget QToolButton:hover { background-color: %5; }"
-            "QCalendarWidget QSpinBox { background-color: %2; color: %4;"
-            " border: 1px solid %5; border-radius: 6px; }")
-            .arg(background.name(), base.name(), navigation.name(), text.name(),
-                 selected.name(), selectedText.name(), muted.name(QColor::HexArgb)));
-}
-
-/// @brief 计划时间对话框：精确时间 + 今晚/明早快捷项。
-bool askScheduleTime(QWidget *parent, QDateTime *result)
-{
-    QDialog dialog(parent);
-    // 这个二级弹窗是局部构造的，没有对象名时只能落到通用 QDialog 规则；
-    // 日历/时间编辑控件仍会退回系统白底。给它独立对象名后按主题精确覆盖。
-    dialog.setObjectName(QStringLiteral("ScheduleDownloadDialog"));
-    dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-    // 局部 QDialog 不会自动登记原生标题栏主题；不显式应用时标题栏会保留
-    // 系统白底黑字，和暗色弹窗主体形成明显割裂。
-    ThemeManager::instance().applyWindowChrome(&dialog);
-    dialog.setWindowTitle(QObject::tr("计划下载"));
-    dialog.setMinimumWidth(360);
-    auto *layout = new QVBoxLayout(&dialog);
-    auto *tip = new QLabel(
-        QObject::tr("到点后才加入下载队列；并发槽位有空时自动开始。"), &dialog);
-    tip->setWordWrap(true);
-    layout->addWidget(tip);
-
-    QDateTime initial = QDateTime::currentDateTime().addSecs(30 * 60);
-    initial.setTime(QTime(initial.time().hour(), initial.time().minute()));
-    auto *edit = new QDateTimeEdit(initial, &dialog);
-    edit->setCalendarPopup(true);
-    edit->setDisplayFormat(QStringLiteral("yyyy-MM-dd HH:mm"));
-    applyScheduleCalendarTheme(edit);
-    layout->addWidget(edit);
-
-    auto *quick = new QHBoxLayout;
-    auto *tonight = new QPushButton(QObject::tr("今晚 22:00"), &dialog);
-    auto *tomorrow = new QPushButton(QObject::tr("明早 07:00"), &dialog);
-    quick->addWidget(tonight);
-    quick->addWidget(tomorrow);
-    quick->addStretch(1);
-    layout->addLayout(quick);
-
-    QObject::connect(tonight, &QPushButton::clicked, edit, [edit] {
-        QDateTime at(QDate::currentDate(), QTime(22, 0));
-        if (at <= QDateTime::currentDateTime())
-            at = at.addDays(1);
-        edit->setDateTime(at);
-    });
-    QObject::connect(tomorrow, &QPushButton::clicked, edit, [edit] {
-        edit->setDateTime(QDateTime(QDate::currentDate().addDays(1), QTime(7, 0)));
-    });
-
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
-                                         &dialog);
-    // 按钮盒默认取平台本地化；当前运行环境未加载 Qt 翻译时会显示英文
-    // OK/Cancel，和全中文界面不一致，这里显式固定中文文案。
-    if (auto *ok = buttons->button(QDialogButtonBox::Ok))
-        ok->setText(QObject::tr("确定"));
-    if (auto *cancel = buttons->button(QDialogButtonBox::Cancel))
-        cancel->setText(QObject::tr("取消"));
-    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    layout->addWidget(buttons);
-
-    if (dialog.exec() != QDialog::Accepted)
-        return false;
-    *result = edit->dateTime();
-    if (result->isValid() && *result <= QDateTime::currentDateTime()) {
-        QMessageBox::warning(parent, QObject::tr("计划下载"),
-                             QObject::tr("计划开始时间必须晚于当前时间。"));
-        return false;
-    }
-    return result->isValid();
 }
 
 } // namespace
@@ -301,7 +156,7 @@ DownloadManagerDialog::DownloadManagerDialog(DownloadManager *manager, QWidget *
         baseHint
         + tr("支持 Ctrl/Shift 多选和拖拽排队；下载中可暂停并保留进度，“停止选中”会删除未完成部分。"));
 
-    // 在按钮行上方插入限速/计划工具栏；不改 .ui 的既有按钮命名，避免
+    // 在按钮行上方插入限速工具栏；不改 .ui 的既有按钮命名，避免
     // 生成头文件与现有初始化逻辑大面积变动。
     auto *extra = new QHBoxLayout;
     extra->setSpacing(8);
@@ -340,14 +195,10 @@ DownloadManagerDialog::DownloadManagerDialog(DownloadManager *manager, QWidget *
         savedIndex = 0;
     m_speedCombo->setCurrentIndex(savedIndex);
 
-    m_scheduleButton = new QPushButton(tr("计划下载"), this);
-    m_clearScheduleButton = new QPushButton(tr("取消计划"), this);
     m_resume = new QPushButton(tr("继续选中"), this);
     extra->addWidget(speedLabel);
     extra->addWidget(m_speedCombo);
     extra->addSpacing(10);
-    extra->addWidget(m_scheduleButton);
-    extra->addWidget(m_clearScheduleButton);
     extra->addWidget(m_resume);
     extra->addStretch(1);
     const int buttonsIndex = ui->layout_downloadRoot->indexOf(ui->layout_downloadButtons);
@@ -361,10 +212,6 @@ DownloadManagerDialog::DownloadManagerDialog(DownloadManager *manager, QWidget *
         AppSettings::setDownloadSpeedLimitKBps(int(qBound<qint64>(0, bps / 1024,
                                                                   qint64(1048576))));
     });
-    connect(m_scheduleButton, &QPushButton::clicked, this,
-            &DownloadManagerDialog::scheduleSelected);
-    connect(m_clearScheduleButton, &QPushButton::clicked, this,
-            &DownloadManagerDialog::clearScheduleSelected);
     connect(m_resume, &QPushButton::clicked, this,
             &DownloadManagerDialog::resumeSelected);
 
@@ -582,9 +429,7 @@ void DownloadManagerDialog::updateButtons()
     bool anyPaused = false;
     bool anyFailed = false;
     bool anyCompleted = false;
-    bool anyUnfinished = false;
     bool allCompleted = !ids.isEmpty();
-    bool anyScheduled = false;
     for (const QString &id : ids) {
         const DownloadJob *job = jobById(id);
         if (job == nullptr)
@@ -593,9 +438,7 @@ void DownloadManagerDialog::updateButtons()
         anyPaused = anyPaused || job->status == DownloadJob::Status::Paused;
         anyFailed = anyFailed || job->status == DownloadJob::Status::Failed;
         anyCompleted = anyCompleted || job->status == DownloadJob::Status::Completed;
-        anyUnfinished = anyUnfinished || job->status != DownloadJob::Status::Completed;
         allCompleted = allCompleted && job->status == DownloadJob::Status::Completed;
-        anyScheduled = anyScheduled || job->scheduledAt.isValid();
     }
 
     const bool single = ids.size() == 1;
@@ -610,8 +453,6 @@ void DownloadManagerDialog::updateButtons()
     m_pause->setText(ids.size() > 1 ? tr("暂停选中") : tr("暂停下载"));
     m_remove->setEnabled(!ids.isEmpty());
     m_remove->setText(allCompleted ? tr("移除记录") : tr("停止选中"));
-    m_scheduleButton->setEnabled(anyUnfinished);
-    m_clearScheduleButton->setEnabled(anyScheduled);
 
     bool hasCompleted = false;
     for (const DownloadJob &entry : m_manager->jobs()) {
@@ -811,43 +652,7 @@ void DownloadManagerDialog::handleDrop(const QPoint &pos, bool *accepted)
         m_pendingRebuild = true;
 }
 
-/// @brief 给选中的未完成任务设置计划开始时间。
-void DownloadManagerDialog::scheduleSelected()
-{
-    if (m_manager == nullptr)
-        return;
-    QStringList ids;
-    for (const QString &id : selectedIds()) {
-        const DownloadJob *job = jobById(id);
-        if (job != nullptr && job->status != DownloadJob::Status::Completed)
-            ids.append(id);
-    }
-    if (ids.isEmpty())
-        return;
-    QDateTime at;
-    if (!askScheduleTime(this, &at))
-        return;
-    const int count = m_manager->scheduleJobs(ids, at);
-    if (count > 0) {
-        setStatusMessage(tr("已计划 %1 个任务在 %2 开始")
-                             .arg(count)
-                             .arg(at.toString(QStringLiteral("yyyy-MM-dd HH:mm"))));
-    }
-    rebuild();
-}
-
-/// @brief 清除选中任务的计划时间，回到普通等待队列。
-void DownloadManagerDialog::clearScheduleSelected()
-{
-    if (m_manager == nullptr)
-        return;
-    const int count = m_manager->clearSchedules(selectedIds());
-    if (count > 0)
-        setStatusMessage(tr("已取消 %1 个任务的计划时间").arg(count));
-    rebuild();
-}
-
-/// @brief 选中行右键菜单：提供批量暂停/继续/重试/计划/移除。
+/// @brief 选中行右键菜单：提供批量暂停/继续/重试/移除。
 void DownloadManagerDialog::showContextMenu(const QPoint &pos)
 {
     QTreeWidgetItem *item = m_tree->itemAt(pos);
@@ -866,7 +671,6 @@ void DownloadManagerDialog::showContextMenu(const QPoint &pos)
     bool anyPaused = false;
     bool anyFailed = false;
     bool anyUnfinished = false;
-    bool anyScheduled = false;
     for (const QString &selectedId : selectedIds()) {
         const DownloadJob *job = jobById(selectedId);
         if (job == nullptr)
@@ -875,7 +679,6 @@ void DownloadManagerDialog::showContextMenu(const QPoint &pos)
         anyPaused = anyPaused || job->status == DownloadJob::Status::Paused;
         anyFailed = anyFailed || job->status == DownloadJob::Status::Failed;
         anyUnfinished = anyUnfinished || job->status != DownloadJob::Status::Completed;
-        anyScheduled = anyScheduled || job->scheduledAt.isValid();
     }
     if (!anyDownloading && !anyPaused && !anyFailed && !anyUnfinished)
         return;
@@ -890,15 +693,6 @@ void DownloadManagerDialog::showContextMenu(const QPoint &pos)
     auto *retryAction = menu.addAction(tr("重试失败"));
     retryAction->setEnabled(anyFailed);
     connect(retryAction, &QAction::triggered, this, &DownloadManagerDialog::retrySelected);
-    menu.addSeparator();
-    auto *scheduleAction = menu.addAction(tr("计划下载…"));
-    scheduleAction->setEnabled(anyUnfinished);
-    connect(scheduleAction, &QAction::triggered, this,
-            &DownloadManagerDialog::scheduleSelected);
-    auto *clearScheduleAction = menu.addAction(tr("取消计划"));
-    clearScheduleAction->setEnabled(anyScheduled);
-    connect(clearScheduleAction, &QAction::triggered, this,
-            &DownloadManagerDialog::clearScheduleSelected);
     menu.addSeparator();
     connect(menu.addAction(tr("移除 / 停止选中")), &QAction::triggered, this,
             &DownloadManagerDialog::removeSelected);

@@ -1322,8 +1322,8 @@ void UiLogicTest::settingsDialogUsesPagedTabs()
     QVERIFY(updateNotes->wordWrap());
     QCOMPARE(updateNotes->sizePolicy().horizontalPolicy(), QSizePolicy::Ignored);
     updateNotes->setText(QStringLiteral(
-        "更新说明：修复深色主题下的界面配色，修复计划下载日历弹层，"
-        "并提高浅色主题提示文字对比度。"));
+        "更新说明：修复深色主题下的界面配色，修复部分弹层主题与提示文字对比度，"
+        "并提高浅色主题的可读性。"));
     QVERIFY(updateNotes->heightForWidth(320) > updateNotes->fontMetrics().height());
     // 官方清单地址属于内部配置，界面只说明数量，不能直接展示 URL 明文。
     QLabel *officialSources = updatePage->findChild<QLabel *>(
