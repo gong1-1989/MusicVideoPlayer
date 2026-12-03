@@ -2295,19 +2295,21 @@ void DownloadManager::startCacheBackedJob(const QString &id)
     job.cacheCopySourcePath.clear();
     job.committed = false;
     scheduleSave();
-    // 立即通知界面：同一部影视若正在播放，MainWindow 会在同步回调里撤销
-    // 播放缓存请求，把唯一的网络构建器让给手动下载。
-    emit jobsChanged();
 
+    // 先登记请求再通知界面。jobsChanged 的槽可能同步暂停/移除任务；
+    // 若先发信号后登记，任务已被停掉仍会向协调器提交一个孤儿请求。
     m_hlsRequests.insert(id);
-    if (m_hlsCoordinator != nullptr
-        && m_hlsCoordinator->requestDownload(id, cacheItem, job.url, options)) {
+    if (m_hlsCoordinator == nullptr
+        || !m_hlsCoordinator->requestDownload(id, cacheItem, job.url, options)) {
+        // 协调器已退出或拒绝接收：退回原有暂存 TS 链路，保证下载入口不失效。
+        m_hlsRequests.remove(id);
+        fallbackCacheBackedToLegacy(id, tr("播放缓存不可用，改用暂存下载"));
         return;
     }
 
-    // 协调器已退出或拒绝接收：退回原有暂存 TS 链路，保证下载入口不失效。
-    m_hlsRequests.remove(id);
-    fallbackCacheBackedToLegacy(id, tr("播放缓存不可用，改用暂存下载"));
+    // 协调器内部已排队，真正的 start() 会推迟到事件循环；这里同步通知界面，
+    // 让同一部影视的播放缓存先撤销，把唯一的网络构建器让给手动下载。
+    emit jobsChanged();
 }
 
 /// @brief 把 cache-backed 任务退回原有暂存 TS 链路。
