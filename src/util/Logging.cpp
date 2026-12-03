@@ -53,6 +53,7 @@ QString moduleForCategory(const QString &category)
         {QStringLiteral("mvp.cache.media"), QStringLiteral("播放缓存")},
         {QStringLiteral("mvp.cache.lyrics"), QStringLiteral("歌词缓存")},
         {QStringLiteral("mvp.cache.manifest"), QStringLiteral("缓存清单")},
+        {QStringLiteral("mvp.cache.subtitle"), QStringLiteral("字幕缓存")},
         {QStringLiteral("mvp.cache.preloadindex"), QStringLiteral("预加载索引")},
         {QStringLiteral("mvp.linecenter"), QStringLiteral("线路中心")},
         {QStringLiteral("mvp.linecenter.dialog"), QStringLiteral("线路中心面板")},

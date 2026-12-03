@@ -20,6 +20,7 @@ class DownloadTask;
 class DownloadRateLimiter;
 class HttpClient;
 class HlsPreloadMigrator;
+class HlsSubtitleDownloader;
 class MediaRemux;
 class QNetworkReply;
 class QTimer;
@@ -95,9 +96,11 @@ signals:
     void completed(const MediaItem &item, const QString &cachePath);
     void failed(const MediaItem &item, const QString &message);
     /// TracksOnly 模式：视频/音轨都已完整写入 media-cache，但尚未合成正文。
-    /// 调用方应在收到后自行转封装，不能依赖 completed。
+    /// 调用方应在收到后自行转封装，不能依赖 completed。subtitlePath 可空。
     void tracksReady(const MediaItem &item, const QString &videoPath,
-                     const QString &audioPath, bool hasAudio);
+                     const QString &audioPath, bool hasAudio,
+                     const QString &subtitlePath, const QString &subtitleLanguage,
+                     const QString &subtitleName);
     /// 播放列表缺少 ENDLIST、只能按当前分片快照下载；下载管理器据此提供
     /// “强制下载当前分片”入口，而不是把无结束标记的任务直接判成不可下载。
     void snapshotUnsupported(const MediaItem &item, const QString &message);
@@ -127,6 +130,9 @@ private:
                               const QString &error);
     void onAudioPlaylistReady(const QByteArray &body, const QUrl &finalUrl,
                               const QString &error);
+    bool selectSubtitleRendition(const QString &groupId);
+    void startSubtitleDownload();
+    void onSubtitleFinished(bool success, const QString &path, const QString &error);
     void startDownloads();
     bool startTrack(bool video, const QUrl &source, const QString &basePath);
     /// 旧版缓存只有合并轨道文件、没有逐分片索引；在指纹一致且轨道未加密、
@@ -210,6 +216,7 @@ private:
     QUrl m_originUrl;
     QUrl m_videoPlaylistUrl;
     QUrl m_audioPlaylistUrl;
+    QUrl m_subtitlePlaylistUrl;
     QUrl m_videoSource;
     QUrl m_audioSource;
     QUrl m_masterBaseUrl;
@@ -217,6 +224,7 @@ private:
     bool m_videoDirect = false;
     bool m_audioDirect = false;
     bool m_hasAudio = false;
+    bool m_hasSubtitles = false;
     /// 分片自身带 EXT-X-BYTERANGE 时旧缓存的分片边界不能只按 URL 探测，
     /// 这类轨道安全起见不迁移。
     bool m_videoHasByteRange = false;
@@ -237,12 +245,17 @@ private:
     QPointer<DownloadTask> m_audioTask;
     QPointer<HlsPreloadMigrator> m_videoMigrator;
     QPointer<HlsPreloadMigrator> m_audioMigrator;
+    QPointer<HlsSubtitleDownloader> m_subtitleDownloader;
     QString m_videoPath;
     QString m_audioPath;
+    QString m_subtitlePath;
+    QString m_subtitleLanguage;
+    QString m_subtitleName;
     TrackResume m_videoResume;
     TrackResume m_audioResume;
     bool m_videoDone = false;
     bool m_audioDone = false;
+    bool m_subtitleDone = false;
     int m_videoPct = -1;
     int m_audioPct = -1;
     /// 双轨总进度按字节加权，避免短视频轨先下完就把整体拉到 50% 的假象。

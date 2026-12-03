@@ -18,12 +18,17 @@ namespace {
 // 通过空结果/错误文本处理。
 const QRegularExpression kBandwidth(QStringLiteral("\\bBANDWIDTH\\s*=\\s*(\\d+)"));
 const QRegularExpression kAudioGroup(QStringLiteral("\\bAUDIO\\s*=\\s*\"([^\"]*)\""));
+const QRegularExpression kSubtitleGroup(
+    QStringLiteral("\\bSUBTITLES\\s*=\\s*\"([^\"]*)\""));
 const QRegularExpression kResolution(QStringLiteral("\\bRESOLUTION\\s*=\\s*([^,\\s]+)"));
 const QRegularExpression kCodecs(QStringLiteral("\\bCODECS\\s*=\\s*\"([^\"]*)\""));
 const QRegularExpression kGroupId(QStringLiteral("\\bGROUP-ID\\s*=\\s*\"([^\"]*)\""));
 const QRegularExpression kName(QStringLiteral("\\bNAME\\s*=\\s*\"([^\"]*)\""));
+const QRegularExpression kLanguage(QStringLiteral("\\bLANGUAGE\\s*=\\s*\"([^\"]*)\""));
 const QRegularExpression kDefault(QStringLiteral("\\bDEFAULT\\s*=\\s*YES"),
                                   QRegularExpression::CaseInsensitiveOption);
+const QRegularExpression kForced(QStringLiteral("\\bFORCED\\s*=\\s*YES"),
+                                 QRegularExpression::CaseInsensitiveOption);
 const QRegularExpression kUri(
     QStringLiteral("\\bURI\\s*=\\s*(?:\"([^\"]*)\"|([^,\\s]*))"));
 
@@ -114,6 +119,24 @@ bool parseMaster(const QByteArray &body, const QUrl &baseUrl, Master *out, QStri
             continue;
         }
 
+        if (line.startsWith(QLatin1String("#EXT-X-MEDIA:"))
+            && line.contains(QLatin1String("TYPE=SUBTITLES"))) {
+            SubtitleRendition subtitle;
+            subtitle.groupId = capture(kGroupId, line);
+            subtitle.name = capture(kName, line);
+            subtitle.language = capture(kLanguage, line);
+            subtitle.isDefault = kDefault.match(line).hasMatch();
+            subtitle.forced = kForced.match(line).hasMatch();
+            const QString uri = uriAttribute(line);
+            if (!uri.isEmpty())
+                subtitle.url = baseUrl.resolved(QUrl(uri));
+            // 字幕组可以声明 URI=""（表示字幕在变体里），这种无法单独下载，
+            // 不进入列表；下载层只处理有独立地址的 WebVTT 字幕。
+            if (subtitle.url.isValid() && !subtitle.url.isEmpty())
+                out->subtitleRenditions.append(subtitle);
+            continue;
+        }
+
         if (line.startsWith(QLatin1String("#EXT-X-STREAM-INF"))) {
             pendingVariant = true;
             pending = Variant();
@@ -121,6 +144,7 @@ bool parseMaster(const QByteArray &body, const QUrl &baseUrl, Master *out, QStri
             if (!bandwidth.isEmpty())
                 pending.bandwidth = bandwidth.toInt();
             pending.audioGroup = capture(kAudioGroup, line);
+            pending.subtitleGroup = capture(kSubtitleGroup, line);
             pending.resolution = capture(kResolution, line);
             pending.codecs = capture(kCodecs, line);
             continue;

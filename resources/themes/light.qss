@@ -1118,7 +1118,8 @@ QDialog QTableCornerButton::section {
     border: none;
 }
 
-QPushButton#btn_speed {
+QPushButton#btn_speed,
+QPushButton#btn_subtitle {
     min-width: 64px;
     max-width: 64px;
     min-height: 38px;
@@ -1130,12 +1131,19 @@ QPushButton#btn_speed {
     background: rgba(255, 255, 255, 72%);
     border: 1px solid rgba(140, 130, 220, 30%);
 }
-QPushButton#btn_speed:hover {
+QPushButton#btn_speed:hover,
+QPushButton#btn_subtitle:hover {
     background: rgba(255, 255, 255, 92%);
     border: 1px solid rgba(123, 91, 255, 55%);
 }
-QPushButton#btn_speed:pressed {
+QPushButton#btn_speed:pressed,
+QPushButton#btn_subtitle:pressed {
     background: rgba(123, 91, 255, 18%);
+}
+QPushButton#btn_subtitle:checked {
+    color: #201c3a;
+    background: rgba(123, 91, 255, 28%);
+    border: 1px solid rgba(123, 91, 255, 65%);
 }
 QPushButton#btn_speed::menu-indicator {
     image: none;

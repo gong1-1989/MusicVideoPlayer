@@ -239,7 +239,10 @@ void HlsCacheCoordinator::attachBuilder(const Request &request)
             });
     connect(m_builder, &HlsCacheBuilder::tracksReady, this,
             [this, current](const MediaItem &item, const QString &videoPath,
-                            const QString &audioPath, bool hasAudio) {
+                            const QString &audioPath, bool hasAudio,
+                            const QString &subtitlePath,
+                            const QString &subtitleLanguage,
+                            const QString &subtitleName) {
                 if (!current())
                     return;
                 // 同上：videoPath/audioPath 是构建器成员引用，stopForExit 会重置。
@@ -248,9 +251,13 @@ void HlsCacheCoordinator::attachBuilder(const Request &request)
                 const QString finishedVideo = videoPath;
                 const QString finishedAudio = audioPath;
                 const bool finishedHasAudio = hasAudio;
+                const QString finishedSubtitle = subtitlePath;
+                const QString finishedLanguage = subtitleLanguage;
+                const QString finishedName = subtitleName;
                 finishActive();
                 emit tracksReady(requestId, finishedItem, finishedVideo, finishedAudio,
-                                 finishedHasAudio);
+                                 finishedHasAudio, finishedSubtitle, finishedLanguage,
+                                 finishedName);
             });
     connect(m_builder, &HlsCacheBuilder::failed, this,
             [this, current](const MediaItem &item, const QString &message) {

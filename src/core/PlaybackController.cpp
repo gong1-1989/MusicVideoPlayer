@@ -9,6 +9,7 @@
 #include "util/NetworkAddressPolicy.h"
 
 #include <QAudioOutput>
+#include <QMediaMetaData>
 #include <QLoggingCategory>
 #include <QMetaObject>
 #include <QRandomGenerator>
@@ -130,6 +131,11 @@ PlaybackController::PlaybackController(QObject *parent)
             this, &PlaybackController::playbackStateChanged);
     connect(m_player, &QMediaPlayer::mediaStatusChanged,
             this, &PlaybackController::onMediaStatusChanged);
+    connect(m_player, &QMediaPlayer::tracksChanged, this, [this] {
+        // MP4 软字幕在 Loaded/Buffered 后才出现在轨道列表，不能只在 setSource
+        // 之后选一次；轨道变化时按当前开关补选，已选中的轨不会被重复改写。
+        applySubtitleSelection();
+    });
     connect(m_player, &QMediaPlayer::seekableChanged, this, [this](bool seekable) {
         // HLS 的 seekable 往往晚于 LoadedMedia 才变成 true，等它真正可定位再恢复。
         if (seekable)
@@ -717,6 +723,9 @@ void PlaybackController::playRowInternal(int row, bool autoAdvance)
     if (playbackItem.online && !m_playingCompleteCache)
         m_attemptClock.start();
     MediaCache::setActivePlaybackPath(activeCachePath);
+    // 旧文件的字幕轨索引不能带到新文件；先清空，等新轨道列表到达后
+    // applySubtitleSelection() 再按开关自动选中。
+    m_player->setActiveSubtitleTrack(-1);
     m_player->setSource(source);
     m_player->play();
     m_sourcePlayRequested = true;
@@ -877,6 +886,90 @@ void PlaybackController::setVolumePercent(int percent)
     const float linear = static_cast<float>(m_volume) / 100.0f;
     m_audio->setVolume(linear * linear);
     emit volumePercentChanged(m_volume);
+}
+
+bool PlaybackController::hasSubtitleTracks() const
+{
+    return !m_player->subtitleTracks().isEmpty();
+}
+
+int PlaybackController::subtitleTrackCount() const
+{
+    return m_player->subtitleTracks().size();
+}
+
+/// @brief 选择自动启用的字幕轨：中文优先，其次第一条。
+/// @note 下载合成时写入了 `language=chi/eng/...`，这里优先 `zh*`、`chi`、`cmn`，
+///       避免多语言 MP4 里第一条恰好是英文时直接给用户看英文字幕。
+int PlaybackController::preferredSubtitleTrack() const
+{
+    const QList<QMediaMetaData> tracks = m_player->subtitleTracks();
+    if (tracks.isEmpty())
+        return -1;
+    for (int i = 0; i < tracks.size(); ++i) {
+        const QString language =
+            tracks.at(i).value(QMediaMetaData::Language).toString().trimmed().toLower();
+        if (language.startsWith(QLatin1String("zh"))
+            || language == QLatin1String("chi")
+            || language == QLatin1String("cmn")) {
+            return i;
+        }
+    }
+    return 0;
+}
+
+/// @brief 按当前开关状态同步字幕轨，并通知界面可用性。
+void PlaybackController::applySubtitleSelection()
+{
+    const int count = m_player->subtitleTracks().size();
+    if (count <= 0) {
+        m_lastSubtitleTrack = 0;
+        emit subtitleAvailabilityChanged(false, 0);
+        return;
+    }
+    const int active = m_player->activeSubtitleTrack();
+    if (m_subtitlesEnabled && (active < 0 || active >= count)) {
+        const int preferred = preferredSubtitleTrack();
+        if (preferred >= 0) {
+            m_lastSubtitleTrack = preferred;
+            m_player->setActiveSubtitleTrack(preferred);
+        }
+    }
+    emit subtitleAvailabilityChanged(true, count);
+}
+
+void PlaybackController::setSubtitlesEnabled(bool enabled)
+{
+    m_subtitlesEnabled = enabled;
+    const int count = m_player->subtitleTracks().size();
+    if (!enabled) {
+        const int active = m_player->activeSubtitleTrack();
+        if (active >= 0)
+            m_lastSubtitleTrack = active;
+        m_player->setActiveSubtitleTrack(-1);
+    } else if (count > 0) {
+        const int track = m_lastSubtitleTrack >= 0 && m_lastSubtitleTrack < count
+                              ? m_lastSubtitleTrack
+                              : preferredSubtitleTrack();
+        if (track >= 0)
+            m_player->setActiveSubtitleTrack(track);
+    }
+    emit subtitleAvailabilityChanged(count > 0, count);
+}
+
+void PlaybackController::setSubtitleTrack(int index)
+{
+    if (index < 0) {
+        setSubtitlesEnabled(false);
+        return;
+    }
+    const int count = m_player->subtitleTracks().size();
+    if (index >= count)
+        return;
+    m_subtitlesEnabled = true;
+    m_lastSubtitleTrack = index;
+    m_player->setActiveSubtitleTrack(index);
+    emit subtitleAvailabilityChanged(true, count);
 }
 
 qreal PlaybackController::playbackRate() const

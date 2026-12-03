@@ -73,6 +73,11 @@ struct DownloadJob
     QString cacheVideoPath;
     QString cacheAudioPath;
     bool cacheHasAudio = false;
+    /// cache-backed 字幕轨：独立 WebVTT 文件，合成 MP4 时作为软字幕流写入。
+    /// 合成成功或失败清理后为空。
+    QString cacheSubtitlePath;
+    QString cacheSubtitleLanguage;
+    QString cacheSubtitleName;
     /// 列表没有 #EXT-X-ENDLIST 时按当前分片下载，结果只是快照。
     /// 上次成功解析出的 HLS 分片结构指纹；续传必须匹配，否则从头下载。
     QString hlsFingerprint;

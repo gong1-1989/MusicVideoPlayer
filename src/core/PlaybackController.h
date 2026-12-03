@@ -98,6 +98,15 @@ public:
     /// 纯函数供 UI 与测试复用；总时长未知时原样返回基准位置。
     static qint64 steppedSeekTarget(qint64 position, qint64 duration, qint64 deltaMs);
 
+    /// 当前媒体是否带字幕轨；下载得到的 MP4 软字幕会走这里。
+    bool hasSubtitleTracks() const;
+    int subtitleTrackCount() const;
+    /// 字幕总开关。关闭时记录当前轨，重新打开优先恢复中文/首条字幕。
+    bool subtitlesEnabled() const { return m_subtitlesEnabled; }
+    void setSubtitlesEnabled(bool enabled);
+    /// 选择具体字幕轨；-1 表示关闭。越界时忽略。
+    void setSubtitleTrack(int index);
+
     qint64 position() const;
     qint64 duration() const;
 
@@ -127,6 +136,8 @@ signals:
     void modeChanged(PlaybackController::Mode mode);
     void volumePercentChanged(int percent);
     void errorOccurred(const QString &message);
+    /// 字幕轨数量和可用状态变化；控件据此决定是否可点字幕开关。
+    void subtitleAvailabilityChanged(bool available, int trackCount);
     /// 视频进度写回了播放列表条目，列表控制器据此立即持久化列表。
     void currentItemPositionUpdated(int row);
 
@@ -171,6 +182,14 @@ private:
     /// 当前这一轮播放是否已经真正开始出声/出画面。
     /// 启动阶段的连续失败可以自动跳过；已经播到中途的错误不能偷偷切歌。
     bool m_playAttemptStarted = false;
+    /// 字幕总开关；用户关闭后跨集保持关闭，不因新文件有字幕轨自动重开。
+    bool m_subtitlesEnabled = true;
+    /// 用户关闭字幕时所在的轨道，重新打开时优先恢复。
+    int m_lastSubtitleTrack = 0;
+    /// 优先中文，其次第一条；返回 -1 表示没有可用字幕轨。
+    int preferredSubtitleTrack() const;
+    /// 媒体换源/轨道变化后按开关状态自动选中字幕；不覆盖用户关闭。
+    void applySubtitleSelection();
     /// 本轮从 setSource 到媒体加载完成的耗时；只用于线路中心的最近成功记录。
     QElapsedTimer m_attemptClock;
     /// 同一轮播放只记录一次线路成功，避免 Buffered/Loaded 重复写盘。

@@ -4,6 +4,8 @@
 ///          并行下载轨道 → FFmpeg 转封装 → 写入缓存元数据。每次 start/cancel/
 ///          失败都会递增 generation，用于丢弃迟到的网络/下载回调。
 #include "cache/HlsCacheBuilder.h"
+
+#include "cache/HlsSubtitleDownloader.h"
 #include "util/Logging.h"
 
 #include "cache/MediaCache.h"
@@ -24,6 +26,7 @@
 #include <QLoggingCategory>
 #include <QNetworkReply>
 #include <QSaveFile>
+#include <QSet>
 #include <QStringList>
 #include <QTimer>
 
@@ -54,6 +57,24 @@ QString trackSourceLabel(bool direct)
 {
     return direct ? QStringLiteral("单文件 BYTERANGE → MP4 Range")
                   : QStringLiteral("分片列表 → 合并");
+}
+
+/// @brief 把常见语言标签归一到 MP4 可写的 ISO 639-2 三字母码。
+QString normalizedSubtitleLanguage(const QString &raw)
+{
+    const QString code = raw.trimmed().toLower();
+    if (code.startsWith(QLatin1String("zh")) || code == QLatin1String("chi")
+        || code == QLatin1String("cmn"))
+        return QStringLiteral("chi");
+    if (code.startsWith(QLatin1String("en")) || code == QLatin1String("eng"))
+        return QStringLiteral("eng");
+    if (code.startsWith(QLatin1String("ja")) || code == QLatin1String("jpn"))
+        return QStringLiteral("jpn");
+    if (code.startsWith(QLatin1String("ko")) || code == QLatin1String("kor"))
+        return QStringLiteral("kor");
+    if (code.startsWith(QLatin1String("yue")))
+        return QStringLiteral("yue");
+    return code.isEmpty() ? QStringLiteral("und") : code.left(3);
 }
 
 /// @brief 分片索引回给播放器时使用的 MIME 类型。
@@ -269,14 +290,20 @@ bool HlsCacheBuilder::start(const MediaItem &item, const QUrl &sourceUrl)
     m_audioTrack = HlsCacheManifest::MediaTrack();
     m_videoPlaylistUrl = QUrl();
     m_audioPlaylistUrl = QUrl();
+    m_subtitlePlaylistUrl = QUrl();
     m_videoSource = QUrl();
     m_audioSource = QUrl();
     m_masterBaseUrl = QUrl();
     m_videoDirect = false;
     m_audioDirect = false;
     m_hasAudio = false;
+    m_hasSubtitles = false;
     m_videoDone = false;
     m_audioDone = false;
+    m_subtitleDone = false;
+    m_subtitlePath.clear();
+    m_subtitleLanguage.clear();
+    m_subtitleName.clear();
     m_videoPct = -1;
     m_audioPct = -1;
     m_videoReceived = 0;
@@ -510,6 +537,66 @@ QString HlsCacheBuilder::audioGroupForVariant(const QUrl &videoUrl) const
     return QString();
 }
 
+/// @brief 为当前视频变体选择一条独立字幕轨。
+/// @param groupId 变体声明的 SUBTITLES 组；为空时只在唯一字幕组内兜底。
+/// @return 找到可下载字幕返回 true，并填充地址/语言/名称。
+/// @note 优先 DEFAULT=YES，其次中文；多语言源不会因为顺序把英文当默认。
+bool HlsCacheBuilder::selectSubtitleRendition(const QString &groupId)
+{
+    m_subtitlePlaylistUrl = QUrl();
+    m_subtitleLanguage.clear();
+    m_subtitleName.clear();
+    if (m_master.subtitleRenditions.isEmpty())
+        return false;
+
+    QList<HlsCacheManifest::SubtitleRendition> candidates;
+    if (!groupId.isEmpty()) {
+        for (const auto &subtitle : std::as_const(m_master.subtitleRenditions)) {
+            if (subtitle.groupId == groupId)
+                candidates.append(subtitle);
+        }
+    } else {
+        // 变体没写 SUBTITLES 属性时，仅当主列表只有一个字幕组才兜底，
+        // 多组时宁可不下字幕，也不能把别条视频的字幕错配进来。
+        QSet<QString> groups;
+        for (const auto &subtitle : std::as_const(m_master.subtitleRenditions))
+            groups.insert(subtitle.groupId);
+        if (groups.size() == 1)
+            candidates = m_master.subtitleRenditions;
+    }
+
+    if (candidates.isEmpty())
+        return false;
+
+    auto pick = [](const QList<HlsCacheManifest::SubtitleRendition> &list,
+                   const std::function<bool(const HlsCacheManifest::SubtitleRendition &)> &pred) {
+        for (const auto &subtitle : list) {
+            if (pred(subtitle))
+                return subtitle;
+        }
+        return HlsCacheManifest::SubtitleRendition();
+    };
+
+    HlsCacheManifest::SubtitleRendition chosen;
+    chosen = pick(candidates, [](const auto &s) { return s.isDefault; });
+    if (chosen.url.isEmpty()) {
+        chosen = pick(candidates, [](const auto &s) {
+            const QString lang = s.language.toLower();
+            return lang.startsWith(QLatin1String("zh")) || lang == QLatin1String("chi")
+                || lang == QLatin1String("cmn");
+        });
+    }
+    if (chosen.url.isEmpty())
+        chosen = pick(candidates, [](const auto &s) { return s.forced; });
+    if (chosen.url.isEmpty())
+        chosen = candidates.first();
+
+    m_subtitlePlaylistUrl = chosen.url;
+    m_subtitleLanguage = normalizedSubtitleLanguage(chosen.language);
+    m_subtitleName = chosen.name;
+    return true;
+}
+
 /// @brief 确定要缓存的视频变体及其独立音轨 URL。
 /// @param videoUrl 播放器当前打开的视频播放列表；无效时选第一个变体。
 /// @param audioGroup 优先匹配的音频组 id；为空时按播放器音频轨/变体标签推断。
@@ -578,11 +665,16 @@ void HlsCacheBuilder::selectVariant(const QUrl &videoUrl, const QString &audioGr
         }
     }
     m_hasAudio = m_audioPlaylistUrl.isValid() && !m_audioPlaylistUrl.isEmpty();
+    m_hasSubtitles = selectSubtitleRendition(chosen.subtitleGroup);
 
     MVP_LOG_INFO(lcHlsCache) << "跟随当前播放码率：" << variantLabel(chosen)
                        << HttpClient::redactUrl(m_videoPlaylistUrl);
     if (m_hasAudio) {
         MVP_LOG_INFO(lcHlsCache) << "独立音轨：" << HttpClient::redactUrl(m_audioPlaylistUrl);
+    }
+    if (m_hasSubtitles) {
+        MVP_LOG_INFO(lcHlsCache) << "独立字幕：" << m_subtitleLanguage << m_subtitleName
+                           << HttpClient::redactUrl(m_subtitlePlaylistUrl);
     }
 
     m_stage = Stage::FetchingVideoPlaylist;
@@ -723,6 +815,7 @@ void HlsCacheBuilder::startDownloads()
     m_stage = Stage::Downloading;
     m_videoDone = false;
     m_audioDone = false;
+    m_subtitleDone = !m_hasSubtitles;
     m_videoPct = -1;
     m_audioPct = -1;
     m_videoReceived = 0;
@@ -830,9 +923,60 @@ void HlsCacheBuilder::startDownloads()
         m_audioDone = true;
     }
 
+    // 字幕不是主内容：与视频/音轨并行拉取，失败只降级为无字幕，
+    // 不改变 maybeRemux 对视频/音轨的完成判断。
+    if (m_hasSubtitles)
+        startSubtitleDownload();
+
     // 两条轨道都可能直接复用上次成果，此时不必等下载信号，立即转封装。
-    if (m_videoDone && m_audioDone)
+    // 字幕未完成时 maybeRemux 会自行返回，等字幕回调再进入合成。
+    if (m_videoDone && m_audioDone && m_subtitleDone)
         maybeRemux();
+}
+
+/// @brief 启动独立字幕轨下载；输出到暂存区，合成后不留旁车副本。
+void HlsCacheBuilder::startSubtitleDownload()
+{
+    if (!m_active || !m_hasSubtitles || m_subtitlePlaylistUrl.isEmpty())
+        return;
+    m_subtitlePath = m_bodyPath + QStringLiteral(".subtitle.")
+        + (m_subtitleLanguage.isEmpty() ? QStringLiteral("und") : m_subtitleLanguage)
+        + QStringLiteral(".vtt");
+    // 上一次失败留下的半成品不能混入新字幕；字幕可重下，无需续传状态。
+    QFile::remove(m_subtitlePath);
+    if (m_subtitleDownloader != nullptr) {
+        m_subtitleDownloader->cancel();
+        m_subtitleDownloader->deleteLater();
+    }
+    m_subtitleDownloader = new HlsSubtitleDownloader(m_http, this);
+    connect(m_subtitleDownloader, &HlsSubtitleDownloader::finished, this,
+            &HlsCacheBuilder::onSubtitleFinished);
+    MVP_LOG_INFO(lcHlsCache) << "开始下载独立字幕：" << HttpClient::redactUrl(m_subtitlePlaylistUrl);
+    m_subtitleDownloader->start(m_subtitlePlaylistUrl, m_item.headers, m_originUrl,
+                                m_subtitlePath);
+}
+
+/// @brief 字幕下载收尾；失败不终止任务，只把字幕标记为不可用。
+void HlsCacheBuilder::onSubtitleFinished(bool success, const QString &path,
+                                         const QString &error)
+{
+    if (!m_active)
+        return;
+    if (m_subtitleDownloader != nullptr) {
+        m_subtitleDownloader->deleteLater();
+        m_subtitleDownloader = nullptr;
+    }
+    m_subtitleDone = true;
+    if (success && QFileInfo(path).exists() && QFileInfo(path).size() > 0) {
+        m_subtitlePath = path;
+        MVP_LOG_INFO(lcHlsCache) << "独立字幕下载完成：" << path
+                           << QFileInfo(path).size() << "字节";
+    } else {
+        m_hasSubtitles = false;
+        m_subtitlePath.clear();
+        MVP_LOG_WARNING(lcHlsCache) << "字幕不可用，按无字幕继续合成：" << error;
+    }
+    maybeRemux();
 }
 
 /// @brief 为单条轨道创建 DownloadTask 并连接进度/完成/失败信号。
@@ -1226,7 +1370,7 @@ void HlsCacheBuilder::maybeRemux()
 {
     if (!m_active || m_stage != Stage::Downloading)
         return;
-    if (!m_videoDone || !m_audioDone)
+    if (!m_videoDone || !m_audioDone || !m_subtitleDone)
         return;
 
     if (!QFileInfo::exists(m_videoPath)) {
@@ -1246,7 +1390,9 @@ void HlsCacheBuilder::maybeRemux()
                                  << m_item.displayName();
         m_active = false;
         m_stage = Stage::Idle;
-        emit tracksReady(m_item, m_videoPath, m_audioPath, m_hasAudio);
+        emit tracksReady(m_item, m_videoPath, m_audioPath, m_hasAudio,
+                         m_hasSubtitles ? m_subtitlePath : QString(),
+                         m_subtitleLanguage, m_subtitleName);
         return;
     }
 
@@ -1258,8 +1404,11 @@ void HlsCacheBuilder::maybeRemux()
     m_remux = new MediaRemux(this);
     connect(m_remux, &MediaRemux::finished, this, &HlsCacheBuilder::onRemuxFinished);
     MVP_LOG_INFO(lcHlsCache) << "轨道下载完成，开始转封装：" << m_item.displayName()
-                       << (m_hasAudio ? "含独立音轨" : "单轨");
-    m_remux->remuxToMp4(m_videoPath, m_hasAudio ? m_audioPath : QString(), m_bodyPath);
+                       << (m_hasAudio ? "含独立音轨" : "单轨")
+                       << (m_hasSubtitles ? "含独立字幕" : "无字幕");
+    m_remux->remuxToMp4(m_videoPath, m_hasAudio ? m_audioPath : QString(),
+                        m_hasSubtitles ? m_subtitlePath : QString(),
+                        m_subtitleLanguage, m_bodyPath);
 }
 
 /// @brief 处理转封装结果：写入旁车元数据、清理轨道临时文件并发出完成信号。
@@ -1308,6 +1457,9 @@ void HlsCacheBuilder::onRemuxFinished(bool success, const QString &outputPath,
         retainCurrentTrackFiles();
     else
         cleanupTrackFiles();
+    // 字幕已经软合并进 MP4，不再需要旁车副本；保留只会多一份无用文件。
+    if (!m_subtitlePath.isEmpty())
+        QFile::remove(m_subtitlePath);
     QFile::remove(m_bodyPath + QStringLiteral(".mvpremux"));
     m_active = false;
     m_stage = Stage::Idle;
@@ -1331,6 +1483,11 @@ void HlsCacheBuilder::resetSessionState()
     m_audioSegments.clear();
     m_videoPath.clear();
     m_audioPath.clear();
+    m_subtitlePath.clear();
+    m_subtitleLanguage.clear();
+    m_subtitleName.clear();
+    m_hasSubtitles = false;
+    m_subtitleDone = true;
     m_videoResume = TrackResume();
     m_audioResume = TrackResume();
     m_master = HlsCacheManifest::Master();
@@ -1439,7 +1596,7 @@ void HlsCacheBuilder::cancelPausedForItem(const MediaItem &item)
 bool HlsCacheBuilder::stopNetworkWork()
 {
     const bool hadWork = m_active || m_videoTask != nullptr || m_audioTask != nullptr
-                         || m_remux != nullptr;
+                         || m_remux != nullptr || m_subtitleDownloader != nullptr;
     m_active = false;
     m_stage = Stage::Idle;
     ++m_generation;
@@ -1471,6 +1628,11 @@ void HlsCacheBuilder::stopTasksForExit()
         remux->disconnect(this);
         remux->cancel();
         remux->deleteLater();
+    }
+    if (m_subtitleDownloader != nullptr) {
+        m_subtitleDownloader->cancel();
+        m_subtitleDownloader->deleteLater();
+        m_subtitleDownloader = nullptr;
     }
 }
 
@@ -1689,6 +1851,8 @@ void HlsCacheBuilder::cleanupRetainedTracks()
 void HlsCacheBuilder::cleanupTrackFiles()
 {
     cleanupTrackFilesAt(m_bodyPath, m_videoPath, m_audioPath);
+    if (!m_subtitlePath.isEmpty())
+        QFile::remove(m_subtitlePath);
 }
 
 /// @brief 按指定条目基名清理轨道文件；缓存完成后的延迟清理也走这里。

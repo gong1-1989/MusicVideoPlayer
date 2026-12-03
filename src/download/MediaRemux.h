@@ -24,6 +24,11 @@ public:
     /// audioPath 为空时等价于单输入版本。
     void remuxToMp4(const QString &videoPath, const QString &audioPath,
                     const QString &outputPath);
+    /// 视频/音频/字幕三输入；字幕转成 MP4 `mov_text` 软字幕流，音视频仍 copy。
+    /// subtitlePath 为空时等价于双轨版本；subtitleLanguage 写轨道语言标签。
+    void remuxToMp4(const QString &videoPath, const QString &audioPath,
+                    const QString &subtitlePath, const QString &subtitleLanguage,
+                    const QString &outputPath);
     /// 用户移除任务/程序清理时终止正在运行的 FFmpeg，不再发 finished
     void cancel();
     /// 当前 `.mvpremux` 临时路径；用于调用方在取消后补清残留。

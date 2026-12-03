@@ -19,6 +19,8 @@ struct Variant
     QUrl url;
     int bandwidth = 0;
     QString audioGroup;
+    /// 该变体关联的字幕组；与 SubtitleRendition::groupId 对应。
+    QString subtitleGroup;
     QString resolution;
     QString codecs;
 };
@@ -31,10 +33,22 @@ struct AudioRendition
     bool isDefault = false;
 };
 
+struct SubtitleRendition
+{
+    QUrl url;
+    QString groupId;
+    QString name;
+    /// BCP-47/ISO 639 语言标签，可空。
+    QString language;
+    bool isDefault = false;
+    bool forced = false;
+};
+
 struct Master
 {
     QList<Variant> variants;
     QList<AudioRendition> audioRenditions;
+    QList<SubtitleRendition> subtitleRenditions;
     /// 主列表的 SESSION-KEY 原始行；子列表不重复写 KEY 时要靠它解密。
     QStringList sessionKeyLines;
     bool encrypted = false;

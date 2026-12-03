@@ -185,12 +185,17 @@ private:
     /// `media.video*` / `media.audio*`；避免状态文件被篡改后合成根外文件。
     bool isValidCacheTrackPath(const DownloadJob &job, const QString &path,
                                bool video) const;
+    /// 字幕轨路径必须位于本任务 media-cache 目录，且文件名以 `media.subtitle` 开头。
+    bool isValidCacheSubtitlePath(const DownloadJob &job, const QString &path) const;
     /// 暂存路径必须等于 stagingPathForJob 计算出的本任务路径。
     bool isValidStagingPath(const DownloadJob &job, const QString &path,
                             const QString &suffix) const;
     /// 两轨缓存完成后直接合成最终 MP4；输出先落暂存区，再原子发布。
     bool startCacheCompose(const QString &id, const QString &videoPath,
-                           const QString &audioPath, bool hasAudio);
+                           const QString &audioPath, bool hasAudio,
+                           const QString &subtitlePath,
+                           const QString &subtitleLanguage,
+                           const QString &subtitleName);
     void stopCacheCompose(const QString &id);
     bool startCacheCopy(const QString &id, const QString &sourcePath);
     void startRemux(const QString &id);

@@ -8,6 +8,7 @@
 #include "audio/SpectrumMath.h"
 #include "cache/MediaCache.h"
 #include "cache/HlsCacheManifest.h"
+#include "cache/HlsSubtitleDownloader.h"
 #include "cache/HlsPreloadIndex.h"
 #include "cache/HlsPreloadMigrator.h"
 #include "cache/LyricsCache.h"
@@ -1109,6 +1110,7 @@ private slots:
     void hlsCompleteCacheRecognition();
     void completeCacheMatchesPreResolutionUrl();
     void hlsCacheManifestParsesMasterAndSingleFile();
+    void hlsSubtitleMergeAppliesTimestampMapAndSorts();
     void lyricsCacheRoundTrip();
     void lyricsCacheHashedFallbackIsReachable();
     void lyricsTextExtractsJsonAndPlain();
@@ -1208,6 +1210,9 @@ void CoreLogicTest::downloadJobMigratesLegacySchedule()
     job.url = job.item.url;
     job.status = DownloadJob::Status::Paused;
     job.pausedByUser = false;
+    job.cacheSubtitlePath = QStringLiteral("C:/cache/media.subtitle.chi.vtt");
+    job.cacheSubtitleLanguage = QStringLiteral("chi");
+    job.cacheSubtitleName = QStringLiteral("中文");
 
     QJsonObject object = job.toJson();
     object.insert(QStringLiteral("scheduledAt"),
@@ -1219,6 +1224,9 @@ void CoreLogicTest::downloadJobMigratesLegacySchedule()
     QCOMPARE(parsed.status, DownloadJob::Status::Paused);
     QVERIFY(parsed.pausedByUser);
     QVERIFY(!parsed.statusText().contains(QStringLiteral("计划")));
+    QCOMPARE(parsed.cacheSubtitlePath, job.cacheSubtitlePath);
+    QCOMPARE(parsed.cacheSubtitleLanguage, QStringLiteral("chi"));
+    QCOMPARE(parsed.cacheSubtitleName, QStringLiteral("中文"));
 }
 
 void CoreLogicTest::spectrumMathMapsToneToBand()
@@ -4214,11 +4222,13 @@ void CoreLogicTest::hlsCacheManifestParsesMasterAndSingleFile()
         "#EXT-X-VERSION:7\n"
         "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud1\",NAME=\"English\",DEFAULT=YES,"
         "URI=\"a1/prog_index.m3u8\"\n"
+        "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"sub1\",NAME=\"中文\",LANGUAGE=\"zh\","
+        "DEFAULT=YES,URI=\"s1/prog_index.m3u8\"\n"
         "#EXT-X-STREAM-INF:BANDWIDTH=82753463,RESOLUTION=1920x1080,CODECS=\"hvc1\" "
-        "AUDIO=\"aud1\"\n"
+        "AUDIO=\"aud1\" SUBTITLES=\"sub1\"\n"
         "v4/prog_index.m3u8\n"
         "#EXT-X-STREAM-INF:BANDWIDTH=585499767,RESOLUTION=3840x2160,CODECS=\"hvc1\" "
-        "AUDIO=\"aud1\"\n"
+        "AUDIO=\"aud1\" SUBTITLES=\"sub1\"\n"
         "v9/prog_index.m3u8\n");
     HlsCacheManifest::Master master;
     QString error;
@@ -4235,6 +4245,13 @@ void CoreLogicTest::hlsCacheManifestParsesMasterAndSingleFile()
     QVERIFY(master.audioRenditions.at(0).isDefault);
     QCOMPARE(master.audioRenditions.at(0).url, QUrl(QStringLiteral(
                  "https://cdn.example.com/fmp4/a1/prog_index.m3u8")));
+    QCOMPARE(master.variants.at(0).subtitleGroup, QStringLiteral("sub1"));
+    QCOMPARE(master.subtitleRenditions.size(), 1);
+    QCOMPARE(master.subtitleRenditions.at(0).groupId, QStringLiteral("sub1"));
+    QCOMPARE(master.subtitleRenditions.at(0).language, QStringLiteral("zh"));
+    QVERIFY(master.subtitleRenditions.at(0).isDefault);
+    QCOMPARE(master.subtitleRenditions.at(0).url, QUrl(QStringLiteral(
+                 "https://cdn.example.com/fmp4/s1/prog_index.m3u8")));
 
     const QUrl videoUrl(QStringLiteral(
         "https://cdn.example.com/fmp4/v4/prog_index.m3u8?token=abc"));
@@ -4298,6 +4315,41 @@ void CoreLogicTest::hlsCacheManifestParsesMasterAndSingleFile()
         QByteArrayLiteral("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\n"),
         masterUrl, &emptyMaster, &emptyError));
     QVERIFY(emptyMaster.variants.isEmpty());
+    QVERIFY(!emptyError.isEmpty());
+}
+
+void CoreLogicTest::hlsSubtitleMergeAppliesTimestampMapAndSorts()
+{
+    // 真实 HLS 字幕分片会带 X-TIMESTAMP-MAP：MPEGTS 是 90kHz 媒体时间，
+    // LOCAL 是该分片 cue 的本地起点。合并时必须把两段字幕平移到同一时间轴，
+    // 否则第二段会从 00:00:01 重新开始，和画面完全错位。
+    const QString segmentOne = QStringLiteral(
+        "WEBVTT\n"
+        "X-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n"
+        "\n"
+        "00:00:01.000 --> 00:00:02.000\n"
+        "第一段\n");
+    const QString segmentTwo = QStringLiteral(
+        "WEBVTT\n"
+        "X-TIMESTAMP-MAP=MPEGTS:1800000,LOCAL:00:00:09.000\n"
+        "\n"
+        "00:00:01.000 --> 00:00:02.000\n"
+        "第二段\n");
+    QString error;
+    const QString merged =
+        HlsSubtitleDownloader::mergeVttSegments({segmentOne, segmentTwo, segmentTwo},
+                                                &error);
+    QVERIFY2(!merged.isEmpty(), qPrintable(error));
+    QVERIFY(merged.startsWith(QLatin1String("WEBVTT\n\n")));
+    // 重复分片必须去重，最终只保留两条 cue。
+    QCOMPARE(merged.count(QLatin1String("-->")), 2);
+    QVERIFY(merged.contains(QStringLiteral("00:00:11.000 --> 00:00:12.000\n第一段")));
+    QVERIFY(merged.contains(QStringLiteral("00:00:12.000 --> 00:00:13.000\n第二段")));
+    QVERIFY(merged.indexOf(QStringLiteral("第一段"))
+            < merged.indexOf(QStringLiteral("第二段")));
+
+    QString emptyError;
+    QVERIFY(HlsSubtitleDownloader::mergeVttSegments({}, &emptyError).isEmpty());
     QVERIFY(!emptyError.isEmpty());
 }
 

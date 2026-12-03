@@ -126,9 +126,12 @@ DownloadManager::DownloadManager(HttpClient *http, QObject *parent,
     // 那正是上一版被否决的重复存储路径）。
     connect(m_hlsCoordinator, &HlsCacheCoordinator::tracksReady, this,
             [this](const QString &requestId, const MediaItem &, const QString &videoPath,
-                   const QString &audioPath, bool hasAudio) {
+                   const QString &audioPath, bool hasAudio,
+                   const QString &subtitlePath, const QString &subtitleLanguage,
+                   const QString &subtitleName) {
                 MVP_LOG_INFO(lcDownloadManager) << "下载收到两轨就绪：" << requestId
-                                                << videoPath << audioPath << hasAudio;
+                                                << videoPath << audioPath << hasAudio
+                                                << subtitlePath;
                 if (!m_hlsRequests.remove(requestId))
                     return;
                 const int index = indexOf(requestId);
@@ -138,6 +141,9 @@ DownloadManager::DownloadManager(HttpClient *http, QObject *parent,
                 job.cacheVideoPath = videoPath;
                 job.cacheAudioPath = audioPath;
                 job.cacheHasAudio = hasAudio;
+                job.cacheSubtitlePath = subtitlePath;
+                job.cacheSubtitleLanguage = subtitleLanguage;
+                job.cacheSubtitleName = subtitleName;
                 scheduleSave();
                 // FFmpeg 可能在缓存期间被清理/拦截；此时不能把任务直接判失败，
                 // 退回旧 TS 链路，至少能交付完整视频。
@@ -146,7 +152,8 @@ DownloadManager::DownloadManager(HttpClient *http, QObject *parent,
                                                 tr("没有找到 FFmpeg，改用分片下载"));
                     return;
                 }
-                if (!startCacheCompose(requestId, videoPath, audioPath, hasAudio)) {
+                if (!startCacheCompose(requestId, videoPath, audioPath, hasAudio,
+                                       subtitlePath, subtitleLanguage, subtitleName)) {
                     MVP_LOG_WARNING(lcDownloadManager) << "两轨就绪后无法启动合成：" << requestId;
                     job.cachePercent = 0;
                     finishJob(requestId, job.filePath, false,
@@ -2123,14 +2130,28 @@ void DownloadManager::startCacheBackedJob(const QString &id)
         const bool videoOk = isValidCacheTrackPath(job, job.cacheVideoPath, true);
         const bool audioOk = !job.cacheHasAudio
                              || isValidCacheTrackPath(job, job.cacheAudioPath, false);
+        const bool subtitleOk = job.cacheSubtitlePath.isEmpty()
+                                || isValidCacheSubtitlePath(job, job.cacheSubtitlePath);
         if (!videoOk || !audioOk) {
             job.cacheVideoPath.clear();
             job.cacheAudioPath.clear();
             job.cacheHasAudio = false;
+            job.cacheSubtitlePath.clear();
+            job.cacheSubtitleLanguage.clear();
+            job.cacheSubtitleName.clear();
             scheduleSave();
-        } else if (startCacheCompose(id, job.cacheVideoPath, job.cacheAudioPath,
-                                     job.cacheHasAudio)) {
-            return;
+        } else {
+            if (!subtitleOk) {
+                // 字幕丢了不影响主视频；清掉路径后按无字幕继续合成。
+                job.cacheSubtitlePath.clear();
+                job.cacheSubtitleLanguage.clear();
+                job.cacheSubtitleName.clear();
+                scheduleSave();
+            }
+            if (startCacheCompose(id, job.cacheVideoPath, job.cacheAudioPath,
+                                  job.cacheHasAudio, job.cacheSubtitlePath,
+                                  job.cacheSubtitleLanguage, job.cacheSubtitleName))
+                return;
         }
     }
 
@@ -2206,6 +2227,11 @@ void DownloadManager::startCacheBackedJob(const QString &id)
     job.cacheVideoPath.clear();
     job.cacheAudioPath.clear();
     job.cacheHasAudio = false;
+    if (!job.cacheSubtitlePath.isEmpty())
+        QFile::remove(job.cacheSubtitlePath);
+    job.cacheSubtitlePath.clear();
+    job.cacheSubtitleLanguage.clear();
+    job.cacheSubtitleName.clear();
     job.cacheCopySourcePath.clear();
     job.committed = false;
     scheduleSave();
@@ -2241,6 +2267,11 @@ void DownloadManager::fallbackCacheBackedToLegacy(const QString &id,
     job.cacheVideoPath.clear();
     job.cacheAudioPath.clear();
     job.cacheHasAudio = false;
+    if (!job.cacheSubtitlePath.isEmpty())
+        QFile::remove(job.cacheSubtitlePath);
+    job.cacheSubtitlePath.clear();
+    job.cacheSubtitleLanguage.clear();
+    job.cacheSubtitleName.clear();
     job.cacheCopySourcePath.clear();
     job.committed = false;
     job.bytesReceived = 0;
@@ -2290,6 +2321,27 @@ bool DownloadManager::isValidCacheTrackPath(const DownloadJob &job,
     return info.fileName().startsWith(expectedPrefix, Qt::CaseInsensitive);
 }
 
+/// @brief 校验字幕轨路径仍属于本任务缓存目录且名字未被改成其它文件。
+bool DownloadManager::isValidCacheSubtitlePath(const DownloadJob &job,
+                                               const QString &path) const
+{
+    if (path.isEmpty() || !MediaCache::isManagedCachePath(path))
+        return false;
+    const QFileInfo info(path);
+    if (!info.isFile() || info.size() <= 0)
+        return false;
+    const QString body = MediaCache::filePathForItem(cacheItemForJob(job));
+    if (body.isEmpty())
+        return false;
+    const QFileInfo bodyInfo(body);
+    if (!DownloadPaths::pathsReferToSameFile(info.absolutePath(),
+                                             bodyInfo.absolutePath())) {
+        return false;
+    }
+    return info.fileName().startsWith(bodyInfo.fileName() + QStringLiteral(".subtitle"),
+                                      Qt::CaseInsensitive);
+}
+
 /// @brief 校验暂存路径等于本任务计算出的路径，避免状态被改成根外文件。
 bool DownloadManager::isValidStagingPath(const DownloadJob &job, const QString &path,
                                          const QString &suffix) const
@@ -2306,7 +2358,10 @@ bool DownloadManager::isValidStagingPath(const DownloadJob &job, const QString &
 ///       失败时保留 media-cache 两轨，重试不需要重新下载，但会删掉本次
 ///       超限/半成品 MP4，避免重试或重启把它当成可发布成品。
 bool DownloadManager::startCacheCompose(const QString &id, const QString &videoPath,
-                                        const QString &audioPath, bool hasAudio)
+                                        const QString &audioPath, bool hasAudio,
+                                        const QString &subtitlePath,
+                                        const QString &subtitleLanguage,
+                                        const QString &subtitleName)
 {
     const int index = indexOf(id);
     if (index < 0 || m_shuttingDown)
@@ -2320,6 +2375,10 @@ bool DownloadManager::startCacheCompose(const QString &id, const QString &videoP
         return false;
     if (hasAudio && !isValidCacheTrackPath(job, audioPath, false))
         return false;
+    // 字幕只做增强：路径不存在/校验失败时丢掉字幕，视频仍按原流程合成。
+    QString usableSubtitle = subtitlePath;
+    if (!usableSubtitle.isEmpty() && !isValidCacheSubtitlePath(job, usableSubtitle))
+        usableSubtitle.clear();
 
     const QString staging = stagingPathForJob(job, QStringLiteral("mp4"));
     if (staging.isEmpty() || !isValidStagingPath(job, staging, QStringLiteral("mp4")))
@@ -2331,6 +2390,9 @@ bool DownloadManager::startCacheCompose(const QString &id, const QString &videoP
     job.cacheVideoPath = videoPath;
     job.cacheAudioPath = hasAudio ? audioPath : QString();
     job.cacheHasAudio = hasAudio;
+    job.cacheSubtitlePath = usableSubtitle;
+    job.cacheSubtitleLanguage = usableSubtitle.isEmpty() ? QString() : subtitleLanguage;
+    job.cacheSubtitleName = usableSubtitle.isEmpty() ? QString() : subtitleName;
     job.cacheCopySourcePath.clear();
     job.bytesReceived = 0;
     job.bytesTotal = -1;
@@ -2359,6 +2421,21 @@ bool DownloadManager::startCacheCompose(const QString &id, const QString &videoP
                 DownloadJob &job = m_jobs[index];
                 const qint64 limit = effectiveDownloadLimit(job);
                 if (!success) {
+                    // 字幕转封装失败时先丢字幕重试一次；视频/音频轨道本身没坏，
+                    // 不能因为一个字幕流把整条下载任务判死。
+                    if (!job.cacheSubtitlePath.isEmpty()) {
+                        MVP_LOG_WARNING(lcDownloadManager)
+                            << "含字幕合成失败，改为无字幕重试：" << id << error;
+                        QFile::remove(job.cacheSubtitlePath);
+                        job.cacheSubtitlePath.clear();
+                        job.cacheSubtitleLanguage.clear();
+                        job.cacheSubtitleName.clear();
+                        scheduleSave();
+                        if (startCacheCompose(id, job.cacheVideoPath, job.cacheAudioPath,
+                                              job.cacheHasAudio, QString(), QString(),
+                                              QString()))
+                            return;
+                    }
                     job.cachePercent = 0;
                     finishJob(id, job.filePath, false,
                               error.isEmpty() ? tr("合成 MP4 失败") : error);
@@ -2372,6 +2449,12 @@ bool DownloadManager::startCacheCompose(const QString &id, const QString &videoP
                     finishJob(id, job.filePath, false,
                               tr("合成后的 MP4 不存在或为空"));
                     return;
+                }
+                if (!job.cacheSubtitlePath.isEmpty()) {
+                    QFile::remove(job.cacheSubtitlePath);
+                    job.cacheSubtitlePath.clear();
+                    job.cacheSubtitleLanguage.clear();
+                    job.cacheSubtitleName.clear();
                 }
                 if (info.size() > limit) {
                     // 必须删掉超限暂存，否则失败后点“重试”或崩溃重启时，
@@ -2394,7 +2477,8 @@ bool DownloadManager::startCacheCompose(const QString &id, const QString &videoP
                 scheduleNotify();
                 startStagedCompletion(id);
             });
-    remux->remuxToMp4(videoPath, hasAudio ? audioPath : QString(), staging);
+    remux->remuxToMp4(videoPath, hasAudio ? audioPath : QString(),
+                      usableSubtitle, subtitleLanguage, staging);
     return true;
 }
 

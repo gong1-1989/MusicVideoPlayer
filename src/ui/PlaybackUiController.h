@@ -29,6 +29,7 @@ struct PlaybackUi
     QPushButton *seekForward = nullptr;
     QPushButton *mode = nullptr;
     QPushButton *speed = nullptr;
+    QPushButton *subtitle = nullptr;
 };
 
 class PlaybackUiController : public QObject
@@ -92,6 +93,8 @@ private:
     void choosePlaybackRate(qreal rate);
     /// 刷新倍速按钮文字；只显示用户选定的常驻速度，长按 2× 不覆盖。
     void refreshSpeedButton();
+    /// 字幕开关：无字幕轨时禁用；有字幕时按播放器实际启用状态显示按下。
+    void refreshSubtitleButton();
     void refreshPlayButton(QMediaPlayer::PlaybackState state);
     /// HLS 深拖动时 FFmpeg 要从目标前若干分片顺序读起，这里只负责把“正在定位”说清楚
     void beginSeek(qint64 target);

@@ -108,12 +108,22 @@ void MediaRemux::remuxToMp4(const QString &inputPath, const QString &outputPath)
 }
 
 /// @brief 执行 FFmpeg 无损转封装。
+void MediaRemux::remuxToMp4(const QString &videoPath, const QString &audioPath,
+                            const QString &outputPath)
+{
+    remuxToMp4(videoPath, audioPath, QString(), QString(), outputPath);
+}
+
 /// @param videoPath 输入视频文件（通常是 HLS 合并后的 TS）。
 /// @param audioPath 独立音轨路径；为空时只处理视频输入自带的音轨。
+/// @param subtitlePath 独立字幕路径；为空时不生成字幕流。
+/// @param subtitleLanguage MP4 字幕轨语言标签；空时用 und。
 /// @param outputPath 最终 MP4 路径；实际先写同目录 `.mvpremux`。
-/// @note 使用 `-c copy` 不重新编码；成功后仅在目标不存在时改名，绝不覆盖
-///       已有同名 MP4。10 分钟未结束会标记超时并 kill 进程。
+/// @note 视频/音频使用 `-c copy` 不重新编码；字幕转 `mov_text`。
+///       成功后仅在目标不存在时改名，绝不覆盖已有同名 MP4。
+///       10 分钟未结束会标记超时并 kill 进程。
 void MediaRemux::remuxToMp4(const QString &videoPath, const QString &audioPath,
+                            const QString &subtitlePath, const QString &subtitleLanguage,
                             const QString &outputPath)
 {
     if (m_process != nullptr) {
@@ -139,8 +149,14 @@ void MediaRemux::remuxToMp4(const QString &videoPath, const QString &audioPath,
         emit finished(false, outputPath, tr("待合并的音频文件不存在"));
         return;
     }
+    if (!subtitlePath.isEmpty() && !QFileInfo::exists(subtitlePath)) {
+        // 字幕是增强项：文件丢了不能阻断主视频合成，按无字幕继续。
+        MVP_LOG_WARNING(lcMediaRemux) << "字幕输入不存在，按无字幕合成" << subtitlePath;
+    }
 
-    MVP_LOG_INFO(lcMediaRemux) << "开始 FFmpeg 转封装" << videoPath << audioPath << outputPath;
+    const bool useSubtitle = !subtitlePath.isEmpty() && QFileInfo::exists(subtitlePath);
+    MVP_LOG_INFO(lcMediaRemux) << "开始 FFmpeg 转封装" << videoPath << audioPath
+                               << (useSubtitle ? subtitlePath : QString()) << outputPath;
     QDir().mkpath(QFileInfo(outputPath).absolutePath());
     // 先写临时文件，成功后只在目标不存在时改名，绝不覆盖已有的同名 MP4。
     m_tempPath = outputPath + QStringLiteral(".mvpremux");
@@ -228,16 +244,31 @@ void MediaRemux::remuxToMp4(const QString &videoPath, const QString &audioPath,
         QStringLiteral("-loglevel"), QStringLiteral("error"),
         QStringLiteral("-i"), videoPath,
     };
+    int nextInput = 1;
     if (!audioPath.isEmpty()) {
         arguments << QStringLiteral("-i") << audioPath
                   << QStringLiteral("-map") << QStringLiteral("0:v:0?")
                   << QStringLiteral("-map") << QStringLiteral("1:a:0?");
+        nextInput = 2;
     } else {
         arguments << QStringLiteral("-map") << QStringLiteral("0:v:0?")
                   << QStringLiteral("-map") << QStringLiteral("0:a:0?");
     }
-    arguments << QStringLiteral("-c") << QStringLiteral("copy")
-              << QStringLiteral("-movflags") << QStringLiteral("+faststart")
+    if (useSubtitle) {
+        arguments << QStringLiteral("-i") << subtitlePath
+                  << QStringLiteral("-map")
+                  << QStringLiteral("%1:s:0?").arg(nextInput);
+    }
+    arguments << QStringLiteral("-c") << QStringLiteral("copy");
+    if (useSubtitle) {
+        // 音视频保持 copy；只把字幕转成 MP4 通用的 mov_text 软字幕轨。
+        arguments << QStringLiteral("-c:s") << QStringLiteral("mov_text")
+                  << QStringLiteral("-metadata:s:s:0")
+                  << QStringLiteral("language=%1").arg(
+                         subtitleLanguage.isEmpty() ? QStringLiteral("und")
+                                                    : subtitleLanguage);
+    }
+    arguments << QStringLiteral("-movflags") << QStringLiteral("+faststart")
               << QStringLiteral("-f") << QStringLiteral("mp4")
               << m_tempPath;
     m_process->start(ffmpeg, arguments);

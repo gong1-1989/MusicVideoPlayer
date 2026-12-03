@@ -87,9 +87,11 @@ signals:
     void completed(const QString &requestId, const MediaItem &item,
                    const QString &cachePath);
     /// TracksOnly 请求的终态：两轨已完整写入 media-cache，调用方自行合成。
+    /// subtitlePath 可空；language/name 仅用于 MP4 字幕轨元数据。
     void tracksReady(const QString &requestId, const MediaItem &item,
                      const QString &videoPath, const QString &audioPath,
-                     bool hasAudio);
+                     bool hasAudio, const QString &subtitlePath,
+                     const QString &subtitleLanguage, const QString &subtitleName);
     void failed(const QString &requestId, const MediaItem &item,
                 const QString &message);
     void snapshotUnsupported(const QString &requestId, const MediaItem &item,

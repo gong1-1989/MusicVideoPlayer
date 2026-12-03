@@ -151,6 +151,12 @@ QJsonObject DownloadJob::toJson() const
     if (!cacheAudioPath.isEmpty())
         object.insert(QStringLiteral("cacheAudioPath"), cacheAudioPath);
     object.insert(QStringLiteral("cacheHasAudio"), cacheHasAudio);
+    if (!cacheSubtitlePath.isEmpty())
+        object.insert(QStringLiteral("cacheSubtitlePath"), cacheSubtitlePath);
+    if (!cacheSubtitleLanguage.isEmpty())
+        object.insert(QStringLiteral("cacheSubtitleLanguage"), cacheSubtitleLanguage);
+    if (!cacheSubtitleName.isEmpty())
+        object.insert(QStringLiteral("cacheSubtitleName"), cacheSubtitleName);
     if (!cleanupCachePath.isEmpty())
         object.insert(QStringLiteral("cleanupCachePath"), cleanupCachePath);
     object.insert(QStringLiteral("cleanupMediaAndLyrics"), cleanupMediaAndLyrics);
@@ -249,6 +255,12 @@ bool DownloadJob::fromJson(const QJsonObject &object, DownloadJob *job, QString 
         object.value(QStringLiteral("cacheAudioPath")).toString();
     parsed.cacheHasAudio =
         object.value(QStringLiteral("cacheHasAudio")).toBool(false);
+    parsed.cacheSubtitlePath =
+        object.value(QStringLiteral("cacheSubtitlePath")).toString();
+    parsed.cacheSubtitleLanguage =
+        object.value(QStringLiteral("cacheSubtitleLanguage")).toString();
+    parsed.cacheSubtitleName =
+        object.value(QStringLiteral("cacheSubtitleName")).toString();
     parsed.cleanupCachePath =
         object.value(QStringLiteral("cleanupCachePath")).toString();
     parsed.cleanupMediaAndLyrics =

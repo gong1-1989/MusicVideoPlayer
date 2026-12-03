@@ -194,6 +194,19 @@ PlaybackUiController::PlaybackUiController(PlaybackController *player,
 
     connect(m_ui.mode, &QPushButton::clicked, this, &PlaybackUiController::modePressed);
 
+    // 字幕开关：只有当前 MP4 真带软字幕轨时才可点；无字幕时置灰，
+    // 避免用户以为“按钮没反应”是功能坏了。
+    if (m_ui.subtitle != nullptr) {
+        m_ui.subtitle->setCheckable(true);
+        connect(m_ui.subtitle, &QPushButton::clicked, this, [this](bool checked) {
+            m_player->setSubtitlesEnabled(checked);
+            refreshSubtitleButton();
+        });
+        connect(m_player, &PlaybackController::subtitleAvailabilityChanged, this,
+                [this](bool, int) { refreshSubtitleButton(); });
+        refreshSubtitleButton();
+    }
+
     // 音量：滑块是唯一入口；播放器音量变化时反向同步滑块，保证快捷键、
     // 启动恢复和设置写回都不会让滑块停在旧数值。
     connect(m_ui.volume, &QSlider::valueChanged,
@@ -329,6 +342,11 @@ void PlaybackUiController::clear()
     m_ui.progress->setValue(0);
     m_ui.time->setText(QStringLiteral("00:00 / 00:00"));
     m_lyrics->clear();
+    // 条目被删除后可能还来不及收到 tracksChanged，字幕开关先按无轨置灰。
+    if (m_ui.subtitle != nullptr) {
+        m_ui.subtitle->setEnabled(false);
+        m_ui.subtitle->setChecked(false);
+    }
 }
 
 /// @brief 相对当前位置快进/快退指定秒数。
@@ -718,6 +736,27 @@ void PlaybackUiController::refreshSpeedButton()
         bool ok = false;
         const qreal rate = action->data().toDouble(&ok);
         action->setChecked(ok && qAbs(rate - m_preferredRate) < 0.001);
+    }
+}
+
+/// @brief 刷新字幕开关的可用状态与按下态。
+/// @note 没有软字幕轨时禁用；有关闭状态不看“用户开关”而看播放器实际
+///       活动轨，避免播放器因换源把轨清成 -1 后按钮仍显示按下。
+void PlaybackUiController::refreshSubtitleButton()
+{
+    if (m_ui.subtitle == nullptr)
+        return;
+    const int count = m_player->subtitleTrackCount();
+    const bool available = count > 0;
+    const bool active = available && m_player->mediaPlayer()->activeSubtitleTrack() >= 0;
+    m_ui.subtitle->setEnabled(available);
+    m_ui.subtitle->setChecked(active);
+    if (available) {
+        m_ui.subtitle->setToolTip(
+            active ? tr("字幕已开启（%1 条轨道）").arg(count)
+                   : tr("字幕已关闭（%1 条轨道）").arg(count));
+    } else {
+        m_ui.subtitle->setToolTip(tr("当前文件没有字幕轨"));
     }
 }
 
