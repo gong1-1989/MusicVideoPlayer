@@ -1067,7 +1067,6 @@ private slots:
     void sourceProbeLiveVideoSearch();
     void sourceProbeLiveMusicSearch();
     void sourceProbeLiveSubsonicStreamTemplate();
-    void sourceProbeLiveRadioBrowserSearch();
     void sourceProbeLiveWebFallback();
     void sourceProbeWebFallbackForMaccmsSite();
     void sourceProbeMusicDoesNotBecomeWebVideo();
@@ -1369,7 +1368,7 @@ void CoreLogicTest::mediaItemJsonRoundTrip()
 
 void CoreLogicTest::audioStreamScopeLabelsAndRoundTrip()
 {
-    // 字段名是唯一可靠信号：iTunes 的 previewUrl 只能当试听，Radio Browser 的
+    // 字段名是唯一可靠信号：iTunes 的 previewUrl 只能当试听，自定义电台源的
     // url_resolved 是电台流；Audius 的 stream.url 是完整曲目，不应误标。
     QCOMPARE(inferStreamScope(QStringLiteral("previewUrl")), QStringLiteral("preview"));
     QCOMPARE(inferStreamScope(QStringLiteral("url_resolved")), QStringLiteral("radio"));
@@ -2025,9 +2024,9 @@ void CoreLogicTest::sourceRegistryKeepsLongTermSeedsOnly()
     SourceRegistry registry;
     QVERIFY2(registry.load(), qPrintable(registry.lastError()));
 
-    // 三个长期可用源默认启用；复核补入的候选是受保护的内置源但默认关闭。
+    // 四个长期可用的内置源默认启用；试听源和网页影视候选是受保护的内置源但默认关闭。
     const QStringList keptIds = {QStringLiteral("netease"), QStringLiteral("web_dmxq"),
-                                 QStringLiteral("audius")};
+                                 QStringLiteral("audius"), QStringLiteral("ccmixter")};
     for (const QString &id : keptIds) {
         const SourceConfig config = registry.sourceById(id);
         QVERIFY2(!config.id.isEmpty(), qPrintable(id));
@@ -2035,28 +2034,49 @@ void CoreLogicTest::sourceRegistryKeepsLongTermSeedsOnly()
         QVERIFY2(config.builtin, qPrintable(id));
         QVERIFY2(config.isValid(), qPrintable(config.validationError()));
     }
-    // 2026-11-29 复核补入的候选：内置、默认关闭、配置有效。
+
+    // ccMixter 的完整曲目直链有防盗链，必须保留 Referer/Origin；空文件条目要跳过。
+    const SourceConfig ccmixter = registry.sourceById(QStringLiteral("ccmixter"));
+    QCOMPARE(ccmixter.headers.value(QStringLiteral("Referer")),
+             QStringLiteral("https://ccmixter.org/"));
+    QCOMPARE(ccmixter.headers.value(QStringLiteral("Origin")),
+             QStringLiteral("https://ccmixter.org"));
+    QVERIFY(!ccmixter.skipIf.isEmpty());
+    // Audius 必须过滤 gated/下架/无流权限曲目，避免把不可播放结果当完整曲目。
+    const SourceConfig audius = registry.sourceById(QStringLiteral("audius"));
+    QVERIFY(!audius.skipIf.isEmpty());
+    const QJsonArray audiusSkip = audius.skipIf.value(QStringLiteral("any")).toArray();
+    bool hasGatedRule = false;
+    for (const QJsonValue &entry : audiusSkip) {
+        const QJsonObject rule = entry.toObject();
+        if (rule.value(QStringLiteral("path")).toString() == QLatin1String("is_stream_gated")) {
+            hasGatedRule = true;
+            break;
+        }
+    }
+    QVERIFY(hasGatedRule);
+    // 试听源和网页影视候选：内置、默认关闭、配置有效。
     for (const QString &id : {QStringLiteral("web_360zy"), QStringLiteral("web_lzizy5"),
-                              QStringLiteral("itunes"), QStringLiteral("ccmixter"),
-                              QStringLiteral("radio_browser"),
-                              QStringLiteral("radio_browser_bytag")}) {
+                              QStringLiteral("itunes")}) {
         const SourceConfig config = registry.sourceById(id);
         QVERIFY2(!config.id.isEmpty(), qPrintable(id));
         QVERIFY2(!config.enabled, qPrintable(id));
         QVERIFY2(config.builtin, qPrintable(id));
         QVERIFY2(config.isValid(), qPrintable(config.validationError()));
     }
-    QCOMPARE(registry.sources().size(), 21);
-    // 21 个种子都必须是有效配置，避免把拼错的字段带进内置源。
+    QCOMPARE(registry.sources().size(), 19);
+    // 19 个种子都必须是有效配置，避免把拼错的字段带进内置源。
     for (const SourceConfig &seed : registry.sources()) {
         QVERIFY2(seed.builtin, qPrintable(seed.id));
         QVERIFY2(seed.isValid(), qPrintable(seed.id + QLatin1String(": ")
                                             + seed.validationError()));
     }
 
-    // 旧示例/试验源不再作为种子，也不能通过 upsert 重新加回来。
+    // 电台源已从内置列表移除，也不能通过 upsert 重新加回来。
     for (const QString &retired : {QStringLiteral("web_studioslob"),
-                                   QStringLiteral("movie_example")}) {
+                                   QStringLiteral("movie_example"),
+                                   QStringLiteral("radio_browser"),
+                                   QStringLiteral("radio_browser_bytag")}) {
         QVERIFY2(registry.sourceById(retired).id.isEmpty(), qPrintable(retired));
     }
 
@@ -2279,21 +2299,25 @@ void CoreLogicTest::sourceProbeVideoPathsAreSearchable()
 void CoreLogicTest::sourceProbeMusicPathsAreSearchable()
 {
     const QStringList paths = SourceProbe::defaultPaths(MediaType::Music);
-    // 真实音乐节点验证表明：iTunes、Audius、ccMixter、Radio Browser 可匿名搜索；
-    // Subsonic/Navidrome 能搜索但只返回 id；Funkwhale/Jellyfin/Ampache 需要凭据。
-    QVERIFY(paths.size() >= 16);
+    // 2026-12-03 复核后只保留可按关键词搜索、且有 http(s) 播放/下载直链的曲目接口；
+    // 电台、Funkwhale 专辑/艺术家、WordPress 文章搜索不再进入默认候选。
+    QVERIFY(paths.size() >= 11);
     for (const QString &path : paths) {
         QVERIFY2(path.contains(QStringLiteral("{keyword}")),
                  qPrintable(QStringLiteral("音乐探测路径必须带关键词占位符：") + path));
     }
     QVERIFY(paths.contains(QStringLiteral("/rest/search3?query={keyword}&songCount={limit}&f=json")));
     QVERIFY(paths.contains(QStringLiteral("/api/v1/tracks/?q={keyword}&page_size={limit}")));
-    QVERIFY(paths.contains(QStringLiteral("/json/stations/search?name={keyword}&limit={limit}")));
-    QVERIFY(paths.contains(QStringLiteral("/json/stations/byname/{keyword}?limit={limit}")));
+    QVERIFY(paths.contains(QStringLiteral("/v1/tracks/search?query={keyword}&app_name=MVP&limit={limit}")));
     QVERIFY(paths.contains(QStringLiteral("/api/query?f=json&search={keyword}&limit={limit}")));
     QVERIFY(paths.contains(QStringLiteral("/Items?searchTerm={keyword}&IncludeItemTypes=Audio&Limit={limit}")));
-    QVERIFY(paths.contains(QStringLiteral("/wp-json/wp/v2/search?search={keyword}&per_page={limit}")));
     QVERIFY(paths.contains(QStringLiteral("/search?term={keyword}&media=music&limit={limit}")));
+    for (const QString &path : paths) {
+        QVERIFY2(!path.contains(QStringLiteral("json/stations")),
+                 qPrintable(QStringLiteral("电台源已移除：") + path));
+        QVERIFY2(!path.contains(QStringLiteral("wp-json")),
+                 qPrintable(QStringLiteral("无音频直链的文章搜索不应进入默认候选：") + path));
+    }
     // 不能把影视的 wd 参数混进音乐默认路径，否则音乐试搜会永远拿不到结果。
     for (const QString &path : paths)
         QVERIFY2(!path.contains(QStringLiteral("wd=")),
@@ -2385,37 +2409,6 @@ void CoreLogicTest::sourceProbeLiveSubsonicStreamTemplate()
              qPrintable(QStringLiteral("Subsonic 模板不是 /rest/stream：") + stream));
     QVERIFY2(stream.contains(QStringLiteral("u=demo")) && stream.contains(QStringLiteral("p=demo")),
              qPrintable(QStringLiteral("Subsonic 模板没有带上认证参数：") + stream));
-    QVERIFY(result.sampleCount > 0);
-}
-
-void CoreLogicTest::sourceProbeLiveRadioBrowserSearch()
-{
-    // 真实网络验证默认跳过；用
-    // MVP_LIVE_PROBE=1 mvp_tests sourceProbeLiveRadioBrowserSearch 手动执行。
-    // 这个测试专门覆盖“根数组 + 无 .mp3 后缀的 url_resolved”这条真实分支。
-    if (!qEnvironmentVariableIsSet("MVP_LIVE_PROBE"))
-        QSKIP("设置 MVP_LIVE_PROBE=1 才会访问真实 Radio Browser");
-
-    qRegisterMetaType<SourceProbe::Result>("SourceProbe::Result");
-    HttpClient http;
-    SourceProbe::Prober prober(&http);
-    QSignalSpy finished(&prober, &SourceProbe::Prober::finished);
-    QVERIFY(finished.isValid());
-
-    prober.start(QUrl(QStringLiteral("https://de1.api.radio-browser.info")),
-                 MediaType::Music, {}, false);
-    QVERIFY2(finished.wait(40000), "Radio Browser 探测在 40 秒内没有返回");
-
-    const SourceProbe::Result result =
-        qvariant_cast<SourceProbe::Result>(finished.at(0).at(0));
-    QVERIFY2(result.ok, qPrintable(QStringLiteral("Radio Browser 探测失败：") + result.error));
-    QVERIFY(result.mediaType == MediaType::Music);
-    QVERIFY2(result.config.urlTemplate.contains(QStringLiteral("/json/stations/search")),
-             qPrintable(QStringLiteral("保存的地址不是 Radio Browser 搜索：")
-                        + result.config.urlTemplate));
-    QCOMPARE(result.config.fields.value(QStringLiteral("title")), QStringLiteral("name"));
-    QCOMPARE(result.config.fields.value(QStringLiteral("streamUrl")),
-             QStringLiteral("url_resolved"));
     QVERIFY(result.sampleCount > 0);
 }
 
@@ -2665,7 +2658,7 @@ void CoreLogicTest::sourceProbeKeepsOuterListOverEpisodeArrays()
 
 void CoreLogicTest::sourceProbeAutoCoversBothTypeCandidates()
 {
-    // 影视 10 条 + 音乐 16 条 = 26 条。自动识别上限如果还是 20，
+    // 影视 10 条 + 音乐 11 条 = 21 条。自动识别上限如果还是 20，
     // 后半段候选永远轮不到；这里用本地 404 站点确认两种类型都真的被请求过。
     ProbeSiteServer server([](const QString &target, QByteArray &body,
                               QByteArray &contentType, int &status) {
@@ -2692,16 +2685,15 @@ void CoreLogicTest::sourceProbeAutoCoversBothTypeCandidates()
     const SourceProbe::Result result =
         qvariant_cast<SourceProbe::Result>(finished.at(0).at(0));
     QVERIFY2(!result.ok, "全 404 站点不应探测成功");
-    QVERIFY2(server.targets.size() >= 27,
-             qPrintable(QStringLiteral("自动识别只请求了 %1 次，没有覆盖 26 条候选")
+    QVERIFY2(server.targets.size() >= 22,
+             qPrintable(QStringLiteral("自动识别只请求了 %1 次，没有覆盖 21 条候选")
                         .arg(server.targets.size())));
     bool sawVideo = false;
     bool sawMusic = false;
     for (const QString &target : server.targets) {
         if (target.contains(QStringLiteral("provide/vod")))
             sawVideo = true;
-        if (target.contains(QStringLiteral("/rest/search3"))
-            || target.contains(QStringLiteral("/json/stations/search")))
+        if (target.contains(QStringLiteral("/rest/search3")))
             sawMusic = true;
     }
     QVERIFY2(sawVideo, "自动识别没有请求影视候选");

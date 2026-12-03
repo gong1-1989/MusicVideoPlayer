@@ -330,8 +330,8 @@ void StorageTest::sourceRegistrySeedsAndPersists()
     SourceRegistry registry;
     QVERIFY(registry.load());
     QVERIFY(registry.lastError().isEmpty());
-    // 三个长期可用内置源默认启用；2026-11-29 复核补入的候选默认关闭。
-    QCOMPARE(registry.enabledSources().size(), 3);
+    // 四个长期可用内置源默认启用；试听与网页影视候选默认关闭。
+    QCOMPARE(registry.enabledSources().size(), 4);
     QVERIFY(QFile::exists(registry.storagePath()));
 
     SourceConfig custom;
@@ -374,11 +374,13 @@ void StorageTest::sourceRegistrySeedsAndPersists()
 
 void StorageTest::sourceRegistryRemovesRetiredSeeds()
 {
-    // 模拟旧版本 sources.json：历史示例/试验源仍留在文件里。
+    // 模拟旧版本 sources.json：历史示例/试验源和已移除的电台源仍留在文件里。
     const QString path = StoragePaths::dataFile(QStringLiteral("sources.json"));
     QJsonArray array;
     for (const QString &id : {QStringLiteral("web_studioslob"),
-                              QStringLiteral("movie_example")}) {
+                              QStringLiteral("movie_example"),
+                              QStringLiteral("radio_browser"),
+                              QStringLiteral("radio_browser_bytag")}) {
         QJsonObject object;
         object.insert(QStringLiteral("id"), id);
         object.insert(QStringLiteral("name"), id);
@@ -393,16 +395,18 @@ void StorageTest::sourceRegistryRemovesRetiredSeeds()
     SourceRegistry registry;
     QVERIFY(registry.load());
     for (const QString &id : {QStringLiteral("web_studioslob"),
-                              QStringLiteral("movie_example")}) {
+                              QStringLiteral("movie_example"),
+                              QStringLiteral("radio_browser"),
+                              QStringLiteral("radio_browser_bytag")}) {
         QVERIFY2(registry.sourceById(id).id.isEmpty(), qPrintable(id));
     }
-    // 清掉两条下线源后应只剩预置源本身。
-    QCOMPARE(registry.sources().size(), 21);
+    // 清掉四条下线源后应只剩预置源本身。
+    QCOMPARE(registry.sources().size(), 19);
 
     // 清理结果应回写，下一次启动不再出现旧示例源。
     SourceRegistry reloaded;
     QVERIFY(reloaded.load());
-    QCOMPARE(reloaded.sources().size(), 21);
+    QCOMPARE(reloaded.sources().size(), 19);
 }
 
 void StorageTest::sourceRegistryReloadUsesPrimary()
@@ -430,7 +434,7 @@ void StorageTest::sourceRegistryCorruptFileBacksUp()
     SourceRegistry registry;
     QVERIFY(registry.load());
     QVERIFY(!registry.lastError().isEmpty());
-    QCOMPARE(registry.enabledSources().size(), 3);
+    QCOMPARE(registry.enabledSources().size(), 4);
 
     const QStringList backups =
         QDir(StoragePaths::dataDir())
@@ -458,7 +462,7 @@ void StorageTest::sourceRegistryCorruptBackupIsPreserved()
     SourceRegistry registry;
     QVERIFY(registry.load());
     QVERIFY(registry.lastError().contains(QStringLiteral("备份")));
-    QCOMPARE(registry.enabledSources().size(), 3);
+    QCOMPARE(registry.enabledSources().size(), 4);
 
     const QStringList backups =
         QDir(StoragePaths::dataDir())

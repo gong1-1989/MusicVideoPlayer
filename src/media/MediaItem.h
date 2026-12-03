@@ -81,7 +81,7 @@ inline QString inferQuality(const QString &text, MediaType type)
 
 /// 从接口的 streamUrl 字段映射推断音频内容范围。
 /// 只做保守识别：字段名明确叫 previewUrl 才是试听，
-/// Radio Browser 的 url_resolved 才是电台；其他都按完整曲目处理。
+/// 字段名为 url_resolved 的（用户自定义电台源）才标电台；其他都按完整曲目处理。
 /// 详情接口的字段一并参与判断，避免主接口无直链、详情接口才给试听地址时漏标。
 inline QString inferStreamScope(const QString &streamField,
                                 const QString &detailStreamField = QString())

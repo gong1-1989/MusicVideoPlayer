@@ -32,10 +32,10 @@ constexpr int kBudgetMsMusic = 32000;   // 音乐接口更多，且多数快速 
 constexpr int kBudgetMsAuto = 40000;    // 自动识别（两种类型都试）的时限
 constexpr int kRequestTimeoutMs = 6000; // 单次请求超时
 constexpr int kWebValidationTimeoutMs = 8000; // 网页型影视只做轻量试搜
-// 内置路径影视 10 条、音乐 16 条，首页还可能抓到 /from/xxx/ 等非标准接口。
+// 内置路径影视 10 条、音乐 11 条，首页还可能抓到 /from/xxx/ 等非标准接口。
 // 上限必须给首页线索留出余量，否则后面的内置路径根本没机会被尝试。
 constexpr int kMaxAttempts = 16;
-// 自动识别要覆盖影视 10 + 音乐 16 条，不能再用 20 次把后 6 条截掉。
+// 自动识别要覆盖影视 10 + 音乐 11 条，仍留足首页线索和自定义路径的余量。
 constexpr int kMaxAttemptsAuto = 30;
 // 候选列表里的网页型试搜标记；不是真实 URL，只用来在候选顺序中占位。
 constexpr const char *kWebFallbackMarker = "__MVP_MACCM_WEB__";
@@ -124,14 +124,6 @@ QString appendProbeQuery(QString location, MediaType type)
             QRegularExpression::CaseInsensitiveOption);
         if (re.match(location).hasMatch())
             location.replace(re, QStringLiteral("\\1\\2={keyword}"));
-
-        // Radio Browser 的 byname/bytag 把关键词放在路径里，不替换就只能丢掉。
-        if (music) {
-            QRegularExpression pathRe(
-                QStringLiteral("(/json/stations/(?:byname|bytag)/)([^/?#]+)"),
-                QRegularExpression::CaseInsensitiveOption);
-            location.replace(pathRe, QStringLiteral("\\1{keyword}"));
-        }
     }
 
     if (!music) {
@@ -174,16 +166,13 @@ QString appendProbeQuery(QString location, MediaType type)
             add(QStringLiteral("f=json"));
         return location;
     }
-    if (lower.contains(QLatin1String("/json/stations/search"))) {
-        if (!has(QStringLiteral("name")))
-            add(QStringLiteral("name={keyword}"));
-        if (!has(QStringLiteral("limit")))
-            add(QStringLiteral("limit={limit}"));
-        if (!has(QStringLiteral("hidebroken")))
-            add(QStringLiteral("hidebroken=true"));
-        return location;
-    }
-    if (lower.contains(QLatin1String("/json/stations/byname/"))) {
+    if (lower.contains(QLatin1String("/v1/tracks/search"))) {
+        // Audius 的搜索接口用 query 而不是 q；app_name 是匿名调用必需的标识，
+        // 缺了会返回 400，探测会误判成“接口不可用”。
+        if (!has(QStringLiteral("query")))
+            add(QStringLiteral("query={keyword}"));
+        if (!has(QStringLiteral("app_name")))
+            add(QStringLiteral("app_name=MVP"));
         if (!has(QStringLiteral("limit")))
             add(QStringLiteral("limit={limit}"));
         return location;
@@ -300,7 +289,7 @@ bool looksLikeApiPath(const QString &path)
            || lower.contains(QLatin1String("api.php"))
            || lower.contains(QLatin1String("/rest/"))
            || lower.contains(QLatin1String("/wp-json/"))
-           || lower.contains(QLatin1String("/json/stations/"))
+           || lower.contains(QLatin1String("/v1/tracks/search"))
            || lower.contains(QLatin1String("/api/v1/"))
            || lower.contains(QLatin1String("/api/v2/"))
            || lower.contains(QLatin1String("/api/query"))
@@ -322,9 +311,8 @@ QStringList extractHomeApiHints(const QString &html)
                        "|/inc/api(?:_mac10|_mac_m3u8)?\\.php"
                        "|/index\\.php/ajax/data"
                        "|/rest/search(?:2|3)?"
+                       "|/v1/tracks/search"
                        "|/api/v(?:1|2)/(?:tracks|albums|artists)"
-                       "|/json/stations/search"
-                       "|/wp-json/wp/v2/search"
                        "|/api/query"
                        "|/api/search"
                        "|/Items)"),
@@ -882,24 +870,21 @@ QStringList defaultPaths(MediaType mediaType)
                 QStringLiteral("/api.php/provide/vod?ac=detail&wd={keyword}"),
                 QStringLiteral("/api.php/provide/vod/?wd={keyword}")};
     }
-    // 音乐：基于 150 个真实节点/10 轮验证，真正可搜索且有直链的只有
-    // iTunes、Audius、ccMixter、Radio Browser 这几族；Subsonic/Navidrome
-    // 能搜索但只返回 id，需要额外生成 /rest/stream 模板；Funkwhale、
-    // Jellyfin、Ampache 匿名接口普遍 401/404，仍保留路径供带凭据的用户使用。
+    // 音乐：2026-12-03 复核后，内置路径只保留“能按关键词搜索、又能拿到 http(s) 播放/下载直链”
+    // 的曲目接口：iTunes（试听）、Audius（完整曲目）、ccMixter（完整曲目）、
+    // Subsonic/Navidrome（需凭据，生成 /rest/stream 模板）、Jellyfin（需 API key）。
+    // 电台源已移除：电台流不是单曲，不能按歌名定位，且会污染“完整内容”筛选。
+    // Funkwhale 匿名接口普遍 401/404，WordPress 搜索没有音频直链，保留通用兜底路径
+    // 供用户手动填写，但不再作为默认候选大量试错。
     // 每条都必须带 {keyword}，否则“能列目录”会被误判成“能搜索”。
     return {QStringLiteral("/search?term={keyword}&media=music&limit={limit}"),
             QStringLiteral("/rest/search3?query={keyword}&songCount={limit}&f=json"),
             QStringLiteral("/rest/search2?query={keyword}&songCount={limit}&f=json"),
             QStringLiteral("/rest/search?query={keyword}&songCount={limit}&f=json"),
             QStringLiteral("/api/v1/tracks/?q={keyword}&page_size={limit}"),
-            QStringLiteral("/api/v1/albums/?q={keyword}&page_size={limit}"),
-            QStringLiteral("/api/v1/artists/?q={keyword}&page_size={limit}"),
-            QStringLiteral("/api/v2/albums?q={keyword}"),
-            QStringLiteral("/json/stations/search?name={keyword}&limit={limit}"),
-            QStringLiteral("/json/stations/byname/{keyword}?limit={limit}"),
+            QStringLiteral("/v1/tracks/search?query={keyword}&app_name=MVP&limit={limit}"),
             QStringLiteral("/api/query?f=json&search={keyword}&limit={limit}"),
             QStringLiteral("/Items?searchTerm={keyword}&IncludeItemTypes=Audio&Limit={limit}"),
-            QStringLiteral("/wp-json/wp/v2/search?search={keyword}&per_page={limit}"),
             QStringLiteral("/api/search?q={keyword}&limit={limit}"),
             QStringLiteral("/search?q={keyword}&limit={limit}"),
             QStringLiteral("/ajax/search?keyword={keyword}&limit={limit}")};
@@ -1263,7 +1248,7 @@ void Prober::probeNextCandidate()
     }
     const MediaType candidateType = m_candidateTypes.value(candidateIndex, m_type);
     // 音乐真实验证用的是 love/jazz，而不是中文“音乐/歌曲”：
-    // 国际音乐 API（iTunes/Audius/ccMixter/Radio Browser）对英文基准词更稳定，
+    // 国际音乐 API（iTunes/Audius/ccMixter）对英文基准词更稳定，
     // 中文曲库（网易云/QQ/酷狗）也普遍能返回 love 的结果。
     const QString keyword = candidateType == MediaType::Video ? tr("电影") : QStringLiteral("love");
     const QString probeUrl = renderUrl(tpl, keyword, 10);
@@ -1745,7 +1730,7 @@ QString Prober::diagnoseFailure() const
                   "可以先保存为网页型影视源，再在源管理里点“测试”确认");
     if (m_notJson > 0 && m_notFound == 0)
         return music
-            ? tr("地址能访问但返回网页/播放器（%1 次），不是音乐 JSON 接口：请直接填 API 地址，例如 /rest/search3?f=json、/api/v1/tracks/?q=、/json/stations/search?name=")
+            ? tr("地址能访问但返回网页/播放器（%1 次），不是音乐 JSON 接口：请直接填 API 地址，例如 /rest/search3?f=json、/v1/tracks/search?query=...&app_name=MVP、/api/query?f=json&search=")
                   .arg(m_notJson)
             : tr("地址能访问但返回的是网页（%1 次），不是 JSON 接口：请直接填接口地址，例如 https://域名/api.php/provide/vod/")
                   .arg(m_notJson);

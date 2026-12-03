@@ -88,7 +88,7 @@ $env:PATH = 'D:\Qt\6.10.1\mingw_64\bin;' + $env:PATH
 
 `Data/sources.json` 是配置驱动的源列表：
 
-- 预置源以 `Data/sources.json` 中的实际列表为准，包含网易云音乐、大米星球、Audius 音乐，以及 360、百度、豪华、红牛、最大、无尽、金鹰备用、量子备用等网页影视源；`itunes`、`ccmixter`、`radio_browser`、`radio_browser_bytag` 作为默认关闭的音乐候选源保留。旧版 `web_studioslob`、`movie_example` 会在加载时自动清理。
+- 预置源以 `Data/sources.json` 中的实际列表为准，包含网易云音乐、大米星球、Audius 音乐、ccMixter 音乐，以及 360、百度、豪华、红牛、最大、无尽、金鹰备用、量子备用等网页影视源；`itunes` 作为默认关闭的试听候选保留。Radio Browser 电台源已移除，旧配置中的 `radio_browser`、`radio_browser_bytag` 会在加载时自动清理；旧版 `web_studioslob`、`movie_example` 同样自动清理。
 - `kind=config`：HTTP 接口，按 `itemsPath` / `fields` 取字段，可选 `detailUrl` 做二次解析
 - `kind=builtin`：内置解析器（当前为 maccms 网页源）
 - `kind=external`：调用本机外部程序，默认关闭，需要显式开启

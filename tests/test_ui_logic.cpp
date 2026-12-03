@@ -1496,12 +1496,12 @@ void UiLogicTest::sourceManagerOnlyKeepsCoreControls()
     QVERIFY2(registry.load(), qPrintable(registry.lastError()));
     SourceManagerDialog dialog(&registry, nullptr, true);
 
-    // 列表按媒体类型分成两列：音乐源 3 个（其余候选默认关闭仍在内置里）。
+    // 列表按媒体类型分成两列：音乐源 4 个（网易云、Audius、ccMixter 默认启用，iTunes 试听关闭）。
     QListWidget *music = dialog.findChild<QListWidget *>(QStringLiteral("list_music"));
     QListWidget *video = dialog.findChild<QListWidget *>(QStringLiteral("list_video"));
     QVERIFY(music != nullptr);
     QVERIFY(video != nullptr);
-    QCOMPARE(music->count(), 6);
+    QCOMPARE(music->count(), 4);
     QCOMPARE(video->count(), 15);
     // 内置源提示只展示 ID 与类型，不能把内部地址以明文暴露给用户。
     for (QListWidget *list : {music, video}) {

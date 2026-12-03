@@ -7,6 +7,8 @@
 - 代码：`src/net/SourceProbe.cpp`、`src/net/SourceProbe.h`
 - 规则表：`docs/source-probe/探查规则表.md`
 
+> **2026-12-03 状态说明**：本报告第 1–10 节保留 2026-11-23 的采集与验证记录，其中 Radio Browser 电台行已不再是当前内置源或默认探测路径。现行规则以 `探查规则表.md` 为准：音乐默认路径 11 条，内置音乐种子为网易云、Audius、ccMixter（默认启用）和 iTunes（试听，默认关闭）；`radio_browser`、`radio_browser_bytag` 会在旧 `sources.json` 加载时自动清理。
+
 ## 1. 口径
 
 与影视探查保持一致：一个“节点”是一条接口 URL，不是站点首页；同一站点不同接口路径算不同节点。共 10 轮、每轮 15 个，合计 150 个候选。候选里既有带 `{keyword}` 的搜索接口，也有 AzuraCast/Xiph/网页入口这类 catalog-only、XML 或 HTML 节点，用来验证“能不能搜”而不是只验证“能不能列目录”。
@@ -154,38 +156,33 @@
 
 ### 8.1 内置路径
 
-`defaultPaths(Music)` 从旧 5 条改为 16 条，全部带 `{keyword}`：
+2026-12-03 复核后，`defaultPaths(Music)` 从 16 条收敛为 11 条，全部带 `{keyword}`，只保留能按关键词搜索并最终拿到 http(s) 播放/下载直链的曲目接口：
 
 1. iTunes `/search?term={keyword}&media=music&limit={limit}`
-2. Subsonic `/rest/search3?...&f=json`
+2. Subsonic `/rest/search3?query=...&songCount=...&f=json`
 3. Subsonic `/rest/search2?...&f=json`
 4. Subsonic `/rest/search?...&f=json`
-5. Funkwhale `/api/v1/tracks/?q=...`
-6. Funkwhale `/api/v1/albums/?q=...`
-7. Funkwhale `/api/v1/artists/?q=...`
-8. Funkwhale `/api/v2/albums?q=...`
-9. Radio Browser `/json/stations/search?name=...`
-10. Radio Browser `/json/stations/byname/{keyword}`
-11. ccMixter `/api/query?f=json&search=...`
-12. Jellyfin `/Items?searchTerm=...&IncludeItemTypes=Audio`
-13. WordPress `/wp-json/wp/v2/search?search=...`
-14. 通用 `/api/search?q=...`
-15. 通用 `/search?q=...`
-16. 通用 `/ajax/search?keyword=...`
+5. Funkwhale `/api/v1/tracks/?q=...&page_size=...`
+6. Audius `/v1/tracks/search?query=...&app_name=MVP&limit=...`
+7. ccMixter `/api/query?f=json&search=...&limit=...`
+8. Jellyfin `/Items?searchTerm=...&IncludeItemTypes=Audio&Limit=...`
+9. 通用 `/api/search?q=...`
+10. 通用 `/search?q=...`
+11. 通用 `/ajax/search?keyword=...`
 
-旧音乐路径里的 `/wp-json/wp/v2/posts` 和影视 `wd` 参数被移除；音乐不再使用 `wd`。
+移出默认探测的有：Radio Browser `/json/stations/search` 与 `/json/stations/byname`（电台流不是单曲）、Funkwhale albums/artists 与 v2 albums（无曲目直链）、WordPress `/wp-json/wp/v2/search`（无音频直链）。旧音乐路径里的 `/wp-json/wp/v2/posts` 和影视 `wd` 参数保持移除；音乐不再使用 `wd`。
 
 ### 8.2 关键词参数
 
 `appendProbeQuery` 按音乐接口族补参数：
 
 - Subsonic：`query`、`songCount`、`f=json`；`f=xml` 强制改 `f=json`；
-- Radio Browser：`name`、`limit`、`hidebroken=true`；
+- Audius：`query`、`app_name=MVP`、`limit`；`app_name` 缺失会 400；
 - ccMixter：`f=json`、`search`、`limit`；
 - Funkwhale：`q`、`page_size`；
 - Jellyfin：`searchTerm`、`IncludeItemTypes=Audio`、`Limit`；
-- WordPress：`search`、`per_page`；
 - 通用：`q`；已有 `term/search/query/keyword` 时不再补 `q`，避免 iTunes 同时收到 `term` 和 `q`。
+- 电台 `json/stations/*` 的 `name/hidebroken` 补全规则已删除；旧内置源由 `SourceRegistry::isRetiredSeedId` 清理。
 
 ### 8.3 字段识别
 
@@ -196,7 +193,7 @@
 - `album.name`、`artists[0].name`（Navidrome/网易云）
 - `group[0].songname`（酷狗）
 
-标题匹配先顶层精确、再嵌套包含；`name` 不会再被 `artists[0].name` 抢先。播放字段增加 `url_resolved`、`stream.url`、`previewUrl`、`download_url`、`listen_url` 识别，但音乐只接受 http(s) 直链。同一对象同时有 `url` 和 `url_resolved` 时优先 `url_resolved`；电台的 `url` 可能只是跳转地址。真实 Radio Browser 样本里部分流是 `.m3u8`，用户已选音乐时不能仅凭 HLS 后缀改判影视，避免把电台源存成视频源。
+标题匹配先顶层精确、再嵌套包含；`name` 不会再被 `artists[0].name` 抢先。播放字段增加 `url_resolved`、`stream.url`、`previewUrl`、`download_url`、`listen_url` 识别，但音乐只接受 http(s) 直链。同一对象同时有 `url` 和 `url_resolved` 时优先 `url_resolved`；用户自定义电台的 `url` 可能只是跳转地址。历史 Radio Browser 样本里部分流是 `.m3u8`，用户已选音乐时不能仅凭 HLS 后缀改判影视，避免把电台源存成视频源。
 
 ### 8.4 Subsonic id→stream 模板
 
@@ -218,9 +215,11 @@
 
 ### 8.6 内置源与凭据边界
 
-- 不把 150 个候选节点全量写进 `SourceRegistry`；只保留 4 个公开可验证候选：iTunes、Audius、Radio Browser、ccMixter。
-- 这 4 个候选全部 `enabled=false`，且 `builtin=false`，作为可选模板，不默认启用，也不阻止用户删除。
-- 2026-11-29 重新复核：iTunes、ccMixter、Radio Browser（搜索 + 按标签）仍可匿名搜索并给出可请求直链，已作为 `builtin=true`、`enabled=false` 的候选写入 `SourceRegistry` 种子；`radio_browser` 的按名称与 `hidebroken` 变体返回同一批电台，未重复内置。
+- 不把 150 个候选节点全量写进 `SourceRegistry`；2026-12-03 当前只保留 4 个内置音乐种子：网易云、Audius、ccMixter、iTunes。
+- 网易云、Audius、ccMixter 默认启用；iTunes 只有 `previewUrl` 试听片段，默认关闭。
+- Radio Browser（搜索 + 按标签）已于 2026-12-03 移除，不再作为内置源；旧 `sources.json` 中的 `radio_browser`、`radio_browser_bytag` 会在加载时自动删除并回写。
+- ccMixter 改为默认启用，并补 `Referer: https://ccmixter.org/`、`Origin: https://ccmixter.org`；`files[0].download_url` 为空时跳过该条。原因是下载直链有防盗链校验，空文件条目不能播放。
+- Audius 的 `skipIf` 扩展为 `is_streamable=false`、`is_stream_gated=true`、`is_available=false`、`access.stream=false` 任一命中即跳过，避免 NFT/权限受限或下架曲目被当成可播放结果。
 - 认证类音乐源（Subsonic/Navidrome、Jellyfin、Ampache）默认不进种子；需要凭据时由用户自己建源并填 Cookie/Authorization 等头。
 - `music-nodes.json` 里的公开 demo 账号已脱敏为 `{user}` / `{password}` 占位；真实测试凭据只留在 `probe_music_nodes.ps1` 的测试表，不写进正式配置。
 - `HttpClient::redactUrl` 增加对 Subsonic 单字母参数 `u/p/t/s` 和 URL userInfo 的脱敏，避免日志再次泄漏账号或 token。
@@ -230,7 +229,7 @@
 `previewOnly` 只表示“本次运行临时条目、不写播放列表”，不再借它表示音频内容范围。新增 `MediaItem.streamScope`：
 
 - `preview`：字段名为 `previewUrl`，如 iTunes，列表显示“试听”；
-- `radio`：字段名为 `url_resolved`，如 Radio Browser，列表显示“电台”；
+- `radio`：字段名为 `url_resolved`，仅用于用户自定义电台源，列表显示“电台”；内置源已不再包含电台；
 - 空：Audius `stream.url`、ccMixter `download_url` 等完整曲目，不强行标“完整”。
 
 该字段随播放列表序列化，重启后仍保留；旧列表没有该字段时按完整曲目处理。
@@ -240,10 +239,10 @@
 | 验证 | 结果 |
 | --- | --- |
 | 单元/集成测试 | CTest 4/4 通过 |
-| 新增回归 | `streamScope` 试听/电台/完整曲目标签与序列化通过；可选种子默认关闭通过 |
+| 新增回归 | `streamScope` 试听/电台/完整曲目标签与序列化通过；内置种子启用/关闭状态通过 |
 | iTunes 真实探测 | 通过：`love` 11 条、`jazz` 10 条，`trackName` / `previewUrl` |
 | Navidrome 真实探测 | 通过：`love` 10 条、`jazz` 1 条，生成 `@.../rest/stream?id={id}`；日志显示 `u=***&p=***` |
-| Radio Browser 真实探测 | 通过：`love` 10 条、`jazz` 10 条，根数组 / `name` / `url_resolved`；`.m3u8` 电台仍识别为音乐 |
+| Radio Browser 真实探测（历史） | 2026-11-23 通过：`love` 10 条、`jazz` 10 条，根数组 / `name` / `url_resolved`；2026-12-03 已移除该内置源 |
 | 构建 | Qt 6.10.1 MinGW Debug 构建通过 |
 | 应用冒烟 | `-platform offscreen` 启动 6 秒仍存活，stderr 为空 |
 
@@ -252,13 +251,29 @@ Navidrome 测试暴露并修复了一个实际缺陷：歌曲对象的 `path` �
 ## 10. 限制与后续
 
 - iTunes `previewUrl` 是试听片段，不是完整曲目；当前只保证“可请求”，不保证时长。
-- 中文音乐 API（网易云/QQ/酷狗）只能列目录，没有可直接播放的授权直链；不内置为可搜索源。
+- 中文音乐 API：网易云可搜索且有完整流；QQ/酷狗只有目录或需会员授权，不内置为完整曲目源。
 - Funkwhale/Jellyfin/Ampache 需要凭据；内置路径只作为“带凭据用户”的候选，不保证匿名可用。
 - XML 不解析；Subsonic 必须 `f=json`。
-- Deezer/Openverse/Mixcloud 本网络不可达，未纳入已验证可用源；后续网络恢复后可重新跑第 1 轮验证。
-- Radio Browser 镜像会变；后续可改为运行时发现 `all.api.radio-browser.info`，避免硬编码 de1/de2。
-- 4 个可选音乐种子是 `builtin=false`，已有用户的 `sources.json` 不会自动补入；需要在源管理里新增或复制模板，避免程序擅自改用户已有配置。
+- Deezer/Openverse/Mixcloud/Internet Archive 在 2026-12-03 本机 15–20 秒超时，未纳入已验证可用源；后续网络恢复后可重新验证。
+- Radio Browser 已移除，不再需要维护镜像列表；用户仍可自行添加电台源，通用 `url_resolved` 与 `streamScope=radio` 保留。
+- 4 个内置音乐种子中，网易云、Audius、ccMixter 默认启用，iTunes 默认关闭；已有用户的 `sources.json` 不会自动补入新种子，但会清理已下线的电台 ID。
 - `streamScope` 只按字段名保守识别；如果用户把试听地址填进普通 `streamUrl`，仍会被当作完整曲目，需要源配置明确使用 `previewUrl`/`url_resolved` 字段。
+
+## 12. 2026-12-03 公开音乐源复核
+
+本轮用用户本机网络直接请求公开接口，结论如下：
+
+| 源 | 结果 | 处置 |
+| --- | --- | --- |
+| Audius `api.audius.co/v1/tracks/search` | HTTP 200，`data` 可搜索；详情 `stream.url` 完整，`is_streamable/access.stream` 为 true | 保留默认启用，补 gated/下架/无流权限过滤 |
+| Audius Discovery `discoveryprovider.audius.co` | HTTP 200，可作为备用发现节点 | 不内置第二份种子，避免重复结果 |
+| ccMixter `ccmixter.org/api/query` | HTTP 200，`files[0].download_url` 指向完整 MP3；带 Referer 下载 8.1 MB 样本成功 | 改为默认启用，补 Referer/Origin 与空直链过滤 |
+| iTunes `itunes.apple.com/search` | HTTP 200，只有 `previewUrl` 试听片段 | 保留默认关闭 |
+| Jamendo demo | HTTP 200 但 `status=failed`、`Invalid Client Id` | 不内置，需用户自己的 client_id |
+| Internet Archive / Openverse / Deezer / Wikimedia / Bandcamp / SoundCloud | 本机 15–20 秒超时 | 未验证，不内置 |
+| Free Music Archive | API 404，新版需 key | 不内置 |
+
+结论：当前可匿名搜索、可播放、可下载的完整曲目公开源实际为网易云、Audius、ccMixter；iTunes 仅试听。没有把未验证源硬加进内置列表。
 
 ## 11. 复现
 

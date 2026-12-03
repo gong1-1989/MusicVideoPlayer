@@ -23,9 +23,10 @@ namespace {
 /// 源配置通常只有几十 KB；限制读取上限，避免误选/损坏文件把内存撑满。
 constexpr qint64 kMaxSourceFileBytes = 16 * 1024 * 1024;
 
-/// 预置源：2026-11-29 对 docs/source-probe 里"已验证可用"的节点重新联网复核后，
-/// 把仍能返回真实结果的源补为内置候选；新补的候选默认不启用，避免一升级就并发打到
-/// 十几个站点。同一站点的主接口与 /from/xxx/ 优化通道返回同一批数据，只保留主接口，
+/// 预置源：2026-12-03 复核后，音乐侧只保留可匿名搜索、可播放、可下载的完整曲目源；
+/// 电台流不是单曲、不能按歌名定位，已从内置源与探测规则中移除。
+/// 新补的候选默认不启用，避免一升级就并发打到十几个站点；已确认长期可用的完整曲目源
+/// 才默认启用。同一站点的主接口与 /from/xxx/ 优化通道返回同一批数据，只保留主接口，
 /// 避免搜索结果重复。
 /// 网易云完全由配置描述，fee 过滤规则也在配置里，用户可自行修改。
 const char *kSeedSources = R"JSON(
@@ -96,7 +97,14 @@ const char *kSeedSources = R"JSON(
       "durationMs": "duration",
       "webUrl": "@https://audius.co/{permalink}"
     },
-    "skipIf": { "any": [ { "path": "is_streamable", "op": "eq", "value": false } ] },
+    "skipIf": {
+      "any": [
+        { "path": "is_streamable", "op": "eq", "value": false },
+        { "path": "is_stream_gated", "op": "eq", "value": true },
+        { "path": "is_available", "op": "eq", "value": false },
+        { "path": "access.stream", "op": "eq", "value": false }
+      ]
+    },
     "detailUrl": "https://api.audius.co/v1/tracks/{id}?app_name=MVP",
     "detailItemsPath": "data",
     "detailFields": { "streamUrl": "stream.url" }
@@ -432,12 +440,16 @@ const char *kSeedSources = R"JSON(
   {
     "id": "ccmixter",
     "name": "ccMixter 音乐",
-    "enabled": false,
+    "enabled": true,
     "builtin": true,
     "mediaType": "music",
     "method": "GET",
     "url": "https://ccmixter.org/api/query?f=json&search={keyword}&limit={limit}",
     "itemsPath": "",
+    "headers": {
+      "Referer": "https://ccmixter.org/",
+      "Origin": "https://ccmixter.org"
+    },
     "fields": {
       "id": "upload_id",
       "title": "upload_name",
@@ -445,58 +457,22 @@ const char *kSeedSources = R"JSON(
       "streamUrl": "files[0].download_url",
       "webUrl": "file_page_url",
       "description": "upload_description_plain"
-    }
-  },
-  {
-    "id": "radio_browser",
-    "name": "Radio Browser 电台",
-    "enabled": false,
-    "builtin": true,
-    "mediaType": "music",
-    "method": "GET",
-    "url": "https://de1.api.radio-browser.info/json/stations/search?name={keyword}&limit={limit}&hidebroken=true",
-    "itemsPath": "",
-    "fields": {
-      "id": "stationuuid",
-      "title": "name",
-      "artist": "country",
-      "streamUrl": "url_resolved",
-      "posterUrl": "favicon",
-      "webUrl": "homepage",
-      "genre": "tags"
     },
-    "skipIf": { "any": [ { "path": "url_resolved", "op": "empty" } ] }
-  },
-  {
-    "id": "radio_browser_bytag",
-    "name": "Radio Browser 按标签",
-    "enabled": false,
-    "builtin": true,
-    "mediaType": "music",
-    "method": "GET",
-    "url": "https://de1.api.radio-browser.info/json/stations/bytag/{keyword}?limit={limit}&hidebroken=true",
-    "itemsPath": "",
-    "fields": {
-      "id": "stationuuid",
-      "title": "name",
-      "artist": "country",
-      "streamUrl": "url_resolved",
-      "posterUrl": "favicon",
-      "webUrl": "homepage",
-      "genre": "tags"
-    },
-    "skipIf": { "any": [ { "path": "url_resolved", "op": "empty" } ] }
+    "skipIf": { "any": [ { "path": "files[0].download_url", "op": "empty" } ] }
   }
 ]
 )JSON";
 
 /// 已下线的历史预置源：旧 sources.json 里可能仍留有这些条目。
 /// 只按 id 清理，避免用户升级后继续看到失效的示例/试验源。
-/// iTunes / ccMixter / Radio Browser 在 2026-11-29 复核后重新内置，已移出该名单。
+/// 2026-12-03 起 Radio Browser 电台源不再内置：电台流不是单曲，
+/// 无法按歌名定位，且会占用音乐搜索的“完整内容”筛选；旧条目一并清理。
 bool isRetiredSeedId(const QString &id)
 {
     return id == QLatin1String("web_studioslob")
-        || id == QLatin1String("movie_example");
+        || id == QLatin1String("movie_example")
+        || id == QLatin1String("radio_browser")
+        || id == QLatin1String("radio_browser_bytag");
 }
 
 /// @brief 返回解析后的预置源列表（只解析一次）。
@@ -789,9 +765,9 @@ bool SourceRegistry::load()
             dirty = true;
             continue;
         }
-        // 已下线的示例/试验源（web_studioslob、movie_example）一并清理。
+        // 已下线的示例/试验/电台源一并清理。
         if (isRetiredSeedId(config.id)) {
-            MVP_LOG_INFO(lcRegistry) << "移除已下线示例源：" << config.id << config.name;
+            MVP_LOG_INFO(lcRegistry) << "移除已下线源：" << config.id << config.name;
             dirty = true;
             continue;
         }
