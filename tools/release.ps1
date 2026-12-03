@@ -28,7 +28,8 @@
     程序在 GitHub 不可达时会尝试它判断版本；留空则只使用 GitHub 官方清单。
 
 .PARAMETER Notes
-    更新说明，写入 latest.json 的 notes。
+    更新说明，写入 latest.json 的 notes。省略时自动读取 CHANGELOG.md
+    当前版本小节的全部条目，避免设置页只显示一句摘要。
 
 .PARAMETER SkipBuild
     跳过配置与编译，直接安装已有 BuildDir。
@@ -383,6 +384,40 @@ function Write-JsonFile {
     [System.IO.File]::WriteAllText($Path, $json, $utf8)
 }
 
+# 从 CHANGELOG.md 读取指定版本的完整小节，转成适合 QLabel 纯文本显示的说明。
+# 更新页直接展示 latest.json 的 notes；若发布时只传一句摘要，用户看到的
+# “更新说明”就会缺少其余修复条目，因此默认以完整小节作为唯一数据源。
+function Get-ChangelogNotes {
+    param([string]$Version)
+    $path = Join-Path $repo 'CHANGELOG.md'
+    if (-not (Test-Path -LiteralPath $path)) { return '' }
+    $utf8 = [System.Text.UTF8Encoding]::new($false)
+    $text = [System.IO.File]::ReadAllText($path, $utf8)
+    $pattern = "(?ms)^## v" + [regex]::Escape($Version) +
+        "\s*-[^\r\n]*\r?\n(.*?)(?=^## v|\z)"
+    $match = [regex]::Match($text, $pattern)
+    if (-not $match.Success) { return '' }
+
+    $result = New-Object System.Collections.Generic.List[string]
+    foreach ($line in ($match.Groups[1].Value -split '\r?\n')) {
+        $value = $line.Trim()
+        if ([string]::IsNullOrWhiteSpace($value)) { continue }
+        if ($value -match '^###\s+(.+)$') {
+            if ($result.Count -gt 0) { $result.Add('') }
+            $result.Add('【' + $Matches[1].Trim() + '】')
+            continue
+        }
+        $value = $value.Replace('`', '')
+        if ($value -match '^-\s+(.+)$') {
+            $result.Add('• ' + $Matches[1].Trim())
+        } else {
+            $result.Add($value)
+        }
+    }
+    if ($result.Count -eq 0) { return '' }
+    return ($result -join "`n")
+}
+
 $version = Get-ProjectVersion
 $buildPath = Join-Path $repo $BuildDir
 $distPath = Join-Path $repo $OutputDir
@@ -524,6 +559,9 @@ if (-not [string]::IsNullOrWhiteSpace($MirrorBaseUrl)) {
 }
 
 $publishedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+if ([string]::IsNullOrWhiteSpace($Notes)) {
+    $Notes = Get-ChangelogNotes -Version $version
+}
 if ([string]::IsNullOrWhiteSpace($Notes)) {
     $Notes = "MusicVideoPlayer $version 完整便携更新包。"
 }
