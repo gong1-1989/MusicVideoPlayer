@@ -82,6 +82,9 @@ public:
 
 signals:
     void requestStarted(const QString &requestId, const MediaItem &item);
+    /// 活动请求被调用方撤销；下载列表和播放状态行据此清掉旧进度，
+    /// 不能等 completed/failed，因为取消本身不会产生终态。
+    void requestCancelled(const QString &requestId, const MediaItem &item);
     void progressChanged(const QString &requestId, const MediaItem &item,
                          int percent, const QString &detail,
                          qint64 received, qint64 total);

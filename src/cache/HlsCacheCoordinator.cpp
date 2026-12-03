@@ -67,9 +67,7 @@ bool HlsCacheCoordinator::requestPlayback(const MediaItem &item, const QUrl &sou
         }
         // 同一协调器只保留当前播放条目。切换条目时保留上一条目的分片，
         // 下次回到它仍可续传，但不能继续占用网络。
-        detachBuilder();
-        m_active.reset();
-        m_builder->stopForExit();
+        cancelRequest(requestId);
     }
 
     removePending(requestId);
@@ -124,9 +122,11 @@ void HlsCacheCoordinator::cancelRequest(const QString &requestId)
         return;
 
     detachBuilder();
+    const MediaItem cancelledItem = m_active->item;
     m_active.reset();
     // 暂停/切换/退出都只保留轨道续传现场，不删除 media-cache 分片。
     m_builder->stopForExit();
+    emit requestCancelled(requestId, cancelledItem);
     scheduleStart();
 }
 

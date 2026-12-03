@@ -149,10 +149,12 @@ MainWindow::MainWindow(QWidget *parent)
 
     const QString playbackRequestId = HlsCacheCoordinator::playbackRequestId();
     connect(m_hlsCache, &HlsCacheCoordinator::progressChanged, this,
-            [this, playbackRequestId](const QString &requestId, const MediaItem &,
+            [this, playbackRequestId](const QString &requestId, const MediaItem &item,
                                       int percent, const QString &detail) {
-                // 协调器同时承载下载请求，状态行只显示当前播放缓存。
-                if (requestId != playbackRequestId)
+                // 协调器同时承载下载请求；状态行只显示当前播放条目，
+                // 防止切换条目后旧构建器的排队信号覆盖新条目进度。
+                if (requestId != playbackRequestId
+                    || mediaIdentity(item) != mediaIdentity(m_player->currentItem()))
                     return;
                 // 构建器只给轨道进度；播放页仍补上“影视缓存”语境，
                 // 与下载管理器里的“正在下载：视频轨 …”区分开。
@@ -166,7 +168,8 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_hlsCache, &HlsCacheCoordinator::completed, this,
             [this, playbackRequestId](const QString &requestId, const MediaItem &item,
                                       const QString &) {
-                if (requestId != playbackRequestId)
+                if (requestId != playbackRequestId
+                    || mediaIdentity(item) != mediaIdentity(m_player->currentItem()))
                     return;
                 m_status->finishProgress(
                     tr("影视缓存完成：%1").arg(item.displayName()));
@@ -174,7 +177,8 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_hlsCache, &HlsCacheCoordinator::failed, this,
             [this, playbackRequestId](const QString &requestId, const MediaItem &item,
                                       const QString &message) {
-                if (requestId != playbackRequestId)
+                if (requestId != playbackRequestId
+                    || mediaIdentity(item) != mediaIdentity(m_player->currentItem()))
                     return;
                 // 加密/直播列表失败是正常能力边界，不弹窗打断播放；但这是
                 // 任务失败，优先级高于普通通知，至少保留数秒让用户看到原因。
@@ -182,6 +186,15 @@ MainWindow::MainWindow(QWidget *parent)
                 m_status->showError(
                     tr("影视缓存未完成：%1（%2）").arg(item.displayName(), message),
                     8000);
+            });
+    connect(m_hlsCache, &HlsCacheCoordinator::requestCancelled, this,
+            [this, playbackRequestId](const QString &requestId, const MediaItem &item) {
+                // 取消不会走 completed/failed；不主动清掉就会把最后一条
+                // “影视缓存：xx%”永久留在状态行，切换条目后也不消失。
+                if (requestId != playbackRequestId
+                    || mediaIdentity(item) != mediaIdentity(m_player->currentItem()))
+                    return;
+                m_status->finishProgress();
             });
 
     // 播放列表为安全落盘不保存 Cookie；播放/下载前按 sourceId 从源配置
@@ -291,6 +304,10 @@ MainWindow::MainWindow(QWidget *parent)
     // 否则一次停止会整份保存两次。
     connect(m_player, &PlaybackController::currentItemChanged, this,
             [this](const MediaItem &item, int) {
+                // 旧条目的影视缓存进度属于上一条内容；新条目若命中本地文件
+                // 或完整缓存，不会再有进度/完成信号，必须先撤掉旧提示。
+                if (m_status != nullptr)
+                    m_status->finishProgress();
                 updateScreenWakeState();
                 if (!m_pendingSearchPlayIdentity.isEmpty()
                     && mediaIdentity(item) != m_pendingSearchPlayIdentity) {
@@ -429,6 +446,10 @@ MainWindow::MainWindow(QWidget *parent)
                     m_musicVisual->setPlaying(state == QMediaPlayer::PlayingState);
                 if (m_status == nullptr)
                     return;
+                // 停止后缓存进度不再代表当前播放状态；若继续缓存，恢复播放
+                // 或下一次进度信号会再显示，避免停止按钮后面一直挂着旧百分比。
+                if (state == QMediaPlayer::StoppedState)
+                    m_status->finishProgress();
                 // 暂停/停止没有单独的提示信号；状态行必须跟着播放器状态回落，
                 // 否则“正在播放”会在停止后一直留在控制条上。
                 const MediaItem current = m_player->currentItem();
