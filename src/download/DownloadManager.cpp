@@ -954,6 +954,23 @@ void DownloadManager::load()
             continue;
         }
         seenIds.insert(job.id);
+        // 旧版 HLS 状态把“分片序号/分片总数”直接写进了字节字段，重启后会
+        // 把 753/1024 继续显示成 753 B/1024 B。未提交的 HLS 任务只要总量
+        // 不超过分片总数，就判定为旧格式并清空，等待新链路回填真实字节。
+        if (job.hls && !job.committed
+            && job.status != DownloadJob::Status::Completed
+            && job.segmentCount > 0 && job.bytesTotal > 0
+            && job.bytesTotal <= job.segmentCount
+            && job.bytesReceived <= job.segmentIndex) {
+            MVP_LOG_INFO(lcDownloadManager)
+                << "清理旧版 HLS 字节字段" << job.id
+                << "received=" << job.bytesReceived
+                << "total=" << job.bytesTotal
+                << "segments=" << job.segmentIndex << "/" << job.segmentCount;
+            job.bytesReceived = 0;
+            job.bytesTotal = -1;
+            changedInLoad = true;
+        }
         if (job.snapshot
             && (job.status == DownloadJob::Status::Downloading
                 || job.status == DownloadJob::Status::Paused)) {
@@ -1859,6 +1876,24 @@ void DownloadManager::startJob(const QString &id)
                     j.bytesTotal = total;
                     j.message = tr("正在下载");
                 }
+                noteTransferSample(j, j.bytesReceived,
+                                   QDateTime::currentMSecsSinceEpoch());
+                scheduleNotify();
+            });
+
+    // 兼容模式 HLS 仍然走 DownloadTask：progress 传的是分片序号，只有
+    // bytesProgress 是真实字节。这里必须单独接入，否则这类任务的速度和
+    // 大小会继续被分片序号污染（缓存器链路则走 HlsCacheBuilder 的字节信号）。
+    connect(task, &DownloadTask::bytesProgress, this,
+            [this, id](qint64 received, qint64 total) {
+                const int i = indexOf(id);
+                if (i < 0)
+                    return;
+                DownloadJob &j = m_jobs[i];
+                if (!j.hls)
+                    return;
+                j.bytesReceived = qMax<qint64>(0, received);
+                j.bytesTotal = total > 0 ? total : -1;
                 noteTransferSample(j, j.bytesReceived,
                                    QDateTime::currentMSecsSinceEpoch());
                 scheduleNotify();
