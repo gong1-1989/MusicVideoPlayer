@@ -56,7 +56,7 @@ private:
     };
 
     void applyHeaderStyle();
-    void configureTree(QTreeWidget *tree);
+    void configureTree(QTreeWidget *tree, bool completedList);
     void rebuild();
     void refreshJobs();
     void updateButtons();

@@ -64,6 +64,15 @@ QString humanSize(qint64 bytes)
     return QStringLiteral("%1 GB").arg(mb / 1024.0, 0, 'f', 2);
 }
 
+/// @brief 生成已完成任务的文件大小文本；文件缺失时显示占位符。
+QString completedSizeText(const DownloadJob &job)
+{
+    const QFileInfo info(job.filePath);
+    if (!info.exists() || info.size() <= 0)
+        return QStringLiteral("—");
+    return humanSize(info.size());
+}
+
 /// @brief 生成“已下载 / 总大小”文本；总大小未知时只显示已下载量。
 QString sizeText(const DownloadJob &job)
 {
@@ -106,8 +115,8 @@ DownloadManagerDialog::DownloadManagerDialog(DownloadManager *manager,
     m_tabs = ui->tab_main;
     m_tree = ui->downloadManagerTree;
     m_completedTree = ui->completedManagerTree;
-    configureTree(m_tree);
-    configureTree(m_completedTree);
+    configureTree(m_tree, false);
+    configureTree(m_completedTree, true);
     // 未完成页支持拖拽排队；已完成页只读，不进入下载队列拖拽逻辑。
     m_tree->setAcceptDrops(true);
     m_tree->viewport()->setAcceptDrops(true);
@@ -204,9 +213,9 @@ DownloadManagerDialog::~DownloadManagerDialog()
 }
 
 /// @brief 统一两张任务树的列、选择与拖拽基础设置。
-/// @note 只做通用配置；未完成页的拖放能力在构造函数里单独开启，已完成页
-///       保持只读，避免把完成记录拖进下载队列。
-void DownloadManagerDialog::configureTree(QTreeWidget *tree)
+/// @note 未完成页需要状态、进度和实时速度；已完成页只保留名称、文件大小和
+///       保存位置，避免把已结束任务的 100% 和 0 B/s 当成有效信息展示。
+void DownloadManagerDialog::configureTree(QTreeWidget *tree, bool completedList)
 {
     if (tree == nullptr)
         return;
@@ -221,16 +230,23 @@ void DownloadManagerDialog::configureTree(QTreeWidget *tree)
     tree->setDragEnabled(false);
     tree->setAcceptDrops(false);
     tree->setContextMenuPolicy(Qt::CustomContextMenu);
-    tree->setHeaderLabels({tr("名称"), tr("状态"), tr("进度"), tr("速度"),
-                           tr("大小"), tr("保存位置")});
+    tree->setColumnCount(completedList ? 3 : 6);
+    tree->setHeaderLabels(completedList
+        ? QStringList{tr("名称"), tr("大小"), tr("保存位置")}
+        : QStringList{tr("名称"), tr("状态"), tr("进度"), tr("速度"),
+                      tr("大小"), tr("保存位置")});
     if (tree->header() != nullptr) {
         tree->header()->setStretchLastSection(true);
         tree->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
         tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-        tree->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-        tree->header()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-        tree->header()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
-        tree->header()->setSectionResizeMode(5, QHeaderView::Stretch);
+        if (completedList) {
+            tree->header()->setSectionResizeMode(2, QHeaderView::Stretch);
+        } else {
+            tree->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+            tree->header()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+            tree->header()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
+            tree->header()->setSectionResizeMode(5, QHeaderView::Stretch);
+        }
     }
 }
 
@@ -362,19 +378,20 @@ void DownloadManagerDialog::rebuild()
             row->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
             row->setText(0, job.item.title);
             row->setToolTip(0, job.item.title);
-            row->setText(1, job.statusText());
-            row->setToolTip(1, job.statusText());
-            const QString speed = job.status == DownloadJob::Status::Downloading
-                ? speedText(job.bytesPerSecond)
-                : QStringLiteral("—");
-            row->setText(3, speed);
-            row->setToolTip(3, speed);
-            row->setText(4, sizeText(job));
             const QString path = QFileInfo(job.filePath).absoluteFilePath();
-            row->setText(5, path);
-            row->setToolTip(5, path);
 
             if (withProgress) {
+                row->setText(1, job.statusText());
+                row->setToolTip(1, job.statusText());
+                const QString speed = job.status == DownloadJob::Status::Downloading
+                    ? speedText(job.bytesPerSecond)
+                    : QStringLiteral("—");
+                row->setText(3, speed);
+                row->setToolTip(3, speed);
+                row->setText(4, sizeText(job));
+                row->setText(5, path);
+                row->setToolTip(5, path);
+
                 auto *bar = new QProgressBar(tree);
                 // 进度条只用于展示；让鼠标事件穿透到 viewport，否则按在
                 // 进度列无法起拖，也无法用 Ctrl/Shift 在整行任意位置多选。
@@ -387,9 +404,13 @@ void DownloadManagerDialog::rebuild()
                 tree->setItemWidget(row, 2, bar);
                 m_jobBars.insert(job.id, bar);
             } else {
-                // 已完成记录不再维护进度条，固定显示 100%，也避免完成页
-                // 为大量历史记录创建无意义的子控件。
-                row->setText(2, QStringLiteral("100%"));
+                // 已完成记录只保留最终文件大小；状态、进度和速度对结束任务
+                // 没有继续更新的意义，也不再创建进度条子控件。
+                const QString size = completedSizeText(job);
+                row->setText(1, size);
+                row->setToolTip(1, size);
+                row->setText(2, path);
+                row->setToolTip(2, path);
             }
             m_jobRows.insert(job.id, row);
 

@@ -1750,6 +1750,12 @@ void UiLogicTest::downloadDialogSplitsUnfinishedAndCompleted()
     state.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
     state.close();
 
+    // 已完成记录的大小必须取最终文件本身，而不是 bytesReceived/bytesTotal。
+    QFile completedFile(temp.filePath(QStringLiteral("done-a.mp3")));
+    QVERIFY(completedFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QCOMPARE(completedFile.write(QByteArray(4096, 'x')), qint64(4096));
+    completedFile.close();
+
     {
         HttpClient http;
         DownloadManager manager(&http);
@@ -1771,6 +1777,14 @@ void UiLogicTest::downloadDialogSplitsUnfinishedAndCompleted()
         QCOMPARE(activeTree->topLevelItemCount(), 2);
         QCOMPARE(completedTree->topLevelItemCount(), 1);
         QCOMPARE(completedTree->topLevelItem(0)->text(0), QStringLiteral("已完成任务"));
+        // 已完成页不再展示状态、进度和速度，只保留名称、最终文件大小和保存位置。
+        QCOMPARE(completedTree->columnCount(), 3);
+        QCOMPARE(completedTree->headerItem()->text(0), QStringLiteral("名称"));
+        QCOMPARE(completedTree->headerItem()->text(1), QStringLiteral("大小"));
+        QCOMPARE(completedTree->headerItem()->text(2), QStringLiteral("保存位置"));
+        QCOMPARE(completedTree->topLevelItem(0)->text(1), QStringLiteral("4.0 KB"));
+        QCOMPARE(completedTree->topLevelItem(0)->text(2),
+                 QFileInfo(temp.filePath(QStringLiteral("done-a.mp3"))).absoluteFilePath());
 
         // 全选未完成任务（含失败项）时，主按钮必须优先变成“暂停选中”，
         // 不能因为选区里有失败任务就退回“重试失败”，否则排队任务无法一键冻结。
