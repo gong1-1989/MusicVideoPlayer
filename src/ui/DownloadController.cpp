@@ -110,6 +110,17 @@ void DownloadController::applyDownloadConcurrency()
     m_manager->setMaxConcurrentDownloads(resolved);
 }
 
+/// @brief 把设置里的全局下载限速应用到下载管理器。
+/// @note 设置页保存后由主窗口调用；运行中的任务只更新共享令牌桶，不重建任务。
+void DownloadController::applyDownloadSpeedLimit()
+{
+    if (m_manager == nullptr)
+        return;
+    const int limitKBps = AppSettings::downloadSpeedLimitKBps();
+    MVP_LOG_INFO(lcDownloadController) << "应用全局下载限速" << limitKBps << "KB/s";
+    m_manager->setSpeedLimitBytesPerSecond(qint64(limitKBps) * 1024);
+}
+
 /// @brief 设置条目补全回调（通常注入 SourceRegistry::mediaItemWithCredentials）。
 void DownloadController::setMediaItemResolver(std::function<MediaItem(const MediaItem &)> resolver)
 {

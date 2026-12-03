@@ -499,6 +499,8 @@ MainWindow::MainWindow(QWidget *parent)
         // 下载设置里的“同时下载数量”可能刚被改成固定路数或智能推荐；
         // 运行中的任务不打断，只让调度器按新上限补拉/停拉排队任务。
         m_downloads->applyDownloadConcurrency();
+        // 全局限速已从下载窗口移到设置页；保存后立即更新共享令牌桶。
+        m_downloads->applyDownloadSpeedLimit();
         // Windows 集成开关可能刚被改动：文件关联、媒体键、任务栏按钮与
         // 最近文件都按新值即时注册或撤销，不必重启。
         if (m_windows != nullptr)

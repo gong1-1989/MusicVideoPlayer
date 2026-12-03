@@ -5,7 +5,6 @@
 
 #include "download/DownloadManager.h"
 #include "download/MediaRemux.h"
-#include "settings/AppSettings.h"
 #include "ui/CacheCenterDialog.h"
 #include "ui/ThemeManager.h"
 #include "util/Logging.h"
@@ -13,7 +12,6 @@
 #include <QAction>
 #include <QAbstractItemView>
 #include <QApplication>
-#include <QComboBox>
 #include <QColor>
 #include <QDesktopServices>
 #include <QDrag>
@@ -37,11 +35,9 @@
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QTabWidget>
-#include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QUrl>
-#include <QVariant>
 #include <QVBoxLayout>
 #include <QVector>
 
@@ -125,7 +121,6 @@ DownloadManagerDialog::DownloadManagerDialog(DownloadManager *manager,
     m_statusLabel = ui->label_downloadStatus;
     m_primary = ui->btn_primaryAction;
     m_remove = ui->btn_downloadRemove;
-    m_more = ui->btn_moreActions;
 
     QFont titleFont = ui->downloadManagerTitle->font();
     titleFont.setPointSize(titleFont.pointSize() + 3);
@@ -166,74 +161,10 @@ DownloadManagerDialog::DownloadManagerDialog(DownloadManager *manager,
     connect(m_cachePage, &CacheCenterWidget::entriesChanged, this,
             &DownloadManagerDialog::updateTabLabels);
 
-    m_speedCombo = ui->combo_speed;
-    m_speedCombo->setMinimumWidth(110);
-    struct SpeedOption {
-        QString label;
-        qint64 bytesPerSecond;
-    };
-    const QVector<SpeedOption> options = {
-        {tr("不限速"), 0},
-        {tr("256 KB/s"), 256LL * 1024},
-        {tr("512 KB/s"), 512LL * 1024},
-        {tr("1 MB/s"), 1LL * 1024 * 1024},
-        {tr("2 MB/s"), 2LL * 1024 * 1024},
-        {tr("5 MB/s"), 5LL * 1024 * 1024},
-        {tr("10 MB/s"), 10LL * 1024 * 1024},
-    };
-    for (const SpeedOption &option : options)
-        m_speedCombo->addItem(option.label, QVariant::fromValue(option.bytesPerSecond));
-    const qint64 savedBps = qint64(AppSettings::downloadSpeedLimitKBps()) * 1024;
-    int savedIndex = -1;
-    for (int i = 0; i < m_speedCombo->count(); ++i) {
-        if (m_speedCombo->itemData(i).toLongLong() == savedBps) {
-            savedIndex = i;
-            break;
-        }
-    }
-    if (savedIndex < 0 && savedBps > 0) {
-        m_speedCombo->addItem(tr("自定义 %1 KB/s").arg(savedBps / 1024),
-                              QVariant::fromValue(savedBps));
-        savedIndex = m_speedCombo->count() - 1;
-    }
-    if (savedIndex < 0)
-        savedIndex = 0;
-    m_speedCombo->setCurrentIndex(savedIndex);
-
-    connect(m_speedCombo, &QComboBox::currentIndexChanged, this, [this](int index) {
-        if (m_manager == nullptr || index < 0)
-            return;
-        const qint64 bps = m_speedCombo->itemData(index).toLongLong();
-        m_manager->setSpeedLimitBytesPerSecond(bps);
-        AppSettings::setDownloadSpeedLimitKBps(int(qBound<qint64>(0, bps / 1024,
-                                                                  qint64(1048576))));
-    });
-
-    // 下载页底部只留“当前最可能用到的动作 + 危险动作 + 更多”，
-    // 打开文件/目录、清空已完成等低频操作收进菜单，避免按钮铺满一行。
-    auto *moreMenu = new QMenu(m_more);
-    m_openFileAction = moreMenu->addAction(tr("打开文件"));
-    m_openFolderAction = moreMenu->addAction(tr("打开目录"));
-    moreMenu->addSeparator();
-    m_retryAction = moreMenu->addAction(tr("重试失败"));
-    m_clearCompletedAction = moreMenu->addAction(tr("清空已完成"));
-    moreMenu->addSeparator();
-    auto *closeAction = moreMenu->addAction(tr("关闭"));
-    m_more->setMenu(moreMenu);
-
     connect(m_primary, &QPushButton::clicked, this,
             &DownloadManagerDialog::handlePrimaryAction);
     connect(m_remove, &QPushButton::clicked, this,
             &DownloadManagerDialog::removeSelected);
-    connect(m_openFileAction, &QAction::triggered, this,
-            &DownloadManagerDialog::openSelectedFile);
-    connect(m_openFolderAction, &QAction::triggered, this,
-            &DownloadManagerDialog::openSelectedFolder);
-    connect(m_retryAction, &QAction::triggered, this,
-            &DownloadManagerDialog::retrySelected);
-    connect(m_clearCompletedAction, &QAction::triggered, this,
-            &DownloadManagerDialog::clearCompleted);
-    connect(closeAction, &QAction::triggered, this, &QDialog::close);
 
     connect(m_tree, &QTreeWidget::itemSelectionChanged, this,
             &DownloadManagerDialog::updateButtons);
@@ -575,23 +506,10 @@ void DownloadManagerDialog::updateButtons()
         && job->status == DownloadJob::Status::Completed
         && QFileInfo::exists(job->filePath);
 
-    m_openFileAction->setEnabled(fileExists);
-    m_openFolderAction->setEnabled(job != nullptr && !job->filePath.isEmpty());
-    m_retryAction->setEnabled(anyFailed);
     m_remove->setEnabled(!ids.isEmpty());
     m_remove->setText(allCompleted ? tr("移除记录") : tr("停止选中"));
 
-    bool hasCompleted = false;
-    for (const DownloadJob &entry : m_manager->jobs()) {
-        if (entry.status == DownloadJob::Status::Completed) {
-            hasCompleted = true;
-            break;
-        }
-    }
-    m_clearCompletedAction->setEnabled(hasCompleted);
-
-    // 主按钮只呈现当前选区最可能执行的一个动作；其余批量操作仍在右键菜单，
-    // 低频入口在“更多”里，避免同一行堆十几个按钮。
+    // 主按钮只呈现当前选区最可能执行的一个动作；其余批量操作仍在右键菜单。
     m_primaryAction = PrimaryAction::None;
     m_primary->setEnabled(false);
     m_primary->setText(tr("选择任务"));
@@ -846,7 +764,8 @@ void DownloadManagerDialog::handleDrop(const QPoint &pos, bool *accepted)
         m_pendingRebuild = true;
 }
 
-/// @brief 选中行右键菜单：提供批量暂停/继续/重试/移除。
+/// @brief 选中行右键菜单：批量暂停/继续/重试/移除，并承接原“更多”里的
+///        打开文件、打开目录和清空已完成，避免删掉按钮后功能失去入口。
 void DownloadManagerDialog::showContextMenu(const QPoint &pos)
 {
     QTreeWidgetItem *item = m_tree->itemAt(pos);
@@ -861,11 +780,13 @@ void DownloadManagerDialog::showContextMenu(const QPoint &pos)
         updateButtons();
     }
 
+    const QStringList ids = selectedIds();
+    const DownloadJob *singleJob = ids.size() == 1 ? jobById(ids.first()) : nullptr;
     bool anyDownloading = false;
     bool anyPaused = false;
     bool anyFailed = false;
     bool anyUnfinished = false;
-    for (const QString &selectedId : selectedIds()) {
+    for (const QString &selectedId : ids) {
         const DownloadJob *job = jobById(selectedId);
         if (job == nullptr)
             continue;
@@ -874,23 +795,62 @@ void DownloadManagerDialog::showContextMenu(const QPoint &pos)
         anyFailed = anyFailed || job->status == DownloadJob::Status::Failed;
         anyUnfinished = anyUnfinished || job->status != DownloadJob::Status::Completed;
     }
-    if (!anyDownloading && !anyPaused && !anyFailed && !anyUnfinished)
+
+    bool hasCompleted = false;
+    if (m_manager != nullptr) {
+        for (const DownloadJob &entry : m_manager->jobs()) {
+            if (entry.status == DownloadJob::Status::Completed) {
+                hasCompleted = true;
+                break;
+            }
+        }
+    }
+    if (ids.isEmpty() && !hasCompleted)
         return;
 
     QMenu menu(this);
-    auto *pauseAction = menu.addAction(tr("暂停选中"));
-    pauseAction->setEnabled(anyDownloading);
-    connect(pauseAction, &QAction::triggered, this, &DownloadManagerDialog::pauseSelected);
-    auto *resumeAction = menu.addAction(tr("继续选中"));
-    resumeAction->setEnabled(anyPaused);
-    connect(resumeAction, &QAction::triggered, this, &DownloadManagerDialog::resumeSelected);
-    auto *retryAction = menu.addAction(tr("重试失败"));
-    retryAction->setEnabled(anyFailed);
-    connect(retryAction, &QAction::triggered, this, &DownloadManagerDialog::retrySelected);
-    menu.addSeparator();
-    connect(menu.addAction(tr("移除 / 停止选中")), &QAction::triggered, this,
-            &DownloadManagerDialog::removeSelected);
-    menu.exec(m_tree->viewport()->mapToGlobal(pos));
+    if (anyDownloading) {
+        connect(menu.addAction(tr("暂停选中")), &QAction::triggered, this,
+                &DownloadManagerDialog::pauseSelected);
+    }
+    if (anyPaused) {
+        connect(menu.addAction(tr("继续选中")), &QAction::triggered, this,
+                &DownloadManagerDialog::resumeSelected);
+    }
+    if (anyFailed) {
+        connect(menu.addAction(tr("重试失败")), &QAction::triggered, this,
+                &DownloadManagerDialog::retrySelected);
+    }
+
+    if (singleJob != nullptr && singleJob->status == DownloadJob::Status::Completed) {
+        if (!menu.actions().isEmpty())
+            menu.addSeparator();
+        auto *openFile = menu.addAction(tr("打开文件"));
+        openFile->setEnabled(QFileInfo::exists(singleJob->filePath));
+        connect(openFile, &QAction::triggered, this,
+                &DownloadManagerDialog::openSelectedFile);
+        auto *openFolder = menu.addAction(tr("打开目录"));
+        openFolder->setEnabled(!singleJob->filePath.isEmpty());
+        connect(openFolder, &QAction::triggered, this,
+                &DownloadManagerDialog::openSelectedFolder);
+    }
+
+    if (!ids.isEmpty()) {
+        if (!menu.actions().isEmpty())
+            menu.addSeparator();
+        connect(menu.addAction(anyUnfinished ? tr("移除 / 停止选中") : tr("移除记录")),
+                &QAction::triggered, this, &DownloadManagerDialog::removeSelected);
+    }
+
+    if (hasCompleted) {
+        if (!menu.actions().isEmpty())
+            menu.addSeparator();
+        connect(menu.addAction(tr("清空已完成")), &QAction::triggered, this,
+                &DownloadManagerDialog::clearCompleted);
+    }
+
+    if (!menu.actions().isEmpty())
+        menu.exec(m_tree->viewport()->mapToGlobal(pos));
 }
 
 void DownloadManagerDialog::openSelectedFile()

@@ -24,7 +24,7 @@ class SettingsDialog;
 }
 QT_END_NAMESPACE
 
-/// 系统设置：外观主题、窗口尺寸、搜索结果条数、下载上限、搜索源管理入口。
+/// 系统设置：外观主题、窗口尺寸、搜索结果条数、下载上限、全局限速、搜索源管理入口。
 /// 音量只保留播放控制条一个入口，设置页不再提供默认音量。
 /// 所有可配置项都只在这里出现一次，值写入 AppSettings，调用方读回即可。
 /// 界面由 SettingsDialog.ui 描述，这里只做数据填充与读写。
@@ -61,6 +61,7 @@ private:
     QComboBox *m_windowSize = nullptr;
     QComboBox *m_searchLimit = nullptr;
     QComboBox *m_downloadLimit = nullptr;
+    QComboBox *m_downloadSpeedLimit = nullptr;
     QComboBox *m_concurrentDownloads = nullptr;
     QLineEdit *m_downloadDir = nullptr;
     QPushButton *m_browseDownloadDir = nullptr;

@@ -217,6 +217,7 @@ void SettingsDialog::bindUi()
     m_windowSize = ui->combo_windowSize;
     m_searchLimit = ui->combo_searchLimit;
     m_downloadLimit = ui->combo_downloadLimit;
+    m_downloadSpeedLimit = ui->combo_downloadSpeedLimit;
     m_concurrentDownloads = ui->combo_concurrentDownloads;
     m_downloadDir = ui->edit_downloadDir;
     m_browseDownloadDir = ui->btn_browseDownloadDir;
@@ -282,6 +283,16 @@ void SettingsDialog::bindUi()
     }
     m_downloadLimit->setToolTip(
         tr("单个文件超过该体积会停止下载并提示失败，避免异常大文件占满磁盘。"));
+
+    m_downloadSpeedLimit->addItem(tr("不限速"), 0);
+    m_downloadSpeedLimit->addItem(tr("256 KB/s"), 256);
+    m_downloadSpeedLimit->addItem(tr("512 KB/s"), 512);
+    m_downloadSpeedLimit->addItem(tr("1 MB/s"), 1024);
+    m_downloadSpeedLimit->addItem(tr("2 MB/s"), 2048);
+    m_downloadSpeedLimit->addItem(tr("5 MB/s"), 5120);
+    m_downloadSpeedLimit->addItem(tr("10 MB/s"), 10240);
+    m_downloadSpeedLimit->setToolTip(
+        tr("所有下载任务共享这个带宽，0 表示不限速；保存后立即作用于正在运行的任务。"));
 
     // 智能推荐是 0；其余为固定路数。QComboBox 默认不可编辑，避免键盘输入
     // 任意数字绕过 1..10 的范围。
@@ -358,6 +369,16 @@ void SettingsDialog::loadValues()
     }
     if (downloadIndex >= 0)
         m_downloadLimit->setCurrentIndex(downloadIndex);
+
+    const int speedKbps = AppSettings::downloadSpeedLimitKBps();
+    int speedIndex = m_downloadSpeedLimit->findData(speedKbps);
+    if (speedIndex < 0) {
+        m_downloadSpeedLimit->addItem(tr("自定义 %1 KB/s（当前配置）").arg(speedKbps),
+                                      speedKbps);
+        speedIndex = m_downloadSpeedLimit->count() - 1;
+    }
+    if (speedIndex >= 0)
+        m_downloadSpeedLimit->setCurrentIndex(speedIndex);
 
     const int concurrency = AppSettings::downloadConcurrency();
     const int concurrencyIndex = m_concurrentDownloads->findData(concurrency);
@@ -514,6 +535,7 @@ void SettingsDialog::accept()
     AppSettings::setWindowPresetId(m_windowSize->currentData().toString());
     AppSettings::setSearchLimit(m_searchLimit->currentData().toInt());
     AppSettings::setDownloadLimitMb(m_downloadLimit->currentData().toInt());
+    AppSettings::setDownloadSpeedLimitKBps(m_downloadSpeedLimit->currentData().toInt());
     AppSettings::setDownloadConcurrency(m_concurrentDownloads->currentData().toInt());
 
     AppSettings::setDownloadDir(dir.absolutePath());
@@ -537,6 +559,7 @@ void SettingsDialog::accept()
                        << "窗口" << m_windowSize->currentData().toString()
                        << "单源条数" << m_searchLimit->currentData().toInt()
                        << "下载上限" << m_downloadLimit->currentData().toInt() << "MB"
+                       << "全局限速" << m_downloadSpeedLimit->currentData().toInt() << "KB/s"
                        << "同时下载" << m_concurrentDownloads->currentData().toInt()
                        << "下载后清缓存" << m_removePlaybackCache->isChecked();
     QDialog::accept();

@@ -64,6 +64,8 @@ public:
     bool exportCacheEntry(const MediaCache::Entry &entry, QString *error = nullptr);
     /// 读取设置并应用同时下载路数；智能推荐会按当前 CPU/网络重新计算。
     void applyDownloadConcurrency();
+    /// 读取设置里的全局限速并立即应用到运行中的下载队列。
+    void applyDownloadSpeedLimit();
 
     bool hasActiveDownloads() const;
     int activeDownloadCount() const;

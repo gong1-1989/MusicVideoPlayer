@@ -1684,6 +1684,18 @@ void UiLogicTest::settingsDialogMovesLayoutShortcutsAndConcurrency()
     QCOMPARE(concurrency->itemData(0).toInt(), 0);
     QCOMPARE(concurrency->itemData(1).toInt(), 1);
     QCOMPARE(concurrency->itemData(10).toInt(), 10);
+
+    // 全局限速从下载窗口迁到“下载设置”页；预设必须保持 7 档，0 表示不限速。
+    QWidget *downloadContent =
+        dialog.findChild<QWidget *>(QStringLiteral("playback_content"));
+    QComboBox *speedLimit =
+        dialog.findChild<QComboBox *>(QStringLiteral("combo_downloadSpeedLimit"));
+    QVERIFY(downloadContent != nullptr);
+    QVERIFY(speedLimit != nullptr);
+    QVERIFY(downloadContent->isAncestorOf(speedLimit));
+    QCOMPARE(speedLimit->count(), 7);
+    QCOMPARE(speedLimit->itemData(0).toInt(), 0);
+    QCOMPARE(speedLimit->itemData(6).toInt(), 10240);
 }
 
 QTEST_MAIN(UiLogicTest)

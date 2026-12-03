@@ -13,14 +13,11 @@
 class CacheCenterWidget;
 class DownloadController;
 class DownloadManager;
-class QAction;
-class QComboBox;
 class QLabel;
 class QPushButton;
 class QProgressBar;
 class QShowEvent;
 class QTabWidget;
-class QToolButton;
 class QTreeWidget;
 class QTreeWidgetItem;
 
@@ -91,12 +88,6 @@ private:
     QLabel *m_statusLabel = nullptr;
     QPushButton *m_primary = nullptr;
     QPushButton *m_remove = nullptr;
-    QToolButton *m_more = nullptr;
-    QAction *m_openFileAction = nullptr;
-    QAction *m_openFolderAction = nullptr;
-    QAction *m_retryAction = nullptr;
-    QAction *m_clearCompletedAction = nullptr;
-    QComboBox *m_speedCombo = nullptr;
     PrimaryAction m_primaryAction = PrimaryAction::None;
     /// 任务 id 到树行/进度条的映射；进度刷新只改这些已有控件，不再整树重建。
     QHash<QString, QTreeWidgetItem *> m_jobRows;
