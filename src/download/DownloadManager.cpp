@@ -110,8 +110,15 @@ DownloadManager::DownloadManager(HttpClient *http, QObject *parent,
                     return;
                 DownloadJob &job = m_jobs[index];
                 job.cachePercent = percent;
-                job.message = detail.isEmpty() ? tr("正在写入播放缓存")
-                                               : tr("下载中：%1").arg(detail);
+                // 统一状态以“正在下载”开头；缓存链路只额外说明当前轨道，
+                // 不再把内部链路名“影视缓存”暴露给下载列表。轨道都到 100%
+                // 时立刻切到合成阶段，避免闪现“影视缓存完成”这类中间词。
+                if (percent >= 100)
+                    job.message = tr("正在合成 MP4");
+                else if (detail.isEmpty())
+                    job.message = tr("正在下载影视轨");
+                else
+                    job.message = tr("正在下载：%1").arg(detail);
                 scheduleNotify();
             });
     // 下载请求固定 tracksOnly=true，终态只会是 tracksReady/failed；不再
@@ -136,7 +143,7 @@ DownloadManager::DownloadManager(HttpClient *http, QObject *parent,
                 // 退回旧 TS 链路，至少能交付完整视频。
                 if (!MediaRemux::isAvailable()) {
                     fallbackCacheBackedToLegacy(requestId,
-                                                tr("没有找到 FFmpeg，改用直连 HLS 下载"));
+                                                tr("没有找到 FFmpeg，改用分片下载"));
                     return;
                 }
                 if (!startCacheCompose(requestId, videoPath, audioPath, hasAudio)) {
@@ -172,7 +179,7 @@ DownloadManager::DownloadManager(HttpClient *http, QObject *parent,
                 if (!m_hlsRequests.remove(requestId))
                     return;
                 fallbackCacheBackedToLegacy(
-                    requestId, message.isEmpty() ? tr("播放缓存不可用，改用暂存下载")
+                    requestId, message.isEmpty() ? tr("播放缓存不可用，改用分片下载")
                                                  : message);
             });
 
@@ -396,7 +403,7 @@ QString DownloadManager::enqueue(const MediaItem &item, const QUrl &url,
     }
     job.maxBytes = maxBytes;
     job.status = DownloadJob::Status::Paused;
-    job.message = job.cacheBacked ? tr("等待从播放缓存下载") : tr("等待下载");
+    job.message = job.cacheBacked ? tr("等待下载（影视轨）") : tr("等待下载");
     job.createdAt = QDateTime::currentDateTime();
 
     // HLS 无论音乐还是影视，最终都以 MP4 入库：分片先后落在暂存区，
@@ -1738,7 +1745,7 @@ void DownloadManager::startJob(const QString &id)
         job.bytesReceived = QFileInfo(job.filePath).size();
         if (job.hls && !job.filePath.endsWith(QLatin1String(".mp4"), Qt::CaseInsensitive)) {
             job.status = DownloadJob::Status::Downloading;
-            job.message = tr("正在无损转成 MP4");
+            job.message = tr("正在合成 MP4");
             startRemux(id);
         } else {
             finishJob(id, job.filePath, true, tr("下载完成"));
@@ -1941,10 +1948,10 @@ void DownloadManager::startJob(const QString &id)
                     j.segmentIndex = int(received);
                     j.segmentCount = int(total);
                     j.message = j.snapshot
-                        ? tr("正在下载 %1/%2 分片（快照，可能不完整）")
+                        ? tr("正在下载 %1/%2 分片（兼容模式，快照可能不完整）")
                               .arg(received)
                               .arg(total)
-                        : tr("正在下载 %1/%2 分片").arg(received).arg(total);
+                        : tr("正在下载 %1/%2 分片（兼容模式）").arg(received).arg(total);
                 } else {
                     j.bytesReceived = received;
                     j.bytesTotal = total;
@@ -1998,8 +2005,8 @@ void DownloadManager::startJob(const QString &id)
                         // 转封装期间退出可直接恢复，不必重新下载。
                         j.status = DownloadJob::Status::Downloading;
                         j.message = j.snapshot
-                            ? tr("正在无损转成 MP4（当前分片快照）")
-                            : tr("正在无损转成 MP4");
+                            ? tr("正在合成 MP4（当前分片快照）")
+                            : tr("正在合成 MP4");
                         scheduleSave();
                         startRemux(id);
                         return;
@@ -2027,8 +2034,8 @@ void DownloadManager::startJob(const QString &id)
                     j.committed = true;
                     j.status = DownloadJob::Status::Downloading;
                     j.message = j.snapshot
-                        ? tr("正在无损转成 MP4（当前分片快照）")
-                        : tr("正在无损转成 MP4");
+                        ? tr("正在合成 MP4（当前分片快照）")
+                        : tr("正在合成 MP4");
                     scheduleSave();
                     startRemux(id);
                 } else {
@@ -2182,8 +2189,8 @@ void DownloadManager::startCacheBackedJob(const QString &id)
     if (job.allowIncomplete || !DownloadTask::looksLikeHls(job.url)
         || !MediaRemux::isAvailable()) {
         fallbackCacheBackedToLegacy(
-            id, !MediaRemux::isAvailable() ? tr("没有找到 FFmpeg，改用直连 HLS 下载")
-                                           : tr("改用直连 HLS 下载"));
+            id, !MediaRemux::isAvailable() ? tr("没有找到 FFmpeg，改用分片下载")
+                                           : tr("改用分片下载"));
         return;
     }
 
@@ -2195,7 +2202,7 @@ void DownloadManager::startCacheBackedJob(const QString &id)
 
     job.status = DownloadJob::Status::Downloading;
     job.cachePercent = 0;
-    job.message = tr("正在把 HLS 写入播放缓存");
+    job.message = tr("正在下载影视轨");
     job.cacheVideoPath.clear();
     job.cacheAudioPath.clear();
     job.cacheHasAudio = false;
@@ -2210,7 +2217,7 @@ void DownloadManager::startCacheBackedJob(const QString &id)
         || !m_hlsCoordinator->requestDownload(id, cacheItem, job.url, options)) {
         // 协调器已退出或拒绝接收：退回原有暂存 TS 链路，保证下载入口不失效。
         m_hlsRequests.remove(id);
-        fallbackCacheBackedToLegacy(id, tr("播放缓存不可用，改用暂存下载"));
+        fallbackCacheBackedToLegacy(id, tr("播放缓存不可用，改用分片下载"));
         return;
     }
 
@@ -2332,7 +2339,7 @@ bool DownloadManager::startCacheCompose(const QString &id, const QString &videoP
     // 最终文件字节数接管。
     job.cachePercent = -1;
     job.status = DownloadJob::Status::Downloading;
-    job.message = tr("正在从播放缓存合成 MP4");
+    job.message = tr("正在合成 MP4");
     scheduleSave();
     scheduleNotify();
 
@@ -2495,8 +2502,8 @@ void DownloadManager::startRemux(const QString &id)
     // 从失败记录重试时，retryJob 只把状态置为“等待重试”；转码可能持续数分钟，
     // 必须切到“转码中”并落盘通知，否则下载管理器会一直停在等待状态。
     job.status = DownloadJob::Status::Downloading;
-    job.message = job.snapshot ? tr("正在无损转成 MP4（当前分片快照）")
-                               : tr("正在无损转成 MP4");
+    job.message = job.snapshot ? tr("正在合成 MP4（当前分片快照）")
+                               : tr("正在合成 MP4");
     scheduleSave();
     scheduleNotify();
     m_remuxOutputs.insert(id, output);

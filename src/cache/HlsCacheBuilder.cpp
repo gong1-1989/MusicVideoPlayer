@@ -1174,11 +1174,13 @@ void HlsCacheBuilder::emitProgress()
     if (!force && now - m_lastProgressMs < 500)
         return;
 
+    // 这里只描述轨道进度，不把“影视缓存”这种内部链路名写进 detail：
+    // 手动下载和播放缓存共用同一个信号，由各自的界面补上下文。
     const QString detail = m_hasAudio
-        ? tr("影视缓存：视频 %1% / 音轨 %2%")
+        ? tr("视频轨 %1% / 音频轨 %2%")
               .arg(m_videoPct >= 0 ? QString::number(m_videoPct) : QStringLiteral("…"),
                    m_audioPct >= 0 ? QString::number(m_audioPct) : QStringLiteral("…"))
-        : (percent >= 0 ? tr("影视缓存：%1%").arg(percent) : tr("影视缓存：下载中"));
+        : (percent >= 0 ? tr("视频轨 %1%").arg(percent) : tr("影视轨"));
     m_lastOverallPct = percent;
     m_lastProgressMs = now;
     emit progressChanged(m_item, percent, detail);

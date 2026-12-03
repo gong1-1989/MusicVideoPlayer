@@ -152,10 +152,16 @@ MainWindow::MainWindow(QWidget *parent)
             [this, playbackRequestId](const QString &requestId, const MediaItem &,
                                       int percent, const QString &detail) {
                 // 协调器同时承载下载请求，状态行只显示当前播放缓存。
-                Q_UNUSED(percent);
                 if (requestId != playbackRequestId)
                     return;
-                m_status->showProgress(detail);
+                // 构建器只给轨道进度；播放页仍补上“影视缓存”语境，
+                // 与下载管理器里的“正在下载：视频轨 …”区分开。
+                if (percent >= 100)
+                    m_status->showProgress(tr("影视缓存完成"));
+                else if (detail.isEmpty())
+                    m_status->showProgress(tr("影视缓存：下载中"));
+                else
+                    m_status->showProgress(tr("影视缓存：%1").arg(detail));
             });
     connect(m_hlsCache, &HlsCacheCoordinator::completed, this,
             [this, playbackRequestId](const QString &requestId, const MediaItem &item,
