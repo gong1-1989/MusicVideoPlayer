@@ -663,16 +663,24 @@ void PlaylistController::addSearchItems(const QVector<MediaItem> &items, MediaTy
     // 全部剧集一次传进来，播放列表据此在树里折叠成一行。
     QHash<QString, int> collectionCounts;
     for (const MediaItem &item : items) {
-        if (type == MediaType::Video && !item.collectionKey.isEmpty())
-            ++collectionCounts[item.collectionKey];
+        if (type != MediaType::Video || item.collectionKey.isEmpty())
+            continue;
+        MediaItem copy = item;
+        copy.type = type;
+        copy.collectionTitle = collectionTitleFor(copy);
+        const QString groupKey = PlaylistTreeModel::groupKeyForItem(copy);
+        if (!groupKey.isEmpty())
+            ++collectionCounts[groupKey];
     }
     for (const MediaItem &original : items) {
         MediaItem copy = original;
         copy.type = type;
         copy.previewOnly = false;
+        QString groupKey;
         if (type == MediaType::Video && !copy.collectionKey.isEmpty()) {
-            copy.collectionSize = collectionCounts.value(copy.collectionKey, 1);
             copy.collectionTitle = collectionTitleFor(copy);
+            groupKey = PlaylistTreeModel::groupKeyForItem(copy);
+            copy.collectionSize = collectionCounts.value(groupKey, 1);
         }
 
         if (model->addItem(copy)) {
@@ -1194,7 +1202,7 @@ QVector<int> PlaylistController::videoRowsForDrag(const QVector<int> &selectedRo
         const MediaItem item = m_videoModel->itemAt(row);
         if (!item.isValid())
             continue;
-        const QString key = item.collectionKey;
+        const QString key = PlaylistTreeModel::groupKeyForItem(item);
         const QModelIndex group = key.isEmpty() ? QModelIndex()
                                                : m_videoTreeModel->indexForGroup(key);
         if (!key.isEmpty() && group.isValid()) {
@@ -1292,20 +1300,20 @@ bool PlaylistController::reorderVideoSelection(const QVector<int> &rows,
     if (rows.isEmpty())
         return false;
 
-    // 按树模型同样的规则生成顶层实体：同一 collectionKey 且至少 2 集折叠成
+    // 按树模型同样的规则生成顶层实体：同一分组键且至少 2 集折叠成
     // 一个实体，其余是独立条目。分组行内部顺序保持源顺序。
     QHash<QString, int> counts;
     for (int row = 0; row < model->rowCount(); ++row) {
-        const MediaItem item = model->itemAt(row);
-        if (item.type == MediaType::Video && !item.collectionKey.isEmpty())
-            ++counts[item.collectionKey];
+        const QString key = PlaylistTreeModel::groupKeyForItem(model->itemAt(row));
+        if (!key.isEmpty())
+            ++counts[key];
     }
 
     QVector<Entity> entities;
     QSet<QString> built;
     for (int row = 0; row < model->rowCount(); ++row) {
         const MediaItem item = model->itemAt(row);
-        const QString key = item.type == MediaType::Video ? item.collectionKey : QString();
+        const QString key = PlaylistTreeModel::groupKeyForItem(item);
         if (!key.isEmpty() && counts.value(key) >= 2) {
             if (built.contains(key))
                 continue;
@@ -1313,7 +1321,7 @@ bool PlaylistController::reorderVideoSelection(const QVector<int> &rows,
             Entity entity;
             entity.key = key;
             for (int candidate = 0; candidate < model->rowCount(); ++candidate) {
-                if (model->itemAt(candidate).collectionKey == key)
+                if (PlaylistTreeModel::groupKeyForItem(model->itemAt(candidate)) == key)
                     entity.rows.append(candidate);
             }
             entities.append(entity);
@@ -1375,7 +1383,8 @@ bool PlaylistController::reorderVideoSelection(const QVector<int> &rows,
     QSet<int> movingGroupRows;
     for (int row : std::as_const(rows)) {
         const MediaItem item = model->itemAt(row);
-        if (!item.collectionKey.isEmpty() && selectedKeys.contains(item.collectionKey))
+        const QString groupKey = PlaylistTreeModel::groupKeyForItem(item);
+        if (!groupKey.isEmpty() && selectedKeys.contains(groupKey))
             movingGroupRows.insert(row);
     }
     QVector<MediaItem> selectedLeaves;
@@ -1543,7 +1552,7 @@ void PlaylistController::removeRowsBatch(MediaType type, QVector<int> rows)
 
     // 分组大小必须在删除前取：删到只剩 1 集时树模型会散组，
     // 删除后再查就无法判断这次是不是删掉了整部剧。
-    const QString removedCollectionKey = removedItems.first().collectionKey;
+    const QString removedCollectionKey = PlaylistTreeModel::groupKeyForItem(removedItems.first());
     const int removedCollectionSize =
         type == MediaType::Video && !removedCollectionKey.isEmpty() && m_videoTreeModel != nullptr
             ? m_videoTreeModel->sourceRowsForGroup(removedCollectionKey).size()
@@ -1586,11 +1595,13 @@ void PlaylistController::removeRowsBatch(MediaType type, QVector<int> rows)
     }
 
     // 整组删除时优先说“整部剧”，比单纯“移除了 N 个条目”更符合用户操作。
-    const QString key = removedItems.first().collectionKey;
+    const QString key = PlaylistTreeModel::groupKeyForItem(removedItems.first());
     const bool sameCollection =
         type == MediaType::Video && !key.isEmpty()
         && std::all_of(removedItems.cbegin(), removedItems.cend(),
-                       [&key](const MediaItem &item) { return item.collectionKey == key; });
+                       [&key](const MediaItem &item) {
+                           return PlaylistTreeModel::groupKeyForItem(item) == key;
+                       });
     if (sameCollection) {
         const QString name = removedItems.first().collectionTitle.trimmed().isEmpty()
                                  ? removedItems.first().title
@@ -1639,10 +1650,11 @@ void PlaylistController::downloadSelectedItems(MediaType type, bool missingOnly)
             continue;
         }
         ++submitted;
-        if (type == MediaType::Video && !item.collectionKey.isEmpty()) {
-            if (!collections.contains(item.collectionKey))
-                collectionOrder.append(item.collectionKey);
-            collections[item.collectionKey].append(item);
+        const QString groupKey = PlaylistTreeModel::groupKeyForItem(item);
+        if (type == MediaType::Video && !groupKey.isEmpty()) {
+            if (!collections.contains(groupKey))
+                collectionOrder.append(groupKey);
+            collections[groupKey].append(item);
         } else {
             singles.append(item);
         }

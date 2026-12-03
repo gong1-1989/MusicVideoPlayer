@@ -58,6 +58,23 @@ void makeDraggable(QStandardItem *item)
 
 } // namespace
 
+/// @brief 生成播放列表内的剧集分组键：搜索Key + 规范剧名。
+/// @note collectionKey 由“源 ID + 单次搜索序号”组成，每次搜索都会从头递增，
+///       跨搜索并不唯一；只按它分组会把不同剧（如黑猫警长第一部/第二部）
+///       并成一组，后加入的剧看起来“消失”，再次添加只提示“已存在”。
+QString PlaylistTreeModel::groupKeyForItem(const MediaItem &item)
+{
+    if (item.type != MediaType::Video || item.collectionKey.isEmpty())
+        return QString();
+
+    QString title = stripCollectionCount(item.collectionTitle);
+    if (title.isEmpty())
+        title = stripEpisodeSuffix(stripCollectionCount(item.title));
+    title = title.trimmed();
+    // \x1f 不会出现在正常标题里，避免 key 与 title 拼接时产生歧义。
+    return item.collectionKey + QChar(0x1f) + title;
+}
+
 PlaylistTreeModel::PlaylistTreeModel(PlaylistModel *source, QObject *parent)
     : QStandardItemModel(parent)
     , m_source(source)
@@ -233,15 +250,15 @@ void PlaylistTreeModel::rebuild()
     QHash<QString, int> countByKey;
     for (int row = 0; row < m_source->size(); ++row) {
         const MediaItem item = m_source->itemAt(row);
-        if (item.type == MediaType::Video && !item.collectionKey.isEmpty())
-            ++countByKey[item.collectionKey];
+        const QString key = groupKeyForItem(item);
+        if (!key.isEmpty())
+            ++countByKey[key];
     }
 
     QSet<QString> builtGroups;
     for (int row = 0; row < m_source->size(); ++row) {
         const MediaItem sourceItem = m_source->itemAt(row);
-        const QString key = sourceItem.type == MediaType::Video ? sourceItem.collectionKey
-                                                                : QString();
+        const QString key = groupKeyForItem(sourceItem);
         if (key.isEmpty() || countByKey.value(key) < 2) {
             QString leafText =
                 m_source->data(m_source->index(row, 0), Qt::DisplayRole).toString();
@@ -256,15 +273,14 @@ void PlaylistTreeModel::rebuild()
             makeDraggable(leaf);
             leaf->setData(row, SourceRowRole);
             leaf->setData(false, IsGroupRole);
-            leaf->setData(sourceItem.type == MediaType::Video ? sourceItem.collectionKey
-                                                              : QString(),
+            leaf->setData(sourceItem.type == MediaType::Video ? key : QString(),
                           GroupKeyRole);
             leaf->setData(1, GroupSizeRole);
             leaf->setToolTip(m_source->data(m_source->index(row, 0), Qt::ToolTipRole).toString());
             invisibleRootItem()->appendRow(leaf);
             m_sourceDisplay.insert(
                 row, m_source->data(m_source->index(row, 0), Qt::DisplayRole).toString()
-                         + sourceItem.collectionKey + sourceItem.collectionTitle
+                         + key + sourceItem.collectionTitle
                          + QString::number(sourceItem.collectionSize));
             continue;
         }
@@ -276,7 +292,7 @@ void PlaylistTreeModel::rebuild()
         QVector<int> rows;
         for (int candidate = 0; candidate < m_source->size(); ++candidate) {
             const MediaItem item = m_source->itemAt(candidate);
-            if (item.type == MediaType::Video && item.collectionKey == key)
+            if (groupKeyForItem(item) == key)
                 rows.append(candidate);
         }
 
@@ -314,7 +330,7 @@ void PlaylistTreeModel::rebuild()
             groupItem->appendRow(child);
             m_sourceDisplay.insert(
                 sourceRow, m_source->data(m_source->index(sourceRow, 0), Qt::DisplayRole).toString()
-                               + item.collectionKey + item.collectionTitle
+                               + key + item.collectionTitle
                                + QString::number(item.collectionSize));
         }
     }
@@ -331,7 +347,8 @@ void PlaylistTreeModel::onSourceDataChanged(const QModelIndex &topLeft,
         const MediaItem item = m_source->itemAt(row);
         const QString fingerprint =
             m_source->data(m_source->index(row, 0), Qt::DisplayRole).toString()
-            + item.collectionKey + item.collectionTitle + QString::number(item.collectionSize);
+            + groupKeyForItem(item) + item.collectionTitle
+            + QString::number(item.collectionSize);
         if (m_sourceDisplay.value(row) != fingerprint) {
             rebuild();
             return;

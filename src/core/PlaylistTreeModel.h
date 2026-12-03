@@ -9,6 +9,7 @@
 
 class QMimeData;
 class PlaylistModel;
+struct MediaItem;
 
 /// 视频播放列表的展示层：把扁平 PlaylistModel 里同一部剧的多集折叠成
 /// 一个父节点，展开后再逐集显示。数据与播放仍以 PlaylistModel 的扁平行号
@@ -29,6 +30,11 @@ public:
     explicit PlaylistTreeModel(PlaylistModel *source, QObject *parent = nullptr);
 
     PlaylistModel *sourceModel() const { return m_source; }
+
+    /// 播放列表里一部剧的实际分组键。
+    /// 搜索结果的 collectionKey 只在单次搜索内唯一，跨搜索会被不同剧复用；
+    /// 因此不能只拿它分组，必须再拼上规范剧名，否则第一部和第二部会并成一组。
+    static QString groupKeyForItem(const MediaItem &item);
 
     QStringList mimeTypes() const override;
     QMimeData *mimeData(const QModelIndexList &indexes) const override;

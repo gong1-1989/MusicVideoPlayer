@@ -140,6 +140,7 @@ private slots:
     void settingsDialogMovesLayoutShortcutsAndConcurrency();
     void previewItemNeverPersistsUnlessPromoted();
     void addSearchItemsAddsWholeCollectionInOneBatch();
+    void playlistSplitsCollectionsWhenSearchKeyIsReused();
     void playlistReordersRowsAndBatchRemovesSelection();
     void playlistBatchDownloadExpandsVideoSeries();
     void downloadedItemSwitchesPlaylistToLocalSource();
@@ -935,6 +936,42 @@ void UiLogicTest::addSearchItemsAddsWholeCollectionInOneBatch()
         qunsetenv("MVP_DATA_DIR");
     else
         qputenv("MVP_DATA_DIR", oldDataDir);
+}
+
+/// @brief 不同搜索可能复用同一个 collectionKey；播放列表必须按剧名再分组，
+///        不能把第一部和第二部并成一个父节点。
+void UiLogicTest::playlistSplitsCollectionsWhenSearchKeyIsReused()
+{
+    PlaylistModel source;
+    QVector<MediaItem> items;
+    int serial = 0;
+    const auto appendCollection = [&items, &serial](const QString &key, const QString &title,
+                                                   int count) {
+        for (int i = 1; i <= count; ++i) {
+            MediaItem episode;
+            episode.type = MediaType::Video;
+            episode.title = QStringLiteral("%1 第 %2 集").arg(title).arg(i);
+            episode.url = QUrl(QStringLiteral("https://example.com/episode-%1.m3u8")
+                                   .arg(++serial));
+            episode.online = true;
+            episode.collectionKey = key;
+            episode.collectionTitle = title;
+            items.append(episode);
+        }
+    };
+    // 两次独立搜索都对“量子备用A”的第一部合集从 #1 开始计数。
+    appendCollection(QStringLiteral("web_lzizy1#1"), QStringLiteral("黑猫警长第一部"), 2);
+    appendCollection(QStringLiteral("web_lzizy1#1"), QStringLiteral("黑猫警长第二部"), 3);
+    source.setItems(items);
+
+    PlaylistTreeModel tree(&source);
+    QCOMPARE(tree.rowCount(), 2);
+    QCOMPARE(tree.index(0, 0).data(Qt::DisplayRole).toString(),
+             QStringLiteral("黑猫警长第一部（共2集）"));
+    QCOMPARE(tree.index(1, 0).data(Qt::DisplayRole).toString(),
+             QStringLiteral("黑猫警长第二部（共3集）"));
+    QCOMPARE(tree.rowCount(tree.index(0, 0)), 2);
+    QCOMPARE(tree.rowCount(tree.index(1, 0)), 3);
 }
 
 /// @brief 播放列表必须支持多选、内部拖拽，并能按完整排列重排。
