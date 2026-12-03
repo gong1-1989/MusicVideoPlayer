@@ -154,6 +154,7 @@ private slots:
     void playlistBatchDownloadExpandsVideoSeries();
     void downloadedItemSwitchesPlaylistToLocalSource();
     void proprietaryVideoFilesAreRejectedWithHint();
+    void localFolderImportGroupsEpisodesInNaturalOrder();
     void settingsVolumePersistsPlaybackValue();
     void settingsPlaybackRatePersistsPerType();
     void settingsRemoveCacheCheckboxReflectsSetting();
@@ -1260,6 +1261,138 @@ void UiLogicTest::proprietaryVideoFilesAreRejectedWithHint()
     const QString musicFilter =
         PlaylistController::localFileDialogFilter(MediaType::Music);
     QVERIFY2(!musicFilter.contains(QStringLiteral("*.bhd")), qPrintable(musicFilter));
+}
+
+/// @brief 文件夹导入必须递归收集、自然排序，并折叠成一部剧。
+/// @note 之前多选单个文件加入的条目也要能被文件夹导入补上分组，
+///       否则列表里会出现“同剧一部分折叠、一部分散着”的割裂状态。
+void UiLogicTest::localFolderImportGroupsEpisodesInNaturalOrder()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString dataDir = temp.filePath(QStringLiteral("data"));
+    QVERIFY(QDir().mkpath(dataDir));
+    const QString seriesDir = temp.filePath(QStringLiteral("测试剧"));
+    QVERIFY(QDir().mkpath(seriesDir));
+
+    const QStringList names = {
+        QStringLiteral("测试剧 第10集.mp4"),
+        QStringLiteral("测试剧 第1集.mp4"),
+        QStringLiteral("测试剧 第2集.mp4"),
+    };
+    for (const QString &name : names) {
+        QFile file(QDir(seriesDir).filePath(name));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("placeholder");
+        file.close();
+    }
+
+    const QByteArray oldDataDir = qgetenv("MVP_DATA_DIR");
+    qputenv("MVP_DATA_DIR", dataDir.toUtf8());
+
+    PlaybackController player;
+    QTabWidget tabs;
+    QListView *musicView = new QListView;
+    QTreeView *videoView = new QTreeView;
+    tabs.addTab(musicView, QStringLiteral("音乐"));
+    tabs.addTab(videoView, QStringLiteral("视频"));
+    PlaylistController controller(&player, PlaylistUi{musicView, videoView, &tabs});
+
+    // 先模拟“搜索结果下载完成”留下的条目：它保留 webUrl，身份不是纯路径；
+    // 再按旧方式单独导入另一集。两种历史数据都要能被文件夹导入合并，
+    // 不能因为身份规则不同多出一行。
+    MediaItem downloadedEpisode;
+    downloadedEpisode.type = MediaType::Video;
+    downloadedEpisode.title = QStringLiteral("测试剧 第1集");
+    downloadedEpisode.url = QUrl::fromLocalFile(QDir(seriesDir).filePath(names.at(1)));
+    downloadedEpisode.webUrl = QUrl(QStringLiteral("https://example.com/detail/test"));
+    downloadedEpisode.online = false;
+    downloadedEpisode.collectionKey = QStringLiteral("online:test");
+    downloadedEpisode.collectionTitle = QStringLiteral("测试剧");
+    QVERIFY(controller.videoModel()->addItem(downloadedEpisode));
+    controller.addLocalFiles(MediaType::Video,
+                             {QDir(seriesDir).filePath(names.at(2))});
+    QCOMPARE(controller.videoModel()->size(), 2);
+    QCOMPARE(controller.videoModel()->itemAt(0).collectionKey,
+             QStringLiteral("online:test"));
+
+    // 再导入整个文件夹：不能新增重复行，还要把已有两集补进同一分组，
+    // 并把第 10 集按自然顺序排到第 2 集之后。
+    const int before = controller.videoModel()->size();
+    controller.addLocalFolder(MediaType::Video, seriesDir);
+    QCOMPARE(controller.videoModel()->size(), before + 1);
+
+    QStringList titles;
+    for (int row = 0; row < controller.videoModel()->size(); ++row)
+        titles.append(controller.videoModel()->itemAt(row).title);
+    const QStringList expectedTitles = {
+        QStringLiteral("测试剧 第1集"),
+        QStringLiteral("测试剧 第2集"),
+        QStringLiteral("测试剧 第10集"),
+    };
+    QCOMPARE(titles, expectedTitles);
+
+    const QString expectedKey =
+        QStringLiteral("local:") + QDir::cleanPath(QFileInfo(seriesDir).canonicalFilePath());
+    for (int row = 0; row < controller.videoModel()->size(); ++row) {
+        const MediaItem item = controller.videoModel()->itemAt(row);
+        QCOMPARE(item.collectionKey, expectedKey);
+        QCOMPARE(item.collectionTitle, QStringLiteral("测试剧"));
+        QCOMPARE(item.collectionSize, 3);
+    }
+
+    // 树模型必须把三集折叠成一个“测试剧（共3集）”父节点。
+    PlaylistTreeModel tree(controller.videoModel());
+    QCOMPARE(tree.rowCount(), 1);
+    const QModelIndex group = tree.index(0, 0);
+    QVERIFY(tree.isGroup(group));
+    QCOMPARE(tree.groupSize(group), 3);
+    QCOMPARE(tree.rowCount(group), 3);
+
+    // 分组信息要随播放列表持久化，重启后仍能折叠。
+    const QVector<MediaItem> saved = PlaylistStore::load(MediaType::Video);
+    QCOMPARE(saved.size(), 3);
+    for (const MediaItem &item : saved) {
+        QCOMPARE(item.collectionKey, expectedKey);
+        QCOMPARE(item.collectionTitle, QStringLiteral("测试剧"));
+        QCOMPARE(item.collectionSize, 3);
+    }
+
+    // 子目录必须递归收集：第二季不能因为不在根目录而被漏掉。
+    const QString nestedSeries = temp.filePath(QStringLiteral("嵌套剧"));
+    const QString nestedSeason = QDir(nestedSeries).filePath(QStringLiteral("第二季"));
+    QVERIFY(QDir().mkpath(nestedSeason));
+    const QStringList nestedFiles = {
+        QDir(nestedSeries).filePath(QStringLiteral("嵌套剧 第1集.mp4")),
+        QDir(nestedSeason).filePath(QStringLiteral("嵌套剧 第2集.mp4")),
+    };
+    for (const QString &path : nestedFiles) {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("placeholder");
+        file.close();
+    }
+    controller.addLocalFolder(MediaType::Video, nestedSeries);
+    QCOMPARE(controller.videoModel()->size(), 5);
+    bool nestedImported = false;
+    for (int row = 0; row < controller.videoModel()->size(); ++row) {
+        const MediaItem item = controller.videoModel()->itemAt(row);
+        if (item.title != QStringLiteral("嵌套剧 第2集"))
+            continue;
+        nestedImported = !item.collectionKey.isEmpty();
+        break;
+    }
+    QVERIFY2(nestedImported,
+             qPrintable(QStringLiteral("第二季子目录中的视频没有被递归导入")));
+
+    // 同一文件夹重复导入只更新元数据，不新增条目。
+    controller.addLocalFolder(MediaType::Video, seriesDir);
+    QCOMPARE(controller.videoModel()->size(), 5);
+
+    if (oldDataDir.isEmpty())
+        qunsetenv("MVP_DATA_DIR");
+    else
+        qputenv("MVP_DATA_DIR", oldDataDir);
 }
 
 void UiLogicTest::settingsVolumePersistsPlaybackValue()

@@ -2,6 +2,7 @@
 /// @brief 音乐/视频两个播放列表的恢复、保存、导入、增删与右键菜单。
 #include "ui/PlaylistController.h"
 #include "util/Logging.h"
+#include "util/MediaExtensions.h"
 
 #include "cache/MediaCache.h"
 #include "cache/LyricsCache.h"
@@ -13,6 +14,9 @@
 
 #include <QAbstractItemView>
 #include <QAction>
+#include <QCollator>
+#include <QDir>
+#include <QDirIterator>
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
@@ -128,14 +132,48 @@ QString proprietaryPlayerForSuffix(const QString &suffix)
     return players.value(suffix.toLower());
 }
 
-QString proprietaryVideoFilterPatterns()
+QString suffixFilterPatterns(const QStringList &suffixes)
 {
     QStringList patterns;
-    const QStringList suffixes = proprietaryVideoSuffixes();
     patterns.reserve(suffixes.size());
     for (const QString &suffix : suffixes)
         patterns.append(QStringLiteral("*.") + suffix);
     return patterns.join(QLatin1Char(' '));
+}
+
+QString proprietaryVideoFilterPatterns()
+{
+    return suffixFilterPatterns(proprietaryVideoSuffixes());
+}
+
+/// 文件选择框与目录扫描共用同一份后缀表，避免“对话框里看得到、
+/// 选文件夹时却扫不到”的不一致。
+const QStringList &localMusicSuffixes()
+{
+    static const QStringList suffixes = {
+        QStringLiteral("mp3"),  QStringLiteral("flac"), QStringLiteral("wav"),
+        QStringLiteral("m4a"),  QStringLiteral("m4b"),  QStringLiteral("aac"),
+        QStringLiteral("ogg"),  QStringLiteral("opus"), QStringLiteral("wma"),
+        QStringLiteral("ape"),  QStringLiteral("aiff"), QStringLiteral("aif"),
+        QStringLiteral("amr"),  QStringLiteral("ac3"),  QStringLiteral("mka"),
+        QStringLiteral("caf"),  QStringLiteral("wv"),
+    };
+    return suffixes;
+}
+
+const QStringList &localVideoSuffixes()
+{
+    static const QStringList suffixes = {
+        QStringLiteral("mp4"),  QStringLiteral("m4v"),  QStringLiteral("mkv"),
+        QStringLiteral("avi"),  QStringLiteral("mov"),  QStringLiteral("flv"),
+        QStringLiteral("wmv"),  QStringLiteral("webm"), QStringLiteral("ts"),
+        QStringLiteral("m2ts"), QStringLiteral("mts"),  QStringLiteral("mpg"),
+        QStringLiteral("mpeg"), QStringLiteral("3gp"),  QStringLiteral("3g2"),
+        QStringLiteral("ogv"),  QStringLiteral("rmvb"), QStringLiteral("rm"),
+        QStringLiteral("vob"),  QStringLiteral("asf"),  QStringLiteral("divx"),
+        QStringLiteral("f4v"),  QStringLiteral("m2v"),
+    };
+    return suffixes;
 }
 
 /// 播放列表分组标题：优先用源解析给出的基础剧名；旧条目没有该字段时
@@ -724,14 +762,42 @@ void PlaylistController::addSearchItems(const QVector<MediaItem> &items, MediaTy
 /// @brief 逐个导入本地文件；专用/加密格式统一拦截并汇总提示。
 /// @param type 目标列表类型，决定条目归入音乐或影视。
 /// @param files 待导入的本地路径列表。
+/// @param collectionKey 非空时把这一批文件标记为同一部剧；本地文件夹导入用。
+/// @param collectionTitle 剧名；为空时由调用方保证 key 仍能独立分组。
 /// @note 标题去掉扩展名；同目录同名 .lrc 自动作为本地歌词；同名条目由模型去重。
 ///       被拦下的格式按客户端分组提示，并阻止整批静默失败。
-void PlaylistController::addLocalFiles(MediaType type, const QStringList &files)
+void PlaylistController::addLocalFiles(MediaType type, const QStringList &files,
+                                       const QString &collectionKey,
+                                       const QString &collectionTitle)
 {
     PlaylistModel *model = modelFor(type);
     int added = 0;
+    int updated = 0;
     QStringList skippedFiles;
     QStringList skippedSuffixes;
+
+    // 先算整部剧的最终集数，并把 collectionSize 直接写进每一条待插入/
+    // 待刷新的条目。不能等全部插完再逐行回写：树模型会把每次 dataChanged
+    // 都当成结构变化重建，几百集的文件夹会因此反复重建、卡住界面。
+    int collectionSize = 0;
+    if (type == MediaType::Video && !collectionKey.isEmpty()) {
+        QSet<QString> candidatePaths;
+        for (const QString &path : files) {
+            const QFileInfo info(path);
+            if (proprietaryPlayerForSuffix(info.suffix()).isEmpty())
+                candidatePaths.insert(info.absoluteFilePath());
+        }
+        // 已在列表里、但本次文件夹里没有的旧集仍属于这部剧，不能漏算；
+        // 文件夹内已有的集由 candidatePaths 统一计数，避免重复。
+        for (int row = 0; row < model->size(); ++row) {
+            const MediaItem current = model->itemAt(row);
+            if (current.collectionKey == collectionKey
+                && !candidatePaths.contains(current.url.toLocalFile())) {
+                ++collectionSize;
+            }
+        }
+        collectionSize += candidatePaths.size();
+    }
 
     for (const QString &path : files) {
         const QFileInfo info(path);
@@ -750,12 +816,64 @@ void PlaylistController::addLocalFiles(MediaType type, const QStringList &files)
         item.title = info.completeBaseName().isEmpty() ? info.fileName() : info.completeBaseName();
         item.url = QUrl::fromLocalFile(info.absoluteFilePath());
         item.online = false;
+        if (type == MediaType::Video && !collectionKey.isEmpty()) {
+            item.collectionKey = collectionKey;
+            item.collectionTitle = collectionTitle;
+            item.collectionSize = collectionSize;
+        }
 
         // 同名 .lrc 作为本地歌词
         const QString lyricPath = info.absolutePath() + QLatin1Char('/')
                                 + info.completeBaseName() + QStringLiteral(".lrc");
         if (QFileInfo::exists(lyricPath))
             item.lyricUrl = QUrl::fromLocalFile(lyricPath);
+
+        // 之前单独加过的同一文件再次通过文件夹导入时，不新增重复行；
+        // 但如果这次带了剧集分组信息，必须刷新已有行，否则用户会看到
+        // “新文件加不进来、旧文件也不折叠”的半成品状态。
+        const int existingRow = model->indexOf(item);
+        if (existingRow >= 0) {
+            if (!collectionKey.isEmpty() && model->refreshItem(existingRow, item))
+                ++updated;
+            continue;
+        }
+
+        // 下载完成的条目保留了 webUrl，身份是“网页 + 标题”，与纯本地文件
+        // 的“路径”身份不同；但同一个磁盘文件不能因此再加一遍。这里按
+        // URL 兜底命中已有本地行，只补剧集分组，不覆盖在线剧名。
+        int samePathRow = -1;
+        for (int row = 0; row < model->size(); ++row) {
+            const MediaItem current = model->itemAt(row);
+            if (!current.online && current.url == item.url) {
+                samePathRow = row;
+                break;
+            }
+        }
+        if (samePathRow >= 0) {
+            if (!collectionKey.isEmpty()) {
+                MediaItem current = model->itemAt(samePathRow);
+                bool metadataChanged = false;
+                if (current.collectionKey != item.collectionKey) {
+                    current.collectionKey = item.collectionKey;
+                    metadataChanged = true;
+                }
+                if (current.collectionTitle != item.collectionTitle) {
+                    current.collectionTitle = item.collectionTitle;
+                    metadataChanged = true;
+                }
+                if (current.collectionSize != item.collectionSize) {
+                    current.collectionSize = item.collectionSize;
+                    metadataChanged = true;
+                }
+                if (!item.lyricUrl.isEmpty() && current.lyricUrl != item.lyricUrl) {
+                    current.lyricUrl = item.lyricUrl;
+                    metadataChanged = true;
+                }
+                if (metadataChanged && model->updateItem(samePathRow, current))
+                    ++updated;
+            }
+            continue;
+        }
 
         if (model->addItem(item))
             ++added;
@@ -784,14 +902,20 @@ void PlaylistController::addLocalFiles(MediaType type, const QStringList &files)
         box.exec();
     }
 
-    if (added > 0) {
+    const bool changed = added > 0 || updated > 0;
+    if (changed) {
         if (save()) {
-            emit statusMessage(
-                skippedFiles.isEmpty()
-                    ? tr("已添加 %1 个文件").arg(added)
-                    : tr("已添加 %1 个文件，跳过 %2 个专用格式文件")
-                          .arg(added)
-                          .arg(skippedFiles.size()));
+            QString message;
+            if (added > 0) {
+                message = tr("已添加 %1 个文件").arg(added);
+                if (updated > 0)
+                    message += tr("，并更新 %1 个已有条目的剧集归属").arg(updated);
+            } else {
+                message = tr("已更新 %1 个已有条目的剧集归属").arg(updated);
+            }
+            if (!skippedFiles.isEmpty())
+                message += tr("，跳过 %1 个专用格式文件").arg(skippedFiles.size());
+            emit statusMessage(message);
         }
     } else if (!skippedFiles.isEmpty()) {
         emit statusMessage(tr("已跳过 %1 个专用格式文件").arg(skippedFiles.size()));
@@ -799,8 +923,8 @@ void PlaylistController::addLocalFiles(MediaType type, const QStringList &files)
         emit statusMessage(tr("列表中已存在相同文件"));
     }
     MVP_LOG_INFO(lcPlaylist) << "加载本地文件" << (type == MediaType::Music ? "音乐" : "视频") << "共"
-                       << files.size() << "个，新增" << added << "个，跳过专用格式"
-                       << skippedFiles.size() << "个";
+                       << files.size() << "个，新增" << added << "个，更新" << updated
+                       << "个，跳过专用格式" << skippedFiles.size() << "个";
 }
 
 bool PlaylistController::updateDownloadedItem(const MediaItem &source, const QString &localPath)
@@ -893,6 +1017,93 @@ void PlaylistController::chooseLocalFiles(MediaType type)
     addLocalFiles(type, files);
 }
 
+/// @brief 扫描本地文件夹中的可导入视频。
+/// @note 递归子目录，便于“第一季/第二季”这类分层目录一次性导入；
+///       结果是相对路径的自然排序，`第 2 集` 不会排到 `第 10 集` 后面。
+QStringList PlaylistController::localFolderFiles(MediaType type, const QString &folder) const
+{
+    QStringList files;
+    if (folder.isEmpty() || !QFileInfo(folder).isDir())
+        return files;
+
+    const QStringList &allowed = type == MediaType::Music ? localMusicSuffixes()
+                                                          : localVideoSuffixes();
+    QDirIterator iterator(folder, QDir::Files | QDir::Readable,
+                          QDirIterator::Subdirectories);
+    while (iterator.hasNext()) {
+        const QString path = iterator.next();
+        const QString suffix = QFileInfo(path).suffix().toLower();
+        const bool supported = allowed.contains(suffix);
+        // 专用格式先收进来，交给 addLocalFiles 走统一提示，不能静默忽略。
+        const bool proprietary =
+            type == MediaType::Video && !proprietaryPlayerForSuffix(suffix).isEmpty();
+        if (supported || proprietary)
+            files.append(path);
+    }
+
+    QDir root(folder);
+    QCollator collator;
+    collator.setNumericMode(true);
+    collator.setCaseSensitivity(Qt::CaseInsensitive);
+    std::sort(files.begin(), files.end(), [&collator, &root](const QString &left,
+                                                             const QString &right) {
+        const int compared =
+            collator.compare(root.relativeFilePath(left), root.relativeFilePath(right));
+        return compared < 0;
+    });
+    return files;
+}
+
+/// @brief 导入一个本地影视文件夹，并把它折叠成一部剧。
+/// @param type 目标列表类型；界面只对视频列表开放。
+/// @param folder 用户选择的文件夹。
+/// @note collectionKey 使用规范绝对路径：同一个文件夹再次导入会命中同一组，
+///       不同文件夹即使同名也不会被误并成一部剧。
+void PlaylistController::addLocalFolder(MediaType type, const QString &folder)
+{
+    const QFileInfo folderInfo(folder);
+    if (!folderInfo.exists() || !folderInfo.isDir()) {
+        emit errorStatusMessage(tr("所选文件夹不存在或无法访问"));
+        return;
+    }
+
+    const QString canonical = folderInfo.canonicalFilePath();
+    const QString root = canonical.isEmpty() ? folderInfo.absoluteFilePath()
+                                             : canonical;
+    const QStringList files = localFolderFiles(type, root);
+    if (files.isEmpty()) {
+        emit statusMessage(type == MediaType::Music
+                               ? tr("所选文件夹中没有可添加的音乐文件")
+                               : tr("所选文件夹中没有可添加的影视文件"));
+        return;
+    }
+
+    QString collectionTitle = QFileInfo(root).fileName();
+    if (collectionTitle.isEmpty())
+        collectionTitle = QDir(root).dirName();
+    if (collectionTitle.isEmpty())
+        collectionTitle = type == MediaType::Music ? tr("本地音乐") : tr("本地影视");
+    const QString collectionKey = QStringLiteral("local:") + QDir::cleanPath(root);
+
+    AppSettings::setLastDir(root);
+    addLocalFiles(type, files, collectionKey, collectionTitle);
+}
+
+/// @brief 弹出文件夹选择框并导入整部本地剧集。
+/// @param type 目标列表类型。
+void PlaylistController::chooseLocalFolder(MediaType type)
+{
+    QWidget *parent = m_ui.tabs != nullptr ? m_ui.tabs->window() : nullptr;
+    const QString folder = QFileDialog::getExistingDirectory(
+        parent, type == MediaType::Music ? tr("选择音乐文件夹")
+                                         : tr("选择影视文件夹"),
+        AppSettings::lastDir(), QFileDialog::ShowDirsOnly);
+    if (folder.isEmpty())
+        return;
+
+    addLocalFolder(type, folder);
+}
+
 /// @brief 生成打开文件对话框的过滤器字符串。
 /// @param type 目标列表类型。
 /// @return 音乐只列常见音频后缀；影视先列常见视频后缀，再单列一组
@@ -900,17 +1111,15 @@ void PlaylistController::chooseLocalFiles(MediaType type)
 QString PlaylistController::localFileDialogFilter(MediaType type)
 {
     if (type == MediaType::Music) {
-        return tr("音乐文件 (*.mp3 *.flac *.wav *.m4a *.m4b *.aac *.ogg *.opus *.wma *.ape "
-                  "*.aiff *.aif *.amr *.ac3 *.mka *.caf *.wv);;所有文件 (*)");
+        return tr("音乐文件 (%1);;所有文件 (*)")
+            .arg(suffixFilterPatterns(localMusicSuffixes()));
     }
 
     // 专用格式单独列一组，用户能看见文件，但导入时会统一拦截并提示。
     const QString proprietaryFilter =
         tr("播放器专用格式 (%1);;").arg(proprietaryVideoFilterPatterns());
-    return tr("视频文件 (*.mp4 *.m4v *.mkv *.avi *.mov *.flv *.wmv *.webm *.ts *.m2ts "
-              "*.mts *.mpg *.mpeg *.3gp *.3g2 *.ogv *.rmvb *.rm *.vob *.asf *.divx "
-              "*.f4v *.m2v);;%1所有文件 (*)")
-        .arg(proprietaryFilter);
+    return tr("视频文件 (%1);;%2所有文件 (*)")
+        .arg(suffixFilterPatterns(localVideoSuffixes()), proprietaryFilter);
 }
 
 void PlaylistController::bindView(QAbstractItemView *view, PlaylistModel *model, MediaType type)
@@ -1880,6 +2089,9 @@ void PlaylistController::showContextMenu(MediaType type, QAbstractItemView *view
     // 菜单跟着当前列表走：音乐列表只给音乐入口，视频列表只给视频入口
     QAction *addLocalAction = menu.addAction(type == MediaType::Music ? tr("加载本地音乐…")
                                                                      : tr("加载本地视频…"));
+    QAction *addLocalFolderAction = nullptr;
+    if (type == MediaType::Video)
+        addLocalFolderAction = menu.addAction(tr("加载本地影视文件夹…"));
 
     QAction *chosen = menu.exec(view->viewport()->mapToGlobal(pos));
     if (chosen == nullptr)
@@ -1997,6 +2209,8 @@ void PlaylistController::showContextMenu(MediaType type, QAbstractItemView *view
         clearPlaylist(type);
     } else if (chosen == addLocalAction) {
         chooseLocalFiles(type);
+    } else if (chosen == addLocalFolderAction) {
+        chooseLocalFolder(type);
     }
 }
 

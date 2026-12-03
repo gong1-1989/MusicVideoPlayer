@@ -32,8 +32,9 @@ public:
     PlaylistModel *sourceModel() const { return m_source; }
 
     /// 播放列表里一部剧的实际分组键。
-    /// 搜索结果的 collectionKey 只在单次搜索内唯一，跨搜索会被不同剧复用；
-    /// 因此不能只拿它分组，必须再拼上规范剧名，否则第一部和第二部会并成一组。
+    /// 在线搜索结果和本地文件夹导入都会写入 collectionKey：前者跨搜索
+    /// 可能被不同剧复用，因此仍需再拼上规范剧名；后者用目录绝对路径，
+    /// 天然能区分同名文件夹。
     static QString groupKeyForItem(const MediaItem &item);
 
     QStringList mimeTypes() const override;

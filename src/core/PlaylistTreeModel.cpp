@@ -58,10 +58,11 @@ void makeDraggable(QStandardItem *item)
 
 } // namespace
 
-/// @brief 生成播放列表内的剧集分组键：搜索Key + 规范剧名。
-/// @note collectionKey 由“源 ID + 单次搜索序号”组成，每次搜索都会从头递增，
-///       跨搜索并不唯一；只按它分组会把不同剧（如黑猫警长第一部/第二部）
-///       并成一组，后加入的剧看起来“消失”，再次添加只提示“已存在”。
+/// @brief 生成播放列表内的剧集分组键：来源键 + 规范剧名。
+/// @note 在线条目的 collectionKey 由“源 ID + 单次搜索序号”组成，每次搜索都会
+///       从头递增，跨搜索并不唯一；只按它分组会把不同剧（如黑猫警长第一部/
+///       第二部）并成一组，后加入的剧看起来“消失”，再次添加只提示“已存在”。
+///       本地文件夹导入则用规范绝对路径作来源键，不同目录即使同名也不会互并。
 QString PlaylistTreeModel::groupKeyForItem(const MediaItem &item)
 {
     if (item.type != MediaType::Video || item.collectionKey.isEmpty())

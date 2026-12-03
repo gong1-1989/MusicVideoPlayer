@@ -94,12 +94,21 @@ public:
     /// 已是本地的条目跳过并汇总提示。missingOnly 只用于文案和显式入口，
     /// 两种模式都不会重复提交本地条目。
     void downloadSelectedItems(MediaType type, bool missingOnly = false);
-    /// 本地文件导入：自动找同名 .lrc
-    void addLocalFiles(MediaType type, const QStringList &files);
+    /// 本地文件导入：自动找同名 .lrc。
+    /// @param collectionKey 非空时把这一批文件归入同一剧集分组；
+    ///        单个文件导入保持为空，只有文件夹导入会传。
+    /// @param collectionTitle 剧集分组标题，通常取文件夹名。
+    void addLocalFiles(MediaType type, const QStringList &files,
+                       const QString &collectionKey = QString(),
+                       const QString &collectionTitle = QString());
+    /// 导入一个本地影视文件夹：递归扫描、自然排序，并按文件夹折叠成一部剧。
+    void addLocalFolder(MediaType type, const QString &folder);
     /// 下载完成后把列表里同一来源条目更新为本地文件；找不到则忽略
     bool updateDownloadedItem(const MediaItem &source, const QString &localPath);
     /// 弹出文件选择框并导入本地音乐/视频，目录记忆走 AppSettings
     void chooseLocalFiles(MediaType type);
+    /// 弹出文件夹选择框并导入整部本地剧集，目录记忆走 AppSettings
+    void chooseLocalFolder(MediaType type);
     /// 本地文件选择器的过滤器；独立成静态函数便于测试专用格式分组
     static QString localFileDialogFilter(MediaType type);
 
@@ -120,6 +129,9 @@ protected:
 
 private:
     void bindView(QAbstractItemView *view, PlaylistModel *model, MediaType type);
+    /// 文件夹导入扫描：只收允许的本地后缀和播放器专用后缀（后者仍由
+    /// addLocalFiles 统一拦截提示），并按数字感知的自然顺序排序。
+    QStringList localFolderFiles(MediaType type, const QString &folder) const;
     /// 播放列表拖拽：只接受本列表的私有 MIME，按投影后的目标行算新顺序。
     bool handlePlaylistDragEvent(MediaType type, QAbstractItemView *view, QEvent *event);
     /// 当前视图选中的真实源行；视频分组节点展开为整组，子节点只取自身。
