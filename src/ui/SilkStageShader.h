@@ -507,29 +507,42 @@ vec4 blackHoleCore(vec2 p)
                     // 贴着视界下方横过去，看着像画错了
                     float prof = clamp(0.42 + 0.58 * pow(rIn / hr, 1.5), 0.0, 1.0)
                                * (1.0 - smoothstep(4.90, 6.30, hr));
-                    // 同心细纹 + 团块：纹路沿半径，沿角向会读成一把扇子。
-                    // 中频管"速度"不管"亮度"：扫描速度与湍流漂移速度都吃 uMid，
-                    // 中频厚的时候盘面明显搅得更快，而不是单纯变亮变暗。
+                    // 开普勒差动旋转：盘面图案按 r^-1.5 的角速度转，内圈快、外圈慢。
+                    // 之前是全盘同速平移，气团永远不会被剪开，所以看起来像死的唱片纹。
+                    // 差动之后同一团气会被拉成顺行旋臂，盘面自己就"活"了。
                     float midK = clamp(uMid, 0.0, 1.0);
-                    float streak = 0.66 + (0.34 + 0.10 * uMidAtk)
-                                * sin(hr * 8.5 - t * (1.4 + 3.0 * midK));
-                    float clump = 0.74 + (0.24 + 0.36 * midK)
-                                * fbm(hit.xz * 1.5 + vec2(t * (0.06 + 0.16 * midK),
-                                                          -t * (0.045 + 0.12 * midK)));
-                    vec3 emit = cc * beam * prof * (0.55 + 0.45 * streak) * clump * diskGain;
+                    float kep = pow(clamp(3.2 / max(hr, 2.0), 0.35, 1.6), 1.5);
+                    float kang = -t * kep * (0.55 + 0.35 * midK);
+                    float kc = cos(kang), ks = sin(kang);
+                    vec2 tq = vec2(hit.x * kc - hit.z * ks, hit.x * ks + hit.z * kc);
+                    // 两层噪声：大团 + 细丝，靠差动旋转被剪成旋臂
+                    float turbA = fbm(tq * 0.85 + vec2(2.10, -1.30));
+                    float turbB = fbm(tq * 2.20 + vec2(-t * 0.08, t * 0.11));
+                    float dens = 0.55 * turbA + 0.45 * turbB;
+                    // 条纹被湍流调制成断续弧段，不再是等间距同心圆
+                    float wob = (turbA - 0.5) * 0.55 + (turbB - 0.5) * 0.28;
+                    float streak = 0.58 + (0.34 + 0.10 * uMidAtk)
+                                * sin(hr * 7.2 - t * (1.2 + 2.6 * midK) + wob * 9.0);
+                    float clump = 0.60 + (0.44 + 0.44 * midK) * dens;
+                    vec3 emit = cc * beam * prof * (0.50 + 0.50 * streak) * clump * diskGain;
 
-                    // 高频 → 吸积云爆发：三团热斑绕盘跑，位置由相位自己走，
-                    // 但**亮度完全由 uFlare 决定**——包络来自高频 attack 的累积与衰减，
-                    // 所以鼓点、镲片一响热斑才亮，没有高频时它不是按自己的 sin 节拍乱闪。
-                    // 电平（uHigh）只留一点点常驻底，保证安静时盘也是热的。
+                    // 高频 → 吸积云爆发：三团热斑，角速度同样按开普勒（内圈快），
+                    // 形状沿角向拉长——被剪切的气团不是一个圆点。
+                    // 亮度全部由 uFlare（高频 attack 累积）给，没有鼓点就不闪。
                     float flareK = clamp(uFlare * 1.55 + uHigh * 0.35, 0.0, 2.0);
                     float flare = 0.0;
                     for (int k = 0; k < 3; ++k) {
                         float fk = float(k);
-                        float fa = t * (0.55 + 0.32 * fk) + fk * 2.30;
-                        vec2 fp = vec2(cos(fa), sin(fa)) * (3.70 + 0.95 * fk);
-                        float bump = pow(0.5 + 0.5 * sin(t * (2.30 + 1.15 * fk) + fk * 1.90), 10.0);
-                        flare += gauss(length(hit.xz - fp) / (0.42 + 0.16 * fk)) * bump;
+                        float fr = 3.60 + 1.00 * fk - 0.30 * fk * sin(t * 0.32 + fk * 1.1);
+                        float fa = t * 0.60 * pow(clamp(3.4 / fr, 0.30, 1.50), 1.5) + fk * 2.30;
+                        vec2 fp = vec2(cos(fa), sin(fa)) * fr;
+                        vec2 fd = hit.xz - fp;
+                        vec2 tdir = vec2(-sin(fa), cos(fa));
+                        vec2 rdir = vec2(cos(fa), sin(fa));
+                        float dl = dot(fd, tdir) / (0.56 + 0.20 * fk);
+                        float dr = dot(fd, rdir) / (0.26 + 0.10 * fk);
+                        float bump = pow(0.5 + 0.5 * sin(t * (2.10 + 0.90 * fk) + fk * 1.90), 10.0);
+                        flare += gauss(length(vec2(dl, dr))) * bump;
                     }
                     emit += mix(vec3(1.0, 0.97, 0.92), uOrbRim, 0.22) * flare * flareK * 3.00;
                     // 光学厚度：盘是厚盘，贴着看的那一面必须接近不透明，
@@ -582,22 +595,37 @@ vec4 blackHoleCore(vec2 p)
     {
         float lowT = clamp(uLow, 0.0, 1.0);
         float ph = uTdePhase;
-        float life = smoothstep(0.02, 0.16, ph) * (1.0 - smoothstep(0.72, 0.94, ph));
-        float a01 = atan(g.y, g.x) / 6.28318 + 0.5;
-        float aLoc = fract(a01 - ph * (1.6 + 0.8 * lowT));
-        float streamR = 1.90 - 1.20 * smoothstep(0.0, 0.55, aLoc);
-        float streamW = (0.070 + 0.026 * lowT) * (1.0 - 0.50 * smoothstep(0.0, 0.55, aLoc));
-        float mask = smoothstep(0.00, 0.05, aLoc) * (1.0 - smoothstep(0.54, 0.68, aLoc));
-        float stream = gauss((rad - streamR) / streamW) * mask;
-        float clumpS = gauss((rad - streamR) / (streamW * 0.60))
-                     * gauss((aLoc - 0.26) / 0.045);
-        // 碎块：把物质流打成断续的丝，不能是一根光滑的管子
-        float fraq = fbm(g * 2.4 + vec2(t * 0.18, -t * 0.12));
-        float tde = clamp(0.35 + 0.55 * uLow + 0.30 * uEnergy, 0.0, 1.6);
-        float sA = (stream * 0.85 + clumpS * 0.55) * (0.35 + 0.75 * fraq) * life * tde;
-        sA = clamp(sA, 0.0, 0.38 + 0.16 * lowT);
-        sA *= smoothstep(0.50, 0.66, rad);       // 卷到视界边上就被吃掉
-        vec3 sCol = mix(uOrbCool, uOrbRim, 0.65);
+        float life = smoothstep(0.02, 0.12, ph) * (1.0 - smoothstep(0.84, 0.98, ph));
+        // 落在盘面的投影上（和吸积盘同一个 0.52 扁率）。
+        // 之前用正圆算，读成"绕黑洞转的光环"，而不是"往盘里掉的东西"。
+        vec2 q = vec2(g.x, g.y / 0.52);
+        float rq = length(q);
+        float aq = atan(q.y, q.x) / 6.28318 + 0.5;
+        // s：这条流已经掉到哪一步。0 = 刚被撕出来，1 = 到视界边上。
+        float s = fract(aq - ph * (1.25 + 0.55 * lowT));
+        float uu = clamp(s / 0.42, 0.0, 1.0);
+        // 半径加速收缩：前段缓慢外扩，后段几乎垂直下坠（u^3 项）
+        float sr = 1.92 - 1.34 * (0.30 * uu + 0.70 * uu * uu * uu);
+        // 潮汐拉伸：越掉越细，末段拉成一根针
+        float w = (0.095 + 0.030 * lowT) * pow(1.0 - uu, 1.3) + 0.012;
+        // 只保留约 150° 的一段：整圈都留就成了一个大光环，读不出"往哪掉"
+        float mask = smoothstep(0.00, 0.05, s) * (1.0 - smoothstep(0.34, 0.44, s));
+        float stream = gauss((rq - sr) / w) * mask
+                     + 0.30 * gauss((rq - sr) / (w * 3.2)) * mask;   // 细核 + 外圈柔光
+        // 沿流的行进波：物质在动，不是一张固定的形状在原地转
+        float wave = pow(0.5 + 0.5 * sin(6.28318 * (s * 3.0 - ph * 6.0)), 3.0);
+        // 快落到底时亮一下，然后被视界直接吃掉——"被吞"就靠这一下
+        float knot = gauss((uu - 0.78) / 0.10) * gauss((rq - sr) / (w * 2.4));
+        // 亮度随下落递增（势能释放），到视界边骤然消失
+        float gain = (0.55 + 1.05 * uu) * smoothstep(0.64, 0.74, rq);
+        // 碎块：沿角向拉长成丝，不能是一根光滑的管子
+        float fraq = fbm(vec2(aq * 9.0 - ph * 2.0, rq * 1.7) + vec2(0.0, -t * 0.10));
+        float tde = clamp(0.30 + 0.60 * uLow + 0.30 * uEnergy, 0.0, 1.5);
+        float sA = (stream * (0.62 + 0.52 * wave) + knot * 0.55)
+                 * (0.35 + 0.85 * fraq) * life * tde * gain;
+        sA = clamp(sA, 0.0, 0.52 + 0.18 * lowT);
+        // 颜色要偏青，不能跟着盘一起发白，否则贴在亮盘上根本看不出是一条流
+        vec3 sCol = mix(uOrbCool, vec3(0.55, 1.0, 0.98), 0.55);
         pcol = pcol * (1.0 - sA) + sCol * sA;
         pa = max(pa, sA);
     }
