@@ -78,6 +78,8 @@ private:
     int m_lyricIndex = -1;
     int m_uiFontPx = 13;
     qreal m_phase = 0.0;
+    /// 唱片/音符顺时针旋转角（度）；只在播放时递增，暂停时冻结在最后一帧。
+    qreal m_discRotation = 0.0;
     int m_coverScaledRadius = 0;
     bool m_playing = false;
     bool m_lightTheme = false;

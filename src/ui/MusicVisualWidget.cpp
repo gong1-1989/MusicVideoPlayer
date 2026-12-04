@@ -30,6 +30,10 @@ namespace {
 // 否则绘制层按“无真实数据”回退拟真动画。
 constexpr int kBandCount = 46;
 
+// 33ms 定时器下每帧 3.2°，约 17 RPM（3.5 秒转一圈）。比真实黑胶的
+// 33 RPM 慢，避免视觉眩晕，同时保持连续的顺时针转动。
+constexpr qreal kDiscDegreesPerFrame = 3.2;
+
 /// @brief 返回指定透明度的颜色副本。
 QColor withAlpha(const QColor &color, int alpha)
 {
@@ -125,6 +129,12 @@ MusicVisualWidget::MusicVisualWidget(QWidget *parent)
         m_phase += m_playing ? 0.055 : 0.012;
         if (m_phase > 10000.0)
             m_phase = 0.0;
+        if (m_playing) {
+            // 唱片/音符独立于频谱相位旋转：暂停时定时器停止，角度自然冻结。
+            m_discRotation += kDiscDegreesPerFrame;
+            if (m_discRotation >= 360.0)
+                m_discRotation -= 360.0;
+        }
         if (m_audioSpectrumAge < 1000)
             m_audioSpectrumAge += 33;
         update();
@@ -235,6 +245,7 @@ void MusicVisualWidget::reset()
     m_lyrics.clear();
     m_lyricIndex = -1;
     m_phase = 0.0;
+    m_discRotation = 0.0;
     m_playing = false;
     if (m_timer != nullptr)
         m_timer->stop();
@@ -575,11 +586,16 @@ void MusicVisualWidget::drawDisc(QPainter &painter, const QRectF &rect)
             m_coverScaledRadius = pixelRadius;
         }
         const QPixmap &scaled = m_coverScaled;
-        painter.drawPixmap(QRectF(center.x() - radius, center.y() - radius,
-                                  radius * 2, radius * 2), scaled,
+        // 封面按唱片方式顺时针旋转；裁剪路径仍按屏幕坐标固定，封面不会
+        // 旋出圆形边界。暂停时角度由定时器冻结，保持当前朝向。
+        painter.save();
+        painter.translate(center);
+        painter.rotate(m_discRotation);
+        painter.drawPixmap(QRectF(-radius, -radius, radius * 2, radius * 2), scaled,
                           QRectF((scaled.width() - radius * 2) / 2.0,
                                  (scaled.height() - radius * 2) / 2.0,
                                  radius * 2, radius * 2));
+        painter.restore();
         painter.setClipping(false);
         painter.setPen(QPen(m_lightTheme ? withAlpha(QColor(123, 91, 255), 160)
                                          : withAlpha(QColor(220, 240, 255), 140),
@@ -614,22 +630,28 @@ void MusicVisualWidget::drawDisc(QPainter &painter, const QRectF &rect)
     }
 
     // 中心音符：不依赖图标资源，直接画，主题切换也不会失效。
+    // 音符随唱片顺时针旋转；外圈和同心圆本身轴对称，旋转后不会出现
+    // 锯齿或接缝，暂停时停在当前角度。
+    painter.save();
+    painter.translate(center);
+    painter.rotate(m_discRotation);
+    const QPointF origin;
     const qreal noteSize = radius * 0.58;
     QPainterPath note;
-    note.addEllipse(QRectF(center.x() - noteSize * 0.52,
-                            center.y() + noteSize * 0.18,
+    note.addEllipse(QRectF(origin.x() - noteSize * 0.52,
+                            origin.y() + noteSize * 0.18,
                             noteSize * 0.62, noteSize * 0.46));
-    note.addRect(QRectF(center.x() + noteSize * 0.02,
-                         center.y() - noteSize * 0.52,
+    note.addRect(QRectF(origin.x() + noteSize * 0.02,
+                         origin.y() - noteSize * 0.52,
                          noteSize * 0.11, noteSize * 1.10));
     QPainterPath flag;
-    flag.moveTo(center.x() + noteSize * 0.13, center.y() - noteSize * 0.52);
-    flag.cubicTo(center.x() + noteSize * 0.56, center.y() - noteSize * 0.30,
-                 center.x() + noteSize * 0.52, center.y() + noteSize * 0.02,
-                 center.x() + noteSize * 0.18, center.y() + noteSize * 0.08);
+    flag.moveTo(origin.x() + noteSize * 0.13, origin.y() - noteSize * 0.52);
+    flag.cubicTo(origin.x() + noteSize * 0.56, origin.y() - noteSize * 0.30,
+                 origin.x() + noteSize * 0.52, origin.y() + noteSize * 0.02,
+                 origin.x() + noteSize * 0.18, origin.y() + noteSize * 0.08);
     note = note.united(flag);
-    QLinearGradient noteGradient(center.x() - noteSize, center.y() - noteSize,
-                                 center.x() + noteSize, center.y() + noteSize);
+    QLinearGradient noteGradient(origin.x() - noteSize, origin.y() - noteSize,
+                                 origin.x() + noteSize, origin.y() + noteSize);
     if (m_lightTheme) {
         noteGradient.setColorAt(0.0, QColor(82, 62, 190));
         noteGradient.setColorAt(0.55, QColor(58, 110, 215));
@@ -642,6 +664,7 @@ void MusicVisualWidget::drawDisc(QPainter &painter, const QRectF &rect)
     painter.setBrush(noteGradient);
     painter.setPen(Qt::NoPen);
     painter.drawPath(note);
+    painter.restore();
 }
 
 /// @brief 绘制曲目、歌手与品质/来源徽标。
