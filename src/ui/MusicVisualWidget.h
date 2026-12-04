@@ -7,18 +7,22 @@
 #include <QPixmap>
 #include <QStringList>
 #include <QVector>
-#include <QWidget>
+#include <QOpenGLWidget>
 
 class AudioSpectrumAnalyzer;
 class QMediaPlayer;
 class QTimer;
+class QOpenGLBuffer;
+class QOpenGLShaderProgram;
+class QOpenGLTexture;
 
 /// 音乐播放时的中央视觉层。
 /// 音频没有视频帧，原来的 VideoSurface 会一直黑屏；这里用动态渐变、
-/// 玻璃声球、宽丝绸声波和曲目信息组成“声音舞台”。宽窗使用声球+丝绸，
-/// 窄窗回退到唱片+底部频谱；频谱直接读取 QMediaPlayer 的 QAudioBufferOutput
+/// 玻璃声球、宽丝绸声波和曲目信息组成“声音舞台”。宽窗使用 GPU 着色器
+/// 绘制声球与开放丝绸（不再是 QPainter 的闭合椭圆环），窄窗回退到
+/// 唱片+底部频谱；频谱直接读取 QMediaPlayer 的 QAudioBufferOutput
 /// （仅播放器自身音频），只做轻量 FFT；播放器缓冲不可用时退回低开销的拟真动画。
-class MusicVisualWidget : public QWidget
+class MusicVisualWidget : public QOpenGLWidget
 {
     Q_OBJECT
 
@@ -49,13 +53,18 @@ public:
     void setAudioSpectrum(const QVector<float> &levels);
 
 protected:
-    void paintEvent(QPaintEvent *event) override;
+    void initializeGL() override;
+    void paintGL() override;
+    void resizeGL(int w, int h) override;
     void resizeEvent(QResizeEvent *event) override;
     void showEvent(QShowEvent *event) override;
     void hideEvent(QHideEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    void cleanupGL();
+    void renderSilkStageGL();
+    void uploadCoverTexture();
     void updateCaptureState();
     /// 把真实/拟真频谱推进成平滑显示值；底部柱状频谱和丝绸声场共用同一组状态，
     /// 避免两条绘制路径各推一次导致频段跳变。
@@ -106,6 +115,14 @@ private:
     int m_coverScaledRadius = 0;
     bool m_playing = false;
     bool m_lightTheme = false;
+    /// GPU 丝绸舞台：宽窗用片元着色器绘制开放丝带与透明声球，
+    /// 着色器不可用时回退到原 QPainter 丝绸路径。
+    QOpenGLShaderProgram *m_stageProgram = nullptr;
+    QOpenGLBuffer *m_stageQuad = nullptr;
+    QOpenGLTexture *m_coverTexture = nullptr;
+    int m_quadPosLoc = -1;
+    bool m_glReady = false;
+    bool m_coverTextureDirty = true;
 };
 
 #endif // MUSICVISUALWIDGET_H

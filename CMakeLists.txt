@@ -25,6 +25,7 @@ find_package(Qt6 6.8 REQUIRED COMPONENTS
     Network
     Multimedia
     MultimediaWidgets
+    OpenGLWidgets
 )
 
 qt_standard_project_setup()
@@ -286,6 +287,7 @@ qt_add_executable(MusicVideoPlayer WIN32
     src/ui/VideoSurface.cpp
     src/ui/MusicVisualWidget.h
     src/ui/MusicVisualWidget.cpp
+    src/ui/SilkStageShader.h
     src/ui/VideoStage.h
     src/ui/VideoStage.cpp
     src/ui/SettingsDialog.h
@@ -311,6 +313,7 @@ qt_add_executable(MusicVideoPlayer WIN32
 target_link_libraries(MusicVideoPlayer PRIVATE
     mvp_core
     Qt6::MultimediaWidgets
+    Qt6::OpenGLWidgets
 )
 if(WIN32)
     # 原生崩溃记录器调用 MiniDumpWriteDump；dbghelp 只给主程序，

@@ -1,6 +1,7 @@
 /// @file MusicVisualWidget.cpp
 /// @brief 音乐动感视图的绘制与频谱状态实现。
 #include "ui/MusicVisualWidget.h"
+#include "ui/SilkStageShader.h"
 #include "util/Logging.h"
 
 #include "audio/AudioSpectrumAnalyzer.h"
@@ -11,6 +12,12 @@
 #include <QHideEvent>
 #include <QLinearGradient>
 #include <QLoggingCategory>
+#include <QOpenGLBuffer>
+#include <QOpenGLContext>
+#include <QOpenGLFunctions>
+#include <QOpenGLShader>
+#include <QOpenGLShaderProgram>
+#include <QOpenGLTexture>
 #include <QPainter>
 #include <QPainterPath>
 #include <QRadialGradient>
@@ -18,6 +25,8 @@
 #include <QShowEvent>
 #include <QTimer>
 #include <QUrl>
+#include <QVector2D>
+#include <QVector3D>
 #include <QtMath>
 
 #include <utility>
@@ -49,6 +58,12 @@ QColor mixColors(const QColor &from, const QColor &to, qreal progress)
     return QColor::fromRgbF(from.redF() + (to.redF() - from.redF()) * p,
                             from.greenF() + (to.greenF() - from.greenF()) * p,
                             from.blueF() + (to.blueF() - from.blueF()) * p);
+}
+
+/// @brief 把主题色传给 GLSL 的 vec3 uniform。
+QVector3D toVec3(const QColor &color)
+{
+    return QVector3D(color.redF(), color.greenF(), color.blueF());
 }
 
 /// 低频暖粉 -> 橙 -> 紫 -> 蓝 -> 高频薄荷青；比单一主题色更能表现频段层次。
@@ -164,12 +179,11 @@ SilkPalette silkPaletteFor(const QString &themeId, bool lightTheme)
 /// @brief 构造动感视图：建立 30fps 动画定时器与频谱分析器，并在父控件上安装过滤器。
 /// @param parent 舞台父控件；有父控件时铺满其矩形并跟随 resize。
 MusicVisualWidget::MusicVisualWidget(QWidget *parent)
-    : QWidget(parent)
+    : QOpenGLWidget(parent)
 {
     m_uiFontPx = qBound(9, AppSettings::uiFontSizePx(), 20);
     setObjectName(QStringLiteral("musicVisual"));
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
-    setAttribute(Qt::WA_OpaquePaintEvent, true);
     setAutoFillBackground(false);
 
     m_timer = new QTimer(this);
@@ -211,6 +225,7 @@ MusicVisualWidget::~MusicVisualWidget()
 {
     if (m_spectrum != nullptr)
         m_spectrum->stopCapture();
+    cleanupGL();
 }
 
 /// @brief 切换曲目并重置封面/频谱状态。
@@ -223,6 +238,7 @@ void MusicVisualWidget::setTrack(const MediaItem &item)
     m_cover = QPixmap();
     m_coverScaled = QPixmap();
     m_coverScaledRadius = 0;
+    m_coverTextureDirty = true;
     m_audioSpectrum.clear();
     m_spectrumDisplay.clear();
     m_spectrumPeaks.clear();
@@ -302,6 +318,7 @@ void MusicVisualWidget::reset()
     m_cover = QPixmap();
     m_coverScaled = QPixmap();
     m_coverScaledRadius = 0;
+    m_coverTextureDirty = true;
     m_accent = m_themeAccent;
     m_audioSpectrum.clear();
     m_spectrumDisplay.clear();
@@ -382,34 +399,241 @@ void MusicVisualWidget::clearLyrics()
     update();
 }
 
-/// @brief 绘制完整舞台：背景、频谱、唱片、曲目信息，最后叠加歌词。
-void MusicVisualWidget::paintEvent(QPaintEvent *event)
+/// @brief 初始化 GPU 丝绸舞台：编译全屏四边形着色器并准备顶点缓冲。
+/// @note 着色器只画声球/丝带/低频波，背景和文字仍由 QPainter 负责；
+///       着色器失败时 m_glReady 为 false，宽窗自动回退到旧 QPainter 丝绸路径。
+void MusicVisualWidget::initializeGL()
 {
-    Q_UNUSED(event)
+    QOpenGLFunctions *functions = QOpenGLContext::currentContext()->functions();
+    Q_UNUSED(functions)
+
+    if (m_stageProgram == nullptr) {
+        m_stageProgram = new QOpenGLShaderProgram();
+        if (!m_stageProgram->addShaderFromSourceCode(QOpenGLShader::Vertex,
+                                                     kSilkStageVertexShader)
+            || !m_stageProgram->addShaderFromSourceCode(QOpenGLShader::Fragment,
+                                                        kSilkStageFragmentShader)
+            || !m_stageProgram->link()) {
+            MVP_LOG_WARNING(lcMusicVisual)
+                << "丝绸舞台着色器编译失败，回退 QPainter：" << m_stageProgram->log();
+            delete m_stageProgram;
+            m_stageProgram = nullptr;
+            m_glReady = false;
+            return;
+        }
+        m_quadPosLoc = m_stageProgram->attributeLocation("aPos");
+    }
+
+    if (m_stageQuad == nullptr) {
+        static const float vertices[] = {
+            -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f
+        };
+        m_stageQuad = new QOpenGLBuffer(QOpenGLBuffer::VertexBuffer);
+        m_stageQuad->create();
+        m_stageQuad->bind();
+        m_stageQuad->allocate(vertices, int(sizeof(vertices)));
+        m_stageQuad->release();
+    }
+
+    // 上下文重建时旧 program/texture 已随 aboutToBeDestroyed 释放；
+    // 这里重置封面纹理标记，让下一帧按新上下文重新上传。
+    m_coverTextureDirty = true;
+    m_glReady = (m_stageProgram != nullptr && m_stageQuad != nullptr
+                 && m_quadPosLoc >= 0);
+    connect(context(), &QOpenGLContext::aboutToBeDestroyed,
+            this, &MusicVisualWidget::cleanupGL,
+            Qt::ConnectionType(Qt::DirectConnection | Qt::UniqueConnection));
+}
+
+/// @brief 绘制完整舞台：QPainter 画背景和文字，GPU 画声球与丝绸。
+void MusicVisualWidget::paintGL()
+{
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setRenderHint(QPainter::TextAntialiasing, true);
     const QRectF rect = QRectF(this->rect());
-    // 字号由窗口在设置变化时推入，避免每帧构造 QSettings。
     const int basePx = m_uiFontPx;
+
     drawBackground(painter, rect);
     if (useSilkStage(rect)) {
-        // 新动感视图：玻璃声球 + 三条宽丝绸声波 + 底部低频丝绸。
-        drawSilkStage(painter, rect);
+        if (m_glReady) {
+            // 背景先由 QPainter 落到 FBO，beginNativePainting 会强制刷新队列；
+            // 随后全屏四边形用正常 alpha 混合叠在背景上，文字最后再画。
+            painter.beginNativePainting();
+            renderSilkStageGL();
+            painter.endNativePainting();
+        } else {
+            drawSilkStage(painter, rect);
+        }
     } else {
         // 窄窗/小窗回退到原底部柱状频谱与唱片，保证歌词和曲目信息仍有空间。
         drawSpectrum(painter, rect);
         drawDisc(painter, rect);
     }
+
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::TextAntialiasing, true);
     drawTrackInfo(painter, rect, basePx);
-    // 歌词最后绘制，压在频谱之上保证可读
     drawLyrics(painter, rect, basePx);
+}
+
+/// @brief 视口尺寸交给 QOpenGLWidget；真正的 viewport 在 renderSilkStageGL 里按 DPR 设置。
+void MusicVisualWidget::resizeGL(int w, int h)
+{
+    Q_UNUSED(w)
+    Q_UNUSED(h)
+}
+
+/// @brief 用全屏四边形执行一次丝绸舞台片元着色器。
+/// @note 坐标系与 QPainter 一致（左上原点、y 向下）：片元里把 gl_FragCoord
+///       的 y 翻转，再按设备像素尺寸换算声球中心和丝带位置。
+void MusicVisualWidget::renderSilkStageGL()
+{
+    if (m_stageProgram == nullptr || m_stageQuad == nullptr || m_quadPosLoc < 0)
+        return;
+
+    QOpenGLContext *glContext = QOpenGLContext::currentContext();
+    if (glContext == nullptr)
+        return;
+    QOpenGLFunctions *functions = glContext->functions();
+
+    const qreal dpr = devicePixelRatioF();
+    const int pixelWidth = qMax(1, qRound(width() * dpr));
+    const int pixelHeight = qMax(1, qRound(height() * dpr));
+    const float W = float(pixelWidth);
+    const float H = float(pixelHeight);
+
+    functions->glViewport(0, 0, pixelWidth, pixelHeight);
+    functions->glDisable(GL_DEPTH_TEST);
+    functions->glDisable(GL_CULL_FACE);
+    functions->glDisable(GL_SCISSOR_TEST);
+    functions->glEnable(GL_BLEND);
+    functions->glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    uploadCoverTexture();
+
+    const SilkPalette pal = silkPaletteFor(m_themeId, m_lightTheme);
+    QOpenGLShaderProgram *program = m_stageProgram;
+    program->bind();
+
+    program->setUniformValue("uRes", QVector2D(W, H));
+    program->setUniformValue("uTime", float(m_phase));
+    program->setUniformValue("uEnergy", float(qBound(0.0, m_spectrumEnergy, 1.0)));
+    program->setUniformValue("uLightTheme", m_lightTheme ? 1.0f : 0.0f);
+
+    auto bandAverage = [this](int from, int to) {
+        if (m_spectrumDisplay.size() != kBandCount)
+            return 0.0f;
+        float sum = 0.0f;
+        int count = 0;
+        for (int i = from; i <= to; ++i) {
+            sum += float(m_spectrumDisplay.at(i));
+            ++count;
+        }
+        return count > 0 ? sum / count : 0.0f;
+    };
+    program->setUniformValue("uLow", bandAverage(0, 9));
+    program->setUniformValue("uMid", bandAverage(10, 29));
+    program->setUniformValue("uHigh", bandAverage(30, kBandCount - 1));
+
+    program->setUniformValue("uOrbCenter",
+                             QVector2D(float(W * 0.74), float(H * 0.43)));
+    program->setUniformValue("uOrbRadius", float(qMin(W, H) * 0.205));
+
+    program->setUniformValue("uOrbDeep", toVec3(pal.orbDeep));
+    program->setUniformValue("uOrbCore", toVec3(pal.orbCore));
+    program->setUniformValue("uOrbWarm", toVec3(pal.orbWarm));
+    program->setUniformValue("uOrbCool", toVec3(pal.orbCool));
+    program->setUniformValue("uOrbRim", toVec3(pal.orbRim));
+    program->setUniformValue("uRibbonA", toVec3(pal.ribbonA));
+    program->setUniformValue("uRibbonB", toVec3(pal.ribbonB));
+    program->setUniformValue("uRibbonC", toVec3(pal.ribbonC));
+    program->setUniformValue("uRibbonEdge", toVec3(pal.ribbonEdge));
+    program->setUniformValue("uWave", toVec3(pal.wave));
+    program->setUniformValue("uHorizon", toVec3(pal.horizon));
+
+    if (m_coverTexture != nullptr) {
+        m_coverTexture->bind(0);
+        program->setUniformValue("uCover", 0);
+        program->setUniformValue("uHasCover", 1.0f);
+    } else {
+        program->setUniformValue("uHasCover", 0.0f);
+    }
+
+    m_stageQuad->bind();
+    program->enableAttributeArray(m_quadPosLoc);
+    program->setAttributeBuffer(m_quadPosLoc, GL_FLOAT, 0, 2, 0);
+    functions->glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    program->disableAttributeArray(m_quadPosLoc);
+    m_stageQuad->release();
+
+    if (m_coverTexture != nullptr)
+        m_coverTexture->release(0);
+    program->release();
+}
+
+/// @brief 把当前封面裁成 512×512 方图并上传为 GL 纹理。
+/// @note 只在换曲/复位时标脏；每帧检查标记，避免 30fps 重复上传。
+void MusicVisualWidget::uploadCoverTexture()
+{
+    if (!m_coverTextureDirty)
+        return;
+    m_coverTextureDirty = false;
+
+    if (m_coverTexture != nullptr) {
+        m_coverTexture->destroy();
+        delete m_coverTexture;
+        m_coverTexture = nullptr;
+    }
+    if (m_cover.isNull())
+        return;
+
+    QImage square = m_cover.toImage()
+                        .scaled(512, 512, Qt::KeepAspectRatioByExpanding,
+                                Qt::SmoothTransformation);
+    if (square.width() > 512 || square.height() > 512) {
+        square = square.copy((square.width() - 512) / 2,
+                             (square.height() - 512) / 2, 512, 512);
+    }
+    m_coverTexture = new QOpenGLTexture(square, QOpenGLTexture::GenerateMipMaps);
+    m_coverTexture->setWrapMode(QOpenGLTexture::ClampToEdge);
+    m_coverTexture->setMinificationFilter(QOpenGLTexture::LinearMipMapLinear);
+    m_coverTexture->setMagnificationFilter(QOpenGLTexture::Linear);
+}
+
+/// @brief 释放 GL 资源；上下文销毁信号和析构都会调用，必须可重入。
+void MusicVisualWidget::cleanupGL()
+{
+    m_glReady = false;
+    if (m_stageProgram == nullptr && m_stageQuad == nullptr && m_coverTexture == nullptr)
+        return;
+
+    QOpenGLContext *glContext = context();
+    const bool valid = glContext != nullptr && glContext->isValid();
+    if (!valid) {
+        // 上下文已不可用，GL 资源随之失效；此时再 delete 会触发无效 GL 调用。
+        m_stageProgram = nullptr;
+        m_stageQuad = nullptr;
+        m_coverTexture = nullptr;
+        return;
+    }
+
+    makeCurrent();
+    delete m_coverTexture;
+    m_coverTexture = nullptr;
+    delete m_stageQuad;
+    m_stageQuad = nullptr;
+    delete m_stageProgram;
+    m_stageProgram = nullptr;
+    doneCurrent();
 }
 
 /// @brief 尺寸变化后丢弃按旧半径缓存的封面，下一帧重新缩放。
 void MusicVisualWidget::resizeEvent(QResizeEvent *event)
 {
-    QWidget::resizeEvent(event);
+    // 必须转交 QOpenGLWidget：它会重建 FBO 并触发 resizeGL，
+    // 直接调 QWidget 版本会让 GL 视口停留在旧尺寸。
+    QOpenGLWidget::resizeEvent(event);
     m_coverScaled = QPixmap();
     m_coverScaledRadius = 0;
     update();
