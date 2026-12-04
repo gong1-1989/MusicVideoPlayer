@@ -533,9 +533,35 @@ void MusicVisualWidget::renderSilkStageGL()
         return count > 0 ? sum / count : 0.0f;
     };
     const float lowBand = bandAverage(0, 9);
+    const float midBand = bandAverage(10, 29);
+    const float highBand = bandAverage(30, kBandCount - 1);
     program->setUniformValue("uLow", lowBand);
-    program->setUniformValue("uMid", bandAverage(10, 29));
-    program->setUniformValue("uHigh", bandAverage(30, kBandCount - 1));
+    program->setUniformValue("uMid", midBand);
+    program->setUniformValue("uHigh", highBand);
+
+    // 起音量：先用"当前电平 - 包络基线"取突增，再归一化。
+    // 全部信号都只用平均电平的话，画面只能跟着电平慢慢亮暗，
+    // 打击乐真正的 attack 会被均值抹平，怎么调参数都出不来"爆发"。
+    {
+        auto attackOf = [](float level, float env) {
+            return qBound(0.0f, (level - env) / qMax(0.02f, 1.0f - env), 1.0f);
+        };
+        auto followOf = [](float env, float level) {
+            return env + (level - env) * (level > env ? 0.55f : 0.06f);
+        };
+        m_lowAtk = attackOf(lowBand, m_envLow);
+        m_midAtk = attackOf(midBand, m_envMid);
+        m_highAtk = attackOf(highBand, m_envHigh);
+        m_envLow = followOf(m_envLow, lowBand);
+        m_envMid = followOf(m_envMid, midBand);
+        m_envHigh = followOf(m_envHigh, highBand);
+        // 0.3 秒衰减：33ms 一帧，0.88^9 ≈ 0.32
+        m_flare = qMin(2.4f, m_flare * 0.88f + m_highAtk * 1.5f);
+    }
+    program->setUniformValue("uLowAtk", m_lowAtk);
+    program->setUniformValue("uMidAtk", m_midAtk);
+    program->setUniformValue("uHighAtk", m_highAtk);
+    program->setUniformValue("uFlare", m_flare);
 
     // TDE 相位：用着色器时钟的帧增量除以周期来累积，不用 t/period 直接除。
     // 直接除的后果是低频一变、period 一变，相位立刻整段跳走，播放到几分钟后

@@ -31,6 +31,13 @@ uniform float uHigh;
 /// TDE 相位（0–1），由 CPU 逐帧累积。不能用 t/period：低频一变 period 就变，
 /// 相位会瞬间跳走，播放几分钟后一点低频波动就能让物质流瞬移大半条弧。
 uniform float uTdePhase;
+/// 起音量（attack）：本帧相对包络的突增，不是电平。打击乐真正的"啪"在这里，
+/// 电平只能做出慢慢亮暗，做不出瞬态。
+uniform float uLowAtk;
+uniform float uMidAtk;
+uniform float uHighAtk;
+/// 高频 attack 累积出的爆闪包络（CPU 侧 0.3s 衰减），代替原来自己按 sin 走的节拍器。
+uniform float uFlare;
 uniform float uLightTheme;
 uniform float uHasCover;
 uniform vec2  uOrbCenter;
@@ -412,7 +419,10 @@ vec4 lensedBackdrop(vec2 p)
 /// 单位约定：视界 rs = 1，盘内缘 2.45、外缘 5.9。
 vec4 blackHoleCore(vec2 p)
 {
-    vec2 g = (p - uOrbCenter) / uOrbRadius;
+    // 低频不再只当"亮度旋钮"：它控形变——整体呼吸（整个坐标缩放 2%）与盘倾角微摆。
+    // 时间尺度是秒级，和"呼吸"的直觉对得上，也不会跟高频闪一起抽。
+    float lowK = clamp(uLow, 0.0, 1.0);
+    vec2 g = (p - uOrbCenter) / (uOrbRadius * (1.0 + 0.020 * lowK + 0.012 * uLowAtk));
     float rad = length(g);
     float t = uTime;
 
@@ -439,8 +449,10 @@ vec4 blackHoleCore(vec2 p)
                                       //   2.598 * 0.230 ≈ 0.60，正好对上原来那颗黑圆的尺寸）
     vec2 T = g / S;
     float D = 15.0;
-    float sinE = 0.160;
-    float cosE = 0.987;
+    // 仰角随低频微摆（±0.018 ≈ ±1°）：能量厚的段落能感觉盘面被"抬了一下"，
+    // 幅度必须小，否则透镜几何变化过大会读成镜头在抖。
+    float sinE = 0.160 + 0.018 * (lowK - 0.5);
+    float cosE = sqrt(1.0 - sinE * sinE);
     vec3 cam = vec3(0.0, D * sinE, D * cosE);
     vec3 fwd = normalize(-cam);
     vec3 rgt = vec3(1.0, 0.0, 0.0);
@@ -496,17 +508,21 @@ vec4 blackHoleCore(vec2 p)
                     float prof = clamp(0.42 + 0.58 * pow(rIn / hr, 1.5), 0.0, 1.0)
                                * (1.0 - smoothstep(4.90, 6.30, hr));
                     // 同心细纹 + 团块：纹路沿半径，沿角向会读成一把扇子。
-                    // 团块振幅交给 uMid：中频段厚的时候盘面明显更碎、更翻滚，
-                    // 之前这里是个常量，中频再怎么动画面也不变，等于没接。
-                    float streak = 0.66 + 0.34 * sin(hr * 8.5 - t * 2.4);
-                    float clump = 0.74 + (0.24 + 0.36 * clamp(uMid, 0.0, 1.0))
-                                * fbm(hit.xz * 1.5 + vec2(t * 0.10, -t * 0.075));
+                    // 中频管"速度"不管"亮度"：扫描速度与湍流漂移速度都吃 uMid，
+                    // 中频厚的时候盘面明显搅得更快，而不是单纯变亮变暗。
+                    float midK = clamp(uMid, 0.0, 1.0);
+                    float streak = 0.66 + (0.34 + 0.10 * uMidAtk)
+                                * sin(hr * 8.5 - t * (1.4 + 3.0 * midK));
+                    float clump = 0.74 + (0.24 + 0.36 * midK)
+                                * fbm(hit.xz * 1.5 + vec2(t * (0.06 + 0.16 * midK),
+                                                          -t * (0.045 + 0.12 * midK)));
                     vec3 emit = cc * beam * prof * (0.55 + 0.45 * streak) * clump * diskGain;
 
-                    // 高频 → 吸积云爆发：三团热斑绕着盘跑，sin^8 的窄包络让每次只亮一下。
-                    // 之前把高频只接在"细纹闪动"上，看起来像噪声在抖，
-                    // 但真实的高频（鼓点、镲）应该是盘面被点爆一块，亮到过曝再收回。
-                    float flareK = clamp(uHigh * 2.6 + uMid * 0.30, 0.0, 2.0);
+                    // 高频 → 吸积云爆发：三团热斑绕盘跑，位置由相位自己走，
+                    // 但**亮度完全由 uFlare 决定**——包络来自高频 attack 的累积与衰减，
+                    // 所以鼓点、镲片一响热斑才亮，没有高频时它不是按自己的 sin 节拍乱闪。
+                    // 电平（uHigh）只留一点点常驻底，保证安静时盘也是热的。
+                    float flareK = clamp(uFlare * 1.55 + uHigh * 0.35, 0.0, 2.0);
                     float flare = 0.0;
                     for (int k = 0; k < 3; ++k) {
                         float fk = float(k);
@@ -549,17 +565,14 @@ vec4 blackHoleCore(vec2 p)
 
     // 极淡外辉：把盘缘的硬边吃掉，也让核心与背景之间有过渡。
     // 必须被视界挡住，否则会在黑圆上糊出一条暗红色横带（上一版就是这么翻车的）。
-    // 高频时这层外辉要"闪"：吸积云被点燃，整圈光晕先亮一下再收，
-    // 否则高音只能体现在盘面几块小亮斑上，隔着半屏根本看不出来。
+    // 爆闪也改成 attack 驱动：原来这里是自己跑的 sin 包络，没有鼓点也在闪，
+    // 和音乐完全对不上，观感就是"画面在自己抖"。
     {
-        float burstG = pow(0.5 + 0.5 * sin(t * 2.60), 10.0)
-                     + 0.55 * pow(0.5 + 0.5 * sin(t * 4.10 + 1.7), 12.0);
-        float highK = clamp(uHigh * 2.6, 0.0, 2.0);
         vec2 ge = vec2(g.x, g.y / 0.52);
         float geR = length(ge);
         float halo = gauss((geR - 1.34) / 0.46) * 0.050 + gauss(geR / 1.10) * 0.020;
-        halo *= (1.0 - shadowA) * (1.0 + 2.10 * highK * burstG) * (0.84 + 0.30 * clamp(uEnergy, 0.0, 1.0));
-        pcol += mix(mix(cMid, cHot, 0.40), vec3(1.0, 0.96, 0.90), clamp(highK * burstG * 0.7, 0.0, 0.8)) * halo;
+        halo *= (1.0 - shadowA) * (1.0 + 1.90 * uFlare) * (0.84 + 0.30 * clamp(uEnergy, 0.0, 1.0));
+        pcol += mix(mix(cMid, cHot, 0.40), vec3(1.0, 0.96, 0.90), clamp(uFlare * 0.50, 0.0, 0.8)) * halo;
         pa = max(pa, halo * 0.85);
     }
 
@@ -567,13 +580,13 @@ vec4 blackHoleCore(vec2 p)
     // 低频改控"这条流有多猛"：更粗、更亮、卷得更快，而不是"事件多久来一次"——
     // 低频能量是连续起伏的，让它决定周期只会让节奏变成噪声。
     {
-        float lowK = clamp(uLow, 0.0, 1.0);
+        float lowT = clamp(uLow, 0.0, 1.0);
         float ph = uTdePhase;
         float life = smoothstep(0.02, 0.16, ph) * (1.0 - smoothstep(0.72, 0.94, ph));
         float a01 = atan(g.y, g.x) / 6.28318 + 0.5;
-        float aLoc = fract(a01 - ph * (1.6 + 0.8 * lowK));
+        float aLoc = fract(a01 - ph * (1.6 + 0.8 * lowT));
         float streamR = 1.90 - 1.20 * smoothstep(0.0, 0.55, aLoc);
-        float streamW = (0.070 + 0.026 * lowK) * (1.0 - 0.50 * smoothstep(0.0, 0.55, aLoc));
+        float streamW = (0.070 + 0.026 * lowT) * (1.0 - 0.50 * smoothstep(0.0, 0.55, aLoc));
         float mask = smoothstep(0.00, 0.05, aLoc) * (1.0 - smoothstep(0.54, 0.68, aLoc));
         float stream = gauss((rad - streamR) / streamW) * mask;
         float clumpS = gauss((rad - streamR) / (streamW * 0.60))
@@ -582,7 +595,7 @@ vec4 blackHoleCore(vec2 p)
         float fraq = fbm(g * 2.4 + vec2(t * 0.18, -t * 0.12));
         float tde = clamp(0.35 + 0.55 * uLow + 0.30 * uEnergy, 0.0, 1.6);
         float sA = (stream * 0.85 + clumpS * 0.55) * (0.35 + 0.75 * fraq) * life * tde;
-        sA = clamp(sA, 0.0, 0.38 + 0.16 * lowK);
+        sA = clamp(sA, 0.0, 0.38 + 0.16 * lowT);
         sA *= smoothstep(0.50, 0.66, rad);       // 卷到视界边上就被吃掉
         vec3 sCol = mix(uOrbCool, uOrbRim, 0.65);
         pcol = pcol * (1.0 - sA) + sCol * sA;

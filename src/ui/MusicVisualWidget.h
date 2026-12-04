@@ -117,6 +117,16 @@ private:
     qreal m_tdeClock = 0.0;
     /// 低频的慢速平滑值：直接拿每帧的带均值去定周期会让周期抖成噪声。
     float m_lowSmooth = 0.0f;
+    /// 快攻慢释包络：电平只是"这一刻多响"，包络是最近的基线，
+    /// 两者之差（起音量 attack）才是"这一帧突然多了多少"，即打击事件的证据。
+    float m_envLow = 0.0f;
+    float m_envMid = 0.0f;
+    float m_envHigh = 0.0f;
+    float m_lowAtk = 0.0f;
+    float m_midAtk = 0.0f;
+    float m_highAtk = 0.0f;
+    /// 高频 attack 累积出的爆闪包络，约 0.3 秒衰减。
+    float m_flare = 0.0f;
     /// 唱片/音符顺时针旋转角（度）；只在播放时递增，暂停时冻结在最后一帧。
     qreal m_discRotation = 0.0;
     int m_coverScaledRadius = 0;
