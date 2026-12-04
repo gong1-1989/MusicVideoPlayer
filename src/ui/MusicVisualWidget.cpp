@@ -582,7 +582,7 @@ void MusicVisualWidget::renderSilkStageGL()
 
     program->setUniformValue("uOrbCenter",
                              QVector2D(float(W * 0.70), float(H * 0.43)));
-    program->setUniformValue("uOrbRadius", float(qMin(W, H) * 0.205));
+    program->setUniformValue("uOrbRadius", float(qMin(W, H) * 0.137));
     // 核心选择：0 = 机械虹膜，1 = 光茧，2 = 黑洞（真引力透镜）。
     // 不设置的话 uniform 保持 0，永远只会画虹膜，黑洞分支进不去。
     program->setUniformValue("uCore", 2.0f);

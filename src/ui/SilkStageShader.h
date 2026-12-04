@@ -436,7 +436,10 @@ vec4 blackHoleCore(vec2 p)
     float expo = 0.86 + 0.34 * clamp(uEnergy, 0.0, 1.0);
     float diskGain = 1.55 * expo;
     // 中频驱动的内缘抬升：中频越厚，盘的内缘越往视界里侵，读作"盘在涨"
-    float rIn = 3.00 - 0.35 * clamp(uMid, 0.0, 1.0);
+    // 内缘必须贴着视界：视界在 rs=2.60 左右成像，所以内缘只能落在 2.60~2.70，
+    // 之前 3.00 会在黑球外面留一道背景色的缝，看着像盘浮在半空
+    float rIn = 2.70 - 0.10 * clamp(uMid, 0.0, 1.0);
+    float rSpan = 4.60;               // 内缘到外缘的半径跨度（rs）
     if (uLightTheme > 0.5) {
         cHot = mix(cHot, vec3(0.62, 0.24, 0.42), 0.55);
         cMid = mix(cMid, vec3(0.44, 0.10, 0.28), 0.60);
@@ -493,12 +496,13 @@ vec4 blackHoleCore(vec2 p)
                 float s = pPrev.y / (pPrev.y - pos.y);
                 vec3 hit = mix(pPrev, pos, s);
                 float hr = length(hit.xz);
-                if (hr > rIn && hr < 6.40) { float u = clamp((hr - rIn) / 3.40, 0.0, 1.0);
+                if (hr > rIn && hr < 7.40) { float u = clamp((hr - rIn) / rSpan, 0.0, 1.0);
                     float hot = 1.0 - u;
                     vec3 cc = mix(mix(cHot, cMid, smoothstep(0.0, 0.55, u)),
                                   cOut, smoothstep(0.42, 1.0, u));
-                    // 引力红移：越贴视界越暗，最内缘不能是最亮的
-                    cc *= mix(0.72, 1.0, smoothstep(0.03, 0.30, u));
+                    // 引力红移：越贴视界越暗，最内缘不能是最亮的。
+                    // 只压最内 10%：之前压到 30%，内缘暗成一圈，等于又给黑球镶了道缝
+                    cc *= mix(0.72, 1.0, smoothstep(0.01, 0.10, u));
                     // 多普勒束流：朝向观者的一侧亮，黑洞照片里最抢眼的不对称
                     vec3 vorb = normalize(vec3(-hit.z, 0.0, hit.x));
                     float cosv = dot(normalize(vel), vorb);
@@ -506,7 +510,7 @@ vec4 blackHoleCore(vec2 p)
                     // 温度剖面：越靠内缘越热。留 0.42 的底，否则外盘会被压成一条暗红带，
                     // 贴着视界下方横过去，看着像画错了
                     float prof = clamp(0.42 + 0.58 * pow(rIn / hr, 1.5), 0.0, 1.0)
-                               * (1.0 - smoothstep(4.90, 6.30, hr));
+                               * (1.0 - smoothstep(6.30, 7.30, hr));
                     // 开普勒差动旋转：盘面图案按 r^-1.5 的角速度转，内圈快、外圈慢。
                     // 之前是全盘同速平移，气团永远不会被剪开，所以看起来像死的唱片纹。
                     // 差动之后同一团气会被拉成顺行旋臂，盘面自己就"活"了。
@@ -521,8 +525,10 @@ vec4 blackHoleCore(vec2 p)
                     float dens = 0.55 * turbA + 0.45 * turbB;
                     // 条纹被湍流调制成断续弧段，不再是等间距同心圆
                     float wob = (turbA - 0.5) * 0.55 + (turbB - 0.5) * 0.28;
+                    // 径向条纹必须向内走：写成 hr*7.2 + t*w 时，波峰的半径随时间减小，
+                    // 读作"气在往里掉"。原来写成 -t*w 是往外漂，整盘看着在被甩出去。
                     float streak = 0.58 + (0.34 + 0.10 * uMidAtk)
-                                * sin(hr * 7.2 - t * (1.2 + 2.6 * midK) + wob * 9.0);
+                                * sin(hr * 7.2 + t * (1.2 + 2.6 * midK) + wob * 9.0);
                     float clump = 0.60 + (0.44 + 0.44 * midK) * dens;
                     vec3 emit = cc * beam * prof * (0.50 + 0.50 * streak) * clump * diskGain;
 
@@ -589,6 +595,40 @@ vec4 blackHoleCore(vec2 p)
         pa = max(pa, halo * 0.85);
     }
 
+    // 外层吸积云（解析近似）：约 4.2~15 rs 的宽幅云带。
+    // 为什么不用积分：这个尺度上光线偏折已经很小，逐像素测地线纯属浪费帧，
+    // 而"吸积云体量至少翻一倍"靠积分也扩不到那么远（碰撞参数 8 rs 就截断了）。
+    // 云带用与盘同一个 0.52 扁率、同一套开普勒角速度，和内部积分盘接得上。
+    {
+        vec2 oe = vec2(g.x, g.y / 0.52);
+        float ors = length(oe) / S;       // 换回 rs 单位
+        if (ors > 4.10 && ors < 15.5) {
+            float keep = smoothstep(4.10, 5.50, ors) * (1.0 - smoothstep(11.5, 15.5, ors));
+            float okep = pow(clamp(3.2 / max(ors, 3.0), 0.35, 1.6), 1.5);
+            float oang = -t * okep * (0.55 + 0.35 * clamp(uMid, 0.0, 1.0));
+            float oC = cos(oang), oS = sin(oang);
+            vec2 oq = vec2(oe.x * oC - oe.y * oS, oe.x * oS + oe.y * oC);
+            float oA = fbm(oq * 1.35 + vec2(1.70, -2.40));
+            float oB = fbm(oq * 3.10 + vec2(-t * 0.06, t * 0.09));
+            float na = atan(oe.y, oe.x);
+            // 半径先被噪声扭一下，否则 sin(ors) 会画出一圈圈水波纹，像等高线不像云
+            float orsW = ors + (oA - 0.5) * 1.30 + (oB - 0.5) * 0.55;
+            // 两条收得很松的旋臂；相位写 +t 就是往里卷（不是往外甩）
+            float spiral = 0.5 + 0.5 * sin(2.0 * na + 1.90 * orsW + t * 0.30);
+            float odens = 0.55 * oA + 0.45 * oB;
+            // 一侧偏亮（多普勒式的方向感），别做成左右完全对称的一坨
+            float oside = 0.74 + 0.34 * cos(na - 0.55);
+            // 云要"块状"：噪声权重必须压过旋臂项，否则 sin 就画成一圈圈辐条
+            float oa = keep * (0.26 + 0.74 * odens) * (0.30 + 0.42 * spiral) * oside * 0.55
+                     * (0.80 + 0.40 * clamp(uEnergy, 0.0, 1.0)) * (1.0 - shadowA);
+            // 靠里的一端被加热，别整片云一个色，否则读成"水纹"不是"吸积"
+            vec3 ocol = mix(mix(cOut, cMid, 0.30 + 0.55 * spiral), uOrbCool, 0.16);
+            ocol = mix(ocol, cHot, smoothstep(7.20, 4.60, ors) * 0.38);
+            pcol = pcol * (1.0 - oa) + ocol * oa;
+            pa = pa * (1.0 - oa) + oa;
+        }
+    }
+
     // 潮汐瓦解：一个周期一次。相位由 CPU 累积（uTdePhase），不再在这里 t/period。
     // 低频改控"这条流有多猛"：更粗、更亮、卷得更快，而不是"事件多久来一次"——
     // 低频能量是连续起伏的，让它决定周期只会让节奏变成噪声。
@@ -601,29 +641,43 @@ vec4 blackHoleCore(vec2 p)
         vec2 q = vec2(g.x, g.y / 0.52);
         float rq = length(q);
         float aq = atan(q.y, q.x) / 6.28318 + 0.5;
-        // s：这条流已经掉到哪一步。0 = 刚被撕出来，1 = 到视界边上。
-        float s = fract(aq - ph * (1.25 + 0.55 * lowT));
-        float uu = clamp(s / 0.42, 0.0, 1.0);
-        // 半径加速收缩：前段缓慢外扩，后段几乎垂直下坠（u^3 项）
-        float sr = 1.92 - 1.34 * (0.30 * uu + 0.70 * uu * uu * uu);
-        // 潮汐拉伸：越掉越细，末段拉成一根针
-        float w = (0.095 + 0.030 * lowT) * pow(1.0 - uu, 1.3) + 0.012;
-        // 只保留约 150° 的一段：整圈都留就成了一个大光环，读不出"往哪掉"
-        float mask = smoothstep(0.00, 0.05, s) * (1.0 - smoothstep(0.34, 0.44, s));
+        // 落点固定：这条流永远从右上方外侧卷进来，在正下方（视界近侧、盘子压过黑面的那一段）
+        // 结束。之前让整条流跟着相位绕圈，一半的时间"被吞"发生在黑球背后，等于看不见。
+        // 盘和云的角速度都是 -aq 方向（逆时针），所以流的角向走向也取 aq 递减。
+        float aHead = 0.700 + 0.050 * (lowT - 0.5);      // 头部（被吞处）方位
+        float dA = 0.550;                                // 整条流跨过的角向长度
+        float dth = mod(aq - aHead + 0.5, 1.0) - 0.5;    // 相对头部，正值 = 还在外侧
+        // run：1 = 刚被撕出来（外端），0 = 已被视界吃掉（头部）
+        float run = clamp(dth / dA, 0.0, 1.0);
+        float inArc = step(0.0, dth) * step(dth, dA);
+        float uu = 1.0 - run;                            // 内落进度
+        // 两段式：3.05 → 1.7 是从外侧被拉出来，1.7 → 0.62 才是进盘后顺盘面内落。
+        // 用户要的"应该是先进吸积云"就靠这段：外段粗而淡，进盘后突然收紧变亮。
+        float sr = 3.05 - 2.43 * (0.32 * uu + 0.68 * uu * uu * uu);
+        float join = smoothstep(1.95, 1.55, sr);          // 1 = 已经在盘里
+        // 潮汐拉伸：外段被拉成宽带，进盘后越掉越细；但内端不能细成一根 1px 的线，
+        // 否则末段直接消失，"被吞"那一下读不出来——留 0.028 的下限当"头部"
+        float w = (0.135 + 0.035 * lowT) * (1.0 - 0.62 * join) * pow(1.0 - uu, 0.75) + 0.028;
+        // 两端软收，中段为实；inArc 之外的方位一律不画
+        float mask = inArc * smoothstep(0.0, dA * 0.10, dth) * smoothstep(dA, dA * 0.84, dth);
         float stream = gauss((rq - sr) / w) * mask
-                     + 0.30 * gauss((rq - sr) / (w * 3.2)) * mask;   // 细核 + 外圈柔光
-        // 沿流的行进波：物质在动，不是一张固定的形状在原地转
-        float wave = pow(0.5 + 0.5 * sin(6.28318 * (s * 3.0 - ph * 6.0)), 3.0);
-        // 快落到底时亮一下，然后被视界直接吃掉——"被吞"就靠这一下
-        float knot = gauss((uu - 0.78) / 0.10) * gauss((rq - sr) / (w * 2.4));
-        // 亮度随下落递增（势能释放），到视界边骤然消失
-        float gain = (0.55 + 1.05 * uu) * smoothstep(0.64, 0.74, rq);
+                     + 0.32 * gauss((rq - sr) / (w * 3.0)) * mask;   // 细核 + 外圈柔光
+        // 亮结沿流往里走：相位写 +ph 时，波峰对应的 run 随时间减小，物质在"往下掉"
+        float wave = pow(0.5 + 0.5 * sin(6.28318 * (run * 2.2 + ph * 3.4)), 3.0);
+        // 落底那一下：亮结 + 被视界吃掉——"被吞"就靠亮结撞上黑面。
+        // 亮结放在 uu=0.90 而不是 0.80：要更靠近视界，观者才读成"刚碰到黑边就没"
+        float knot = gauss((uu - 0.90) / 0.075) * gauss((rq - sr) / (w * 2.2));
+        // 亮度随下落递增（势能释放），进盘后再提一档，最后 10% 再猛提一次
+        float gain = (0.40 + 1.15 * uu * uu) * (0.55 + 0.75 * join)
+                   * (1.0 + 0.95 * smoothstep(0.86, 0.96, uu));
         // 碎块：沿角向拉长成丝，不能是一根光滑的管子
-        float fraq = fbm(vec2(aq * 9.0 - ph * 2.0, rq * 1.7) + vec2(0.0, -t * 0.10));
+        float fraq = fbm(vec2(aq * 8.0 - ph * 1.6, rq * 1.4) + vec2(0.0, -t * 0.10));
         float tde = clamp(0.30 + 0.60 * uLow + 0.30 * uEnergy, 0.0, 1.5);
-        float sA = (stream * (0.62 + 0.52 * wave) + knot * 0.55)
+        float sA = (stream * (0.75 + 0.80 * wave) + knot * 0.85)
                  * (0.35 + 0.85 * fraq) * life * tde * gain;
-        sA = clamp(sA, 0.0, 0.52 + 0.18 * lowT);
+        sA = clamp(sA, 0.0, 0.72 + 0.25 * lowT);
+        // 视界内部不能画：被吞掉的部分就该消失。近侧盘（trans 已很低）仍可露出来。
+        sA *= (1.0 - shadowA * 0.94);
         // 颜色要偏青，不能跟着盘一起发白，否则贴在亮盘上根本看不出是一条流
         vec3 sCol = mix(uOrbCool, vec3(0.55, 1.0, 0.98), 0.55);
         pcol = pcol * (1.0 - sA) + sCol * sA;
