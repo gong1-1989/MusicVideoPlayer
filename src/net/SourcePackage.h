@@ -10,7 +10,7 @@
 #include <QStringList>
 #include <QVector>
 
-/// 搜索源配置包：用于在本机之间迁移、分享或从订阅地址更新源列表。
+/// 搜索源配置包：用于在本机之间迁移或分享源列表。
 /// 配置包只包含源定义，不包含外部解析器命令、下载目录等本机设置。
 struct SourcePackage
 {
@@ -50,10 +50,5 @@ struct SourceImportResult
 SourceImportResult mergeImportedSources(const QVector<SourceConfig> &existing,
                                         const QVector<SourceConfig> &incoming,
                                         SourceImportMode mode);
-
-/// 去掉敏感请求头与 Cookie，并强制停用外部解析器源。
-/// 订阅地址属于远端输入，必须经过这一步再进入草稿。
-QVector<SourceConfig> sanitizeRemoteSources(const QVector<SourceConfig> &sources,
-                                            QStringList *warnings = nullptr);
 
 #endif // SOURCEPACKAGE_H

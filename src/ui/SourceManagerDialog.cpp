@@ -7,7 +7,6 @@
 #include "settings/AppSettings.h"
 #include "ui/SourceParserSettingsDialog.h"
 #include "ui/SourceProbeDialog.h"
-#include "ui/SourceSubscriptionDialog.h"
 #include "ui/ThemeManager.h"
 #include "ui_SourceManagerDialog.h"
 #include "util/Logging.h"
@@ -39,15 +38,13 @@ constexpr qint64 kMaxImportBytes = 8 * 1024 * 1024;
 } // namespace
 
 SourceManagerDialog::SourceManagerDialog(SourceRegistry *registry, QWidget *parent,
-                                         bool deferCommit, HttpClient *http)
+                                         bool deferCommit)
     : QDialog(parent)
     , ui(new Ui::SourceManagerDialog)
     , m_registry(registry)
-    , m_http(http)
     , m_deferCommit(deferCommit)
 {
-    MVP_LOG_INFO(lcSourceManagerDialog) << "初始化源管理窗口，延迟提交" << deferCommit
-                                       << "网络可用" << (http != nullptr);
+    MVP_LOG_INFO(lcSourceManagerDialog) << "初始化源管理窗口，延迟提交" << deferCommit;
     ui->setupUi(this);
     setModal(true);
 
@@ -94,7 +91,6 @@ void SourceManagerDialog::bindUi()
     m_btnParserConfig->setToolTip(tr("配置外部解析器命令、参数模板和单站点超时。"));
     ui->btn_import->setToolTip(tr("从本机配置文件导入搜索源；可选择合并或替换当前草稿。"));
     ui->btn_export->setToolTip(tr("把当前搜索源导出为配置包，便于备份或分享。"));
-    ui->btn_subscribe->setToolTip(tr("从订阅地址拉取配置包；远端凭据会移除，外部命令源保持停用。"));
     ui->label_parserHint->setText(
         tr("解析器必须是无界面的命令行程序：读取参数、向 stdout 输出 JSON，不在主程序里弹窗。"));
 
@@ -107,8 +103,6 @@ void SourceManagerDialog::bindUi()
             &SourceManagerDialog::onImportPackage);
     connect(ui->btn_export, &QPushButton::clicked, this,
             &SourceManagerDialog::onExportPackage);
-    connect(ui->btn_subscribe, &QPushButton::clicked, this,
-            &SourceManagerDialog::onSubscriptionUpdate);
     connect(ui->btn_cancel, &QPushButton::clicked, this, &QDialog::reject);
     connect(ui->btn_save, &QPushButton::clicked, this, &SourceManagerDialog::accept);
     // 两列共用同一套处理：选中只记 id，勾选按 id 反查草稿。
@@ -463,7 +457,7 @@ bool SourceManagerDialog::chooseImportMode(int sourceCount, const QString &origi
     return true;
 }
 
-/// @brief 把导入/订阅源应用到草稿，统一走合并/替换确认。
+/// @brief 把导入源应用到草稿，统一走合并/替换确认。
 void SourceManagerDialog::applyImportedSources(const QVector<SourceConfig> &sources,
                                                const QStringList &warnings,
                                                const QString &origin)
@@ -617,15 +611,6 @@ void SourceManagerDialog::onExportPackage()
     MVP_LOG_INFO(lcSourceManagerDialog) << "导出搜索源配置包" << path
                                         << m_drafts.size() << "明文凭据"
                                         << includePlainSecrets;
-}
-
-/// @brief 从订阅地址拉取配置包，应用到草稿。
-void SourceManagerDialog::onSubscriptionUpdate()
-{
-    SourceSubscriptionDialog dialog(m_http, this);
-    if (dialog.exec() != QDialog::Accepted)
-        return;
-    applyImportedSources(dialog.fetchedSources(), QStringList(), tr("订阅源"));
 }
 
 bool SourceManagerDialog::saveAll()

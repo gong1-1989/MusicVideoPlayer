@@ -298,8 +298,6 @@ qt_add_executable(MusicVideoPlayer WIN32
     src/ui/SourceManagerDialog.h
     src/ui/SourceManagerDialog.cpp
     src/ui/SourceManagerDialog.ui
-    src/ui/SourceSubscriptionDialog.h
-    src/ui/SourceSubscriptionDialog.cpp
     src/ui/SourceParserSettingsDialog.h
     src/ui/SourceParserSettingsDialog.cpp
     src/ui/SourceParserSettingsDialog.ui
@@ -424,7 +422,6 @@ add_executable(mvp_ui_tests
     src/ui/ShortcutSettingsWidget.cpp
     src/ui/SourceManagerDialog.cpp
     src/ui/SourceManagerDialog.ui
-    src/ui/SourceSubscriptionDialog.cpp
     src/ui/SourceParserSettingsDialog.cpp
     src/ui/SourceParserSettingsDialog.ui
     src/ui/SourceProbeDialog.cpp
