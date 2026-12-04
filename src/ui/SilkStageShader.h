@@ -123,13 +123,16 @@ vec4 glassSilk(vec2 p, float baseY, float slope, float amp, float phase,
         return vec4(0.0);
 
     float mask = smoothstep(-softPx * 1.6, softPx * 0.5, distPx);
-    // 贴边亮线：紧贴轮廓内侧约 2px 的一道细光
-    float line = gauss((distPx - 2.2) / 2.0);
+    // 轮廓亮线：紧贴边缘内侧一道细光；更纱版把它压窄压淡，颜色改成主题色，
+    // 白线一强就又变回“玻璃管”，只留一点点贴边的走向提示。
+    float line = gauss((distPx - 2.6) / 2.8);
 
     vec3 hi = mix(vec3(1.0), uOrbRim, 0.35 * uLightTheme);
     // 深色主题：乳白为主、只带一点主题色；明亮主题：直接用主题色，
     // 半透玻璃在白底上本来就会变淡，混太多白就只剩一块灰。
     vec3 base = mix(vec3(0.62) + 0.38 * tint, tint * 1.05, uLightTheme);
+    // 更纱版的边光取主题色与乳白的中间值，比纯白柔和，又不会和主题脱节
+    vec3 edgeCol = mix(base * 1.35, hi, 0.30);
 
     // 声球当光源：离球越近的绸带越亮、越透出本色，远处淡出，
     // 这样三条带子才有统一的入射光方向，而不是三条平铺的灰纱。
@@ -145,24 +148,26 @@ vec4 glassSilk(vec2 p, float baseY, float slope, float amp, float phase,
                  + 0.40 * noise21(vec2(xn * 5.10 - phase * 0.90 - uTime * 0.100, d * 17.5 + 3.70));
     float haze = noise21(vec2(xn * 1.30 + phase * 0.60 + uTime * 0.030, d * 2.40 + 8.10));
     float nz = 0.62 * streak + 0.38 * haze;
-    // 轮廓仍要读得出一条绸子：中轴最浓、贴边摊薄，外侧再加极淡的一层气晕
-    float fill = smoothstep(-0.6, 9.0, distPx);
-    float density = fill * (0.66 + 0.34 * nz);
-    float skirt = gauss((ad - 1.02) / 0.34) * 0.20 * (0.45 + 0.55 * nz);
+    // 轮廓要靠浓淡自己读出来：贴边摊得更薄，外侧气晕铺得更宽，
+    // 整条带子像一层挂住的纱，而不是有一圈硬边的玻璃。
+    // 纹路对比要够：明亮主题底色浅，浓淡差太小就只剩一块均匀色块，看不见纱
+    float fill = smoothstep(-2.0, 13.0, distPx);
+    float density = fill * (0.62 + 0.38 * nz);
+    float skirt = gauss((ad - 1.06) / 0.44) * 0.24 * (0.45 + 0.55 * nz);
 
-    vec3 c = base * (0.80 + 0.26 * nz) * (0.55 + 0.55 * lit);
-    c = mix(c, hi, line * 0.78);
+    vec3 c = base * (0.74 + 0.34 * nz) * (0.55 + 0.55 * lit);
+    c = mix(c, edgeCol, line * 0.34);
     c += hi * nz * nz * 0.10 * lit;
     // 云雾是散光的，只提一点饱和，别做成彩色烟气
     c = mix(vec3(dot(c, vec3(0.299, 0.587, 0.114))), c, mix(1.04, 1.30, uLightTheme));
 
     float a = mask * alphaScale * mix(1.0, 0.70, uLightTheme)
-            * (density * 0.82 + line * 0.44 + skirt * 0.26);
+            * (density * 0.86 + line * 0.24 + skirt * 0.36);
     // 极淡的虹彩，只落在边线上，避免变成霓虹灯管
     float irid = xn * 2.2 + d * 1.1 + uTime * 0.20 + phase;
-    c += hi * vec3(0.5 + 0.5 * sin(irid),
-                   0.5 + 0.5 * sin(irid + 2.09),
-                   0.5 + 0.5 * sin(irid + 4.19)) * line * 0.06;
+    c += edgeCol * vec3(0.5 + 0.5 * sin(irid),
+                        0.5 + 0.5 * sin(irid + 2.09),
+                        0.5 + 0.5 * sin(irid + 4.19)) * line * 0.04;
 
     a = clamp(a, 0.0, 0.95);
     a *= smoothstep(0.0, 0.05, xn) * smoothstep(0.0, 0.05, aspect - xn);
@@ -175,9 +180,9 @@ vec4 backField(vec2 p)
     float H = uRes.y;
     vec4 c = vec4(0.0);
     c = over(c, glassSilk(p, H * 0.62, -0.095, H * 0.080, 0.0,
-                          H * 0.150, 1.55, uRibbonA, 1.00, 3.0));
+                          H * 0.150, 1.55, uRibbonA, 1.00, 5.0));
     c = over(c, glassSilk(p, H * 0.40, 0.070, H * 0.105, 2.10,
-                          H * 0.115, 2.00, uRibbonB, 0.95, 3.0));
+                          H * 0.115, 2.00, uRibbonB, 0.95, 5.0));
     return c;
 }
 
@@ -280,7 +285,7 @@ void main()
     col = over(col, backField(p));
     col = over(col, glassOrb(p));
     col = over(col, glassSilk(p, H * 0.53, 0.095, H * 0.075, 1.30,
-                              H * 0.110, 1.95, uRibbonC, 0.90, 2.0));
+                              H * 0.110, 1.95, uRibbonC, 0.90, 4.0));
     col = over(col, bottomWave(p));
 
     gl_FragColor = vec4(clamp(col.rgb, 0.0, 1.0), clamp(col.a, 0.0, 1.0));
