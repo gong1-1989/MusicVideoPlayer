@@ -130,7 +130,7 @@ vec4 glassSilk(vec2 p, float baseY, float slope, float amp, float phase,
     vec3 hi = mix(vec3(1.0), uOrbRim, 0.35 * uLightTheme);
     // 深色主题：乳白为主、只带一点主题色；明亮主题：直接用主题色，
     // 半透玻璃在白底上本来就会变淡，混太多白就只剩一块灰。
-    vec3 base = mix(vec3(0.62) + 0.38 * tint, tint * 1.05, uLightTheme);
+    vec3 base = mix(vec3(0.52) + 0.48 * tint, tint * 1.05, uLightTheme);
     // 更纱版的边光取主题色与乳白的中间值，比纯白柔和，又不会和主题脱节
     vec3 edgeCol = mix(base * 1.35, hi, 0.30);
 
@@ -169,9 +169,97 @@ vec4 glassSilk(vec2 p, float baseY, float slope, float amp, float phase,
                         0.5 + 0.5 * sin(irid + 2.09),
                         0.5 + 0.5 * sin(irid + 4.19)) * line * 0.04;
 
+    // 梦幻的一层：让珠光顺着绸子走向缓慢游走。一条带子上同时出现偏粉、
+    // 偏紫、偏青的段落，才会像“会呼吸的丝绸”，而不是固定色的一条布。
+    // 注意不能往纯白混——深色主题的 hi 就是白色，一混就把彩色纱漂成白纱。
+    float flow = 0.5 + 0.5 * sin(xn * 1.55 - uTime * 0.22 + phase * 1.40);
+    c = mix(c, mix(tint, hi, 0.30) * (0.80 + 0.55 * flow), flow * 0.24);
+    // 纱体本身的虹彩：比边线那层宽得多，但强度只有边线的量级，
+    // 让整片纱在不同区域偏一点红/绿/蓝，像真丝绸的干涉色。
+    float iridBody = xn * 1.70 + d * 0.85 + uTime * 0.18 + phase * 1.1;
+    c += vec3(0.5 + 0.5 * sin(iridBody),
+              0.5 + 0.5 * sin(iridBody + 2.09),
+              0.5 + 0.5 * sin(iridBody + 4.19)) * nz * 0.055 * lit;
+
     a = clamp(a, 0.0, 0.95);
     a *= smoothstep(0.0, 0.05, xn) * smoothstep(0.0, 0.05, aspect - xn);
     return vec4(c, a);
+}
+
+/// 全舞台的淡色雾：一层极低频噪声慢慢横向漂，给画面铺一层“空气”。
+/// 没有这层，绸带和背景之间是完全干净的边界，看着像贴上去的图。
+vec4 dreamMist(vec2 p)
+{
+    float H = uRes.y;
+    float xn = p.x / H;
+    float yn = p.y / H;
+    float m = noise21(vec2(xn * 1.10 + uTime * 0.020, yn * 1.25 - uTime * 0.014));
+    m = m * m * m;
+    vec3 tint = mix(uOrbCool, uOrbWarm, 0.5 + 0.5 * sin(yn * 1.35 + uTime * 0.12));
+    // 雾往下方压：天空留深，靠水面/底部才有雾。全屏均匀铺会把深色主题
+    // 的底色整片提亮，立刻变成“奶白糊”，梦幻感反而没了。
+    float wgt = 0.28 + 0.72 * smoothstep(0.05, 0.78, yn);
+    return vec4(tint, m * wgt * mix(0.09, 0.15, uLightTheme) * (0.85 + 0.30 * uEnergy));
+}
+
+/// 声球的大范围外光：比球壳光晕大得多的一团柔光，像光在空气里散开。
+/// 只加这一点，整个舞台就从“物体摆在背景上”变成“物体在光里”。
+vec4 dreamHalo(vec2 p)
+{
+    vec2 g = (p - uOrbCenter) / uOrbRadius;
+    float r = length(g);
+    if (r > 4.2)
+        return vec4(0.0);
+    float halo = gauss((r - 0.60) / 1.55) * (1.0 - smoothstep(2.2, 4.2, r));
+    vec3 tint = mix(uOrbCool, uOrbWarm, 0.5 + 0.5 * sin(uTime * 0.33 + 1.20));
+    return vec4(tint, halo * mix(0.07, 0.11, uLightTheme) * (0.80 + 0.45 * uEnergy));
+}
+
+/// 浮游星尘：2x2 邻域取稀疏亮点，每点带一点闪烁和大小随机。
+/// 这是纯几何，不需要噪声，开销只有 4 次 hash + 4 次高斯。
+vec4 starDust(vec2 p)
+{
+    float H = uRes.y;
+    vec2 q = p / H * 3.20 + vec2(uTime * 0.045, uTime * 0.030);
+    vec2 cell = floor(q);
+    vec4 acc = vec4(0.0);
+    for (int j = 0; j < 2; ++j) {
+        for (int i = 0; i < 2; ++i) {
+            vec2 id = cell + vec2(float(i), float(j));
+            float h = hash21(id);
+            if (h < 0.42)
+                continue;
+            vec2 off = vec2(hash21(id + vec2(1.37, 0.51)), hash21(id + vec2(7.73, 3.19)));
+            vec2 dd = q - (id + off);
+            // 颗粒要小：星尘是“浮尘”，一颗占几十像素就会变成脏点
+            float s = 0.028 + 0.048 * hash21(id + vec2(4.11, 9.23));
+            float k = gauss(length(dd) / s);
+            float tw = 0.55 + 0.45 * sin(uTime * 1.10 + h * 24.0);
+            vec3 tint = mix(uOrbRim, uOrbWarm, hash21(id + vec2(2.55, 6.61)));
+            acc.rgb += tint * k * tw;
+            acc.a = max(acc.a, k * tw);
+        }
+    }
+    // 三处很大的虚焦光斑：摄影级景深那种前景糊掉的圆斑，是“梦”的直接来源。
+    // 位置固定、缓慢漂移，强度极低，只负责把画面分层。
+    vec3 bokeh = vec3(0.0);
+    for (int i = 0; i < 3; ++i) {
+        float fi = float(i);
+        vec2 bp = vec2(0.16 + 0.36 * fi + 0.05 * sin(uTime * 0.09 + fi * 2.1),
+                       0.30 + 0.22 * sin(fi * 3.3) + 0.04 * cos(uTime * 0.11 + fi * 1.7)) * H;
+        float br = (0.055 + 0.022 * fi) * H;
+        float bk = gauss(length(p - bp) / br);
+        bokeh += mix(uOrbRim, uOrbWarm, 0.35 + 0.30 * fi) * bk;
+    }
+
+    if (acc.a < 0.001 && dot(bokeh, bokeh) < 0.0001)
+        return vec4(0.0);
+    // 星尘要很轻：只在暗背景上作为“浮尘”，亮背景上会被吞掉，正好不用处理
+    float amt = acc.a * mix(0.22, 0.10, uLightTheme);
+    vec4 stars = vec4(acc.rgb / max(acc.a, 0.001), amt);
+    // 光斑单独一层，宁可淡到几乎没有，也不能压过绸带
+    vec4 disc = vec4(bokeh, length(bokeh) * mix(0.055, 0.035, uLightTheme));
+    return over(disc, stars);
 }
 
 /// 声球背后的绸带层。
@@ -281,9 +369,13 @@ void main()
     float H = uRes.y;
     vec4 col = vec4(0.0);
 
-    // 后背两层绸带 → 泡泡球 → 前方一条横穿球体的绸带 → 底部低频
+    // 空气雾 → 后背两层绸带 → 泡泡球 → 球外柔光 → 浮游星尘
+    // → 前方一条横穿球体的绸带 → 底部低频
+    col = over(col, dreamMist(p));
     col = over(col, backField(p));
     col = over(col, glassOrb(p));
+    col = over(col, dreamHalo(p));
+    col = over(col, starDust(p));
     col = over(col, glassSilk(p, H * 0.53, 0.095, H * 0.075, 1.30,
                               H * 0.110, 1.95, uRibbonC, 0.90, 4.0));
     col = over(col, bottomWave(p));
