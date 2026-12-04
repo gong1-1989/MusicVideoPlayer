@@ -410,6 +410,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_musicVisual->hide();
     // 频谱直接取播放器解码后的 PCM，只分析本播放器自身音频。
     m_musicVisual->setMediaPlayer(m_player->mediaPlayer());
+    m_musicVisual->setThemeId(ThemeManager::instance().current().id);
     m_musicVisual->setAccentColor(ThemeManager::instance().current().accentColor);
     m_musicVisual->setLightTheme(
         ThemeManager::instance().current().fadeColor.lightness() >= 128);
@@ -518,6 +519,7 @@ MainWindow::MainWindow(QWidget *parent)
                 m_lyrics->refreshHighlight();
                 if (m_musicVisual != nullptr) {
                     const ThemeInfo theme = ThemeManager::instance().current();
+                    m_musicVisual->setThemeId(theme.id);
                     m_musicVisual->setLightTheme(theme.fadeColor.lightness() >= 128);
                     m_musicVisual->setAccentColor(theme.accentColor);
                     m_musicVisual->setUiFontPx(AppSettings::uiFontSizePx());

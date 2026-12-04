@@ -15,9 +15,9 @@ class QTimer;
 
 /// 音乐播放时的中央视觉层。
 /// 音频没有视频帧，原来的 VideoSurface 会一直黑屏；这里用动态渐变、
-/// 频谱柱和曲目信息组成“唱片舞台”，有封面时叠加封面，无封面则保持梦幻风格。
-/// 频谱直接读取 QMediaPlayer 的 QAudioBufferOutput（仅播放器自身音频），
-/// 只做轻量 FFT；播放器缓冲不可用时退回低开销的拟真动画。
+/// 玻璃声球、宽丝绸声波和曲目信息组成“声音舞台”。宽窗使用声球+丝绸，
+/// 窄窗回退到唱片+底部频谱；频谱直接读取 QMediaPlayer 的 QAudioBufferOutput
+/// （仅播放器自身音频），只做轻量 FFT；播放器缓冲不可用时退回低开销的拟真动画。
 class MusicVisualWidget : public QWidget
 {
     Q_OBJECT
@@ -33,6 +33,9 @@ public:
     void setAccentColor(const QColor &color);
     /// 明亮主题下自绘背景、文字和唱片必须整体换色，不能继续用深色底。
     void setLightTheme(bool light);
+    /// 主题 id（dark/blue/light/pink）；声球和丝绸要按主题取材质色，
+    /// 不能只用“深/浅”二分，否则蓝色和粉色会共用一套偏紫的丝带。
+    void setThemeId(const QString &id);
     /// 界面字号变化时由窗口推入，避免 30fps 重绘每帧构造 QSettings。
     void setUiFontPx(int pixels);
     /// 删除当前播放条目后整轨复位：曲目文案、封面、频谱、歌词和动画状态一起清空
@@ -54,6 +57,16 @@ protected:
 
 private:
     void updateCaptureState();
+    /// 把真实/拟真频谱推进成平滑显示值；底部柱状频谱和丝绸声场共用同一组状态，
+    /// 避免两条绘制路径各推一次导致频段跳变。
+    void updateSpectrumLevels();
+    bool useSilkStage(const QRectF &rect) const;
+    void drawSilkStage(QPainter &painter, const QRectF &rect);
+    void drawOrb(QPainter &painter, const QRectF &rect, const QPointF &center, qreal radius);
+    void drawSilkRibbons(QPainter &painter, const QRectF &rect,
+                         const QPointF &center, qreal radius, bool foreground);
+    void drawSilkWave(QPainter &painter, const QRectF &rect,
+                      const QPointF &center, qreal radius);
     QColor spectrumColor(int bandIndex) const;
     /// 频谱柱专用配色：跟封面/主题强调色走双色渐变，避免 46 根柱铺满五段彩虹。
     QColor spectrumBarColor(int bandIndex) const;
@@ -72,9 +85,13 @@ private:
     AudioSpectrumAnalyzer *m_spectrum = nullptr;
     QVector<float> m_audioSpectrum;
     /// 绘制层平滑后的频段高度（快速上升、缓慢回落）与延迟回落的峰值帽。
-    /// 只在 MusicVisualWidget::drawSpectrum() 内推进；暂停时随定时器一起冻结。
+    /// 只在 MusicVisualWidget::updateSpectrumLevels() 内推进；暂停时随定时器一起冻结。
     QVector<qreal> m_spectrumDisplay;
     QVector<qreal> m_spectrumPeaks;
+    /// 平滑后的平均能量；声球呼吸和丝绸宽度共用，不再从柱状频谱局部变量取。
+    qreal m_spectrumEnergy = 0.0;
+    /// 当前主题 id，用于区分蓝色/粉色/轻快等浅色主题的材质色。
+    QString m_themeId;
     /// 以 33ms 定时器计数；约 300ms 没有新帧就认为播放器缓冲暂停，回退拟真动画。
     int m_audioSpectrumAge = 1000;
     /// 歌词强调色；没有真实频谱时也用于唱片外圈光晕的默认冷色。
