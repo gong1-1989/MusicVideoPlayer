@@ -244,6 +244,20 @@ ThemeInfo ThemeManager::current() const
     return find(m_currentId);
 }
 
+/// @brief 返回列表选中行的可读文字色。
+/// @note 浅色主题的选中底色是低透明度强调色叠在浅色面板上，必须使用深色字；
+///       深色主题继续使用白字。按当前主题的 fadeColor/accentColor 估算选中
+///       底色，再按亮度选择，避免跑马灯委托绕过 QSS 后固定用 HighlightedText。
+QColor ThemeManager::listSelectionTextColor() const
+{
+    const ThemeInfo theme = current();
+    const qreal accentRatio = theme.fadeColor.lightness() > 128 ? 0.22 : 0.50;
+    const QColor selectionBackground = blendColor(theme.fadeColor, theme.accentColor,
+                                                  accentRatio);
+    return selectionBackground.lightness() > 140 ? QColor(30, 30, 45)
+                                                 : QColor(255, 255, 255);
+}
+
 /// @brief 加载指定主题的 QSS，按当前字号缩放后应用到 QApplication。
 /// @return 样式文件缺失或读取失败返回 false，并保留当前样式。
 /// @note 只有成功读到 QSS 才更新 m_currentId 并发出 themeChanged，避免

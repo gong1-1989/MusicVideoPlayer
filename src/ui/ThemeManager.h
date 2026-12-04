@@ -47,6 +47,11 @@ public:
     /// QSS 会覆盖 QApplication 的字体设置，因此字号必须在这里改，不能只改应用字体。
     static QString scaledStyleSheet(const QString &qss, int basePx);
 
+    /// 列表选中行的可读文字色。QSS 的 ::item:selected color 只作用于基类
+    /// 委托绘制，跑马灯委托自行 drawText 时必须按当前主题底色重新选色，
+    /// 否则浅色主题会继续使用 QPalette::HighlightedText 的白色，选中文字不可见。
+    QColor listSelectionTextColor() const;
+
     /// 按主题给 QComboBox 弹层直接写入调色板/局部样式。
     /// QSS 的 QComboBox QAbstractItemView 在部分平台上命不中弹层，弹层会回落到
     /// Fusion 的白色窗口底；这里绕过选择器匹配，保证弹层底色和条目文字可控。

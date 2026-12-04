@@ -1,6 +1,7 @@
 /// @file MarqueeDelegate.cpp
 /// @brief 列表行文字跑马灯委托实现。
 #include "ui/MarqueeDelegate.h"
+#include "ui/ThemeManager.h"
 
 #include <QApplication>
 #include <QAbstractItemView>
@@ -126,8 +127,13 @@ void MarqueeDelegate::paint(QPainter *painter, const QStyleOptionViewItem &optio
 
     painter->save();
     painter->setClipRect(textRect);
-    painter->setPen(opt.palette.color(group,
-                                     selected ? QPalette::HighlightedText : QPalette::Text));
+    // 跑马灯绕过基类直接 drawText，QSS 的 ::item:selected color 不会生效；
+    // 选中行必须按当前主题的浅/深底色取色，否则粉色与轻快明亮主题下
+    // 白色字叠在浅色选中底色上会看不清。
+    const QColor textColor = selected
+        ? ThemeManager::instance().listSelectionTextColor()
+        : opt.palette.color(group, QPalette::Text);
+    painter->setPen(textColor);
 
     // 两段首尾相接，滚到末尾时无缝接回开头
     const int gap = 36;

@@ -141,6 +141,7 @@ private slots:
     void statusPresenterPrioritizesProgressAndError();
     void themeFontScaleChangesFixedPixelSizes();
     void dreamThemesAreRegistered();
+    void listSelectionTextColorMatchesThemeSurface();
     void userThemeJsonIsDiscoveredAndRemoved();
     void customIconFileOverridesBuiltin();
     void comboPopupUsesDarkPaletteInsteadOfSystemWhite();
@@ -685,6 +686,31 @@ void UiLogicTest::dreamThemesAreRegistered()
     // dark/light 仍是默认回退项，新增主题不能挤掉旧 id。
     QVERIFY(manager.themes().first().id == QStringLiteral("dark"));
 
+    if (qApp != nullptr)
+        qApp->setStyleSheet(QString());
+}
+
+void UiLogicTest::listSelectionTextColorMatchesThemeSurface()
+{
+    // 粉色与轻快明亮主题的列表选中底色是浅色，跑马灯选中文字必须改用深色；
+    // 深色与蓝色主题仍保持浅色文字。这个用例防止再退回固定 HighlightedText。
+    ThemeManager &manager = ThemeManager::instance();
+    for (const QString &id : {QStringLiteral("pink"), QStringLiteral("light")}) {
+        QVERIFY2(manager.apply(id), qPrintable(QStringLiteral("无法应用主题：") + id));
+        const QColor text = manager.listSelectionTextColor();
+        QVERIFY2(text.lightness() < 90,
+                 qPrintable(QStringLiteral("浅色主题 %1 的选中文字过亮：%2")
+                                .arg(id, text.name())));
+    }
+    for (const QString &id : {QStringLiteral("dark"), QStringLiteral("blue")}) {
+        QVERIFY2(manager.apply(id), qPrintable(QStringLiteral("无法应用主题：") + id));
+        const QColor text = manager.listSelectionTextColor();
+        QVERIFY2(text.lightness() > 220,
+                 qPrintable(QStringLiteral("深色主题 %1 的选中文字过暗：%2")
+                                .arg(id, text.name())));
+    }
+    // 恢复默认主题，避免影响后续依赖深色调色板的用例。
+    QVERIFY(manager.apply(QStringLiteral("dark")));
     if (qApp != nullptr)
         qApp->setStyleSheet(QString());
 }
