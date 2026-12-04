@@ -418,7 +418,7 @@ vec4 blackHoleCore(vec2 p)
     vec3 cMid = mix(uOrbWarm, uRibbonA, 0.22);
     vec3 cOut = mix(uRibbonA, uOrbDeep, 0.28);
     // 浅色主题：白底上再亮就什么都看不见了，盘色整体压深、往紫红偏，靠对比立住
-    float diskGain = 2.45;
+    float diskGain = 1.55;
     if (uLightTheme > 0.5) {
         cHot = mix(cHot, vec3(0.62, 0.24, 0.42), 0.55);
         cMid = mix(cMid, vec3(0.44, 0.10, 0.28), 0.60);
@@ -491,9 +491,24 @@ vec4 blackHoleCore(vec2 p)
                     float streak = 0.66 + 0.34 * sin(hr * 8.5 - t * 2.4);
                     float clump = 0.74 + 0.42 * fbm(hit.xz * 1.5 + vec2(t * 0.10, -t * 0.075));
                     vec3 emit = cc * beam * prof * (0.55 + 0.45 * streak) * clump * diskGain;
+
+                    // 高频 → 吸积云爆发：三团热斑绕着盘跑，sin^8 的窄包络让每次只亮一下。
+                    // 之前把高频只接在"细纹闪动"上，看起来像噪声在抖，
+                    // 但真实的高频（鼓点、镲）应该是盘面被点爆一块，亮到过曝再收回。
+                    float flareK = clamp(uHigh * 2.6 + uMid * 0.30, 0.0, 2.0);
+                    float flare = 0.0;
+                    for (int k = 0; k < 3; ++k) {
+                        float fk = float(k);
+                        float fa = t * (0.55 + 0.32 * fk) + fk * 2.30;
+                        vec2 fp = vec2(cos(fa), sin(fa)) * (3.70 + 0.95 * fk);
+                        float bump = pow(0.5 + 0.5 * sin(t * (2.30 + 1.15 * fk) + fk * 1.90), 10.0);
+                        flare += gauss(length(hit.xz - fp) / (0.42 + 0.16 * fk)) * bump;
+                    }
+                    emit += mix(vec3(1.0, 0.97, 0.92), uOrbRim, 0.22) * flare * flareK * 3.00;
                     // 光学厚度：盘是厚盘，贴着看的那一面必须接近不透明，
                     // 否则薄薄一层会把亮度按 da 打折，正中那条近侧盘就发暗
-                    float da = clamp(pow(prof, 1.35) * clump * 1.05, 0.0, 0.95);
+                    float da = clamp(pow(prof, 1.35) * clump * 1.05 + flare * flareK * 0.55,
+                                     0.0, 0.95);
                     // 前向合成：远处的样本必须被前面已积累的透过率衰减。
                     // 写反了（把新样本当更近）就会让靠近视界的内盘暗色盖住外盘的亮，
                     // 表现为黑圆正中横着一条暗红带。
@@ -523,12 +538,17 @@ vec4 blackHoleCore(vec2 p)
 
     // 极淡外辉：把盘缘的硬边吃掉，也让核心与背景之间有过渡。
     // 必须被视界挡住，否则会在黑圆上糊出一条暗红色横带（上一版就是这么翻车的）。
+    // 高频时这层外辉要"闪"：吸积云被点燃，整圈光晕先亮一下再收，
+    // 否则高音只能体现在盘面几块小亮斑上，隔着半屏根本看不出来。
     {
+        float burstG = pow(0.5 + 0.5 * sin(t * 2.60), 10.0)
+                     + 0.55 * pow(0.5 + 0.5 * sin(t * 4.10 + 1.7), 12.0);
+        float highK = clamp(uHigh * 2.6, 0.0, 2.0);
         vec2 ge = vec2(g.x, g.y / 0.52);
         float geR = length(ge);
         float halo = gauss((geR - 1.34) / 0.46) * 0.050 + gauss(geR / 1.10) * 0.020;
-        halo *= (1.0 - shadowA);
-        pcol += mix(cMid, cHot, 0.40) * halo;
+        halo *= (1.0 - shadowA) * (1.0 + 2.10 * highK * burstG);
+        pcol += mix(mix(cMid, cHot, 0.40), vec3(1.0, 0.96, 0.90), clamp(highK * burstG * 0.7, 0.0, 0.8)) * halo;
         pa = max(pa, halo * 0.85);
     }
 
