@@ -263,7 +263,9 @@ void setSavedGeometry(const QByteArray &geometry)
 
 bool sidebarAutoHide()
 {
-    return settings().value(QLatin1String(kSidebarAutoHide), true).toBool();
+    // 首次安装没有 ui/sidebarAutoHide 时默认常显，保证新电脑启动就能看到播放列表；
+    // 已保存过自动隐藏偏好的用户仍按自己的设置恢复。
+    return settings().value(QLatin1String(kSidebarAutoHide), false).toBool();
 }
 
 void setSidebarAutoHide(bool enabled)
@@ -289,7 +291,8 @@ void setSidebarWidth(int width)
 
 bool controlsAutoHide()
 {
-    return settings().value(QLatin1String(kControlsAutoHide), true).toBool();
+    // 与侧栏一致：新电脑首次启动默认常显底部控制条，用户主动开启后才贴边隐藏。
+    return settings().value(QLatin1String(kControlsAutoHide), false).toBool();
 }
 
 void setControlsAutoHide(bool enabled)

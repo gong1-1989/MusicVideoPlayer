@@ -61,6 +61,7 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QSplitter>
+#include <QSettings>
 #include <QStandardItemModel>
 #include <QTemporaryDir>
 #include <QTableWidget>
@@ -136,6 +137,7 @@ private slots:
     void progressSliderClickJumpsToAbsolutePosition();
     void listPageSizeFollowsViewport();
     void sidebarDockReopensOnRightWithoutStaleHeight();
+    void freshInstallShowsSidebarAndControlsByDefault();
     void searchResultsKeepPageAcrossIncrementalUpdate();
     void screenWakePolicyFollowsVideoPlaybackAndWindowState();
     void statusPresenterPrioritizesProgressAndError();
@@ -310,6 +312,31 @@ void UiLogicTest::sidebarDockReopensOnRightWithoutStaleHeight()
     QCOMPARE(splitter->indexOf(sidebar), 1);
     QVERIFY(sidebar->x() > center->x());
     QVERIFY(qAbs(sidebar->height() - splitter->height()) <= 2);
+}
+
+void UiLogicTest::freshInstallShowsSidebarAndControlsByDefault()
+{
+    // 新电脑没有 history 配置时必须进入常显模式；否则启动只剩舞台，
+    // 用户找不到播放列表，底部控制条也要靠鼠标贴边才出现。
+    QCoreApplication::setOrganizationName(QStringLiteral("MusicVideoPlayerTest"));
+    QCoreApplication::setApplicationName(QStringLiteral("MusicVideoPlayerTestUi"));
+
+    QSettings store;
+    const QVariant savedSidebar = store.value(QStringLiteral("ui/sidebarAutoHide"));
+    const QVariant savedControls = store.value(QStringLiteral("ui/controlsAutoHide"));
+    store.remove(QStringLiteral("ui/sidebarAutoHide"));
+    store.remove(QStringLiteral("ui/controlsAutoHide"));
+    store.sync();
+
+    QVERIFY(!AppSettings::sidebarAutoHide());
+    QVERIFY(!AppSettings::controlsAutoHide());
+
+    // 恢复测试环境原值，避免影响其他用例或用户本机的测试配置。
+    if (savedSidebar.isValid())
+        store.setValue(QStringLiteral("ui/sidebarAutoHide"), savedSidebar);
+    if (savedControls.isValid())
+        store.setValue(QStringLiteral("ui/controlsAutoHide"), savedControls);
+    store.sync();
 }
 
 void UiLogicTest::searchResultsKeepPageAcrossIncrementalUpdate()

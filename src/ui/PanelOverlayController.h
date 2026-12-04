@@ -54,8 +54,8 @@ private:
     QRect m_controlsRect;
     QTimer *m_edgeTimer = nullptr;
     bool m_sidebarPeek = false;
-    bool m_sidebarAutoHide = true;
-    bool m_controlsAutoHide = true;
+    bool m_sidebarAutoHide = false;
+    bool m_controlsAutoHide = false;
     bool m_sidebarFloating = false;
     bool m_controlsFloating = false;
     /// 常显模式下用户拖出的侧栏宽度；浮层往返时用它复位 splitter。
