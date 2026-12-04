@@ -418,12 +418,17 @@ vec4 blackHoleCore(vec2 p)
     vec3 cMid = mix(uOrbWarm, uRibbonA, 0.22);
     vec3 cOut = mix(uRibbonA, uOrbDeep, 0.28);
     // 浅色主题：白底上再亮就什么都看不见了，盘色整体压深、往紫红偏，靠对比立住
-    float diskGain = 1.55;
+    // 音量（uEnergy）接全局曝光：整体响度大时盘更亮，安静段自然沉下去。
+    // 之前 uEnergy 只喂给 TDE 流光，主体亮度几乎恒定，所以"跟着音乐"的感觉很弱。
+    float expo = 0.86 + 0.34 * clamp(uEnergy, 0.0, 1.0);
+    float diskGain = 1.55 * expo;
+    // 中频驱动的内缘抬升：中频越厚，盘的内缘越往视界里侵，读作"盘在涨"
+    float rIn = 3.00 - 0.35 * clamp(uMid, 0.0, 1.0);
     if (uLightTheme > 0.5) {
         cHot = mix(cHot, vec3(0.62, 0.24, 0.42), 0.55);
         cMid = mix(cMid, vec3(0.44, 0.10, 0.28), 0.60);
         cOut = mix(cOut, vec3(0.26, 0.06, 0.20), 0.62);
-        diskGain = 1.05;
+        diskGain = 1.05 * (0.92 + 0.26 * clamp(uEnergy, 0.0, 1.0));
     }
 
     float S = 0.230;                  // rs → 舞台单位：视界的像直径约占画面高度 12%
@@ -473,7 +478,7 @@ vec4 blackHoleCore(vec2 p)
                 float s = pPrev.y / (pPrev.y - pos.y);
                 vec3 hit = mix(pPrev, pos, s);
                 float hr = length(hit.xz);
-                if (hr > 3.00 && hr < 6.40) { float u = clamp((hr - 3.00) / 3.40, 0.0, 1.0);
+                if (hr > rIn && hr < 6.40) { float u = clamp((hr - rIn) / 3.40, 0.0, 1.0);
                     float hot = 1.0 - u;
                     vec3 cc = mix(mix(cHot, cMid, smoothstep(0.0, 0.55, u)),
                                   cOut, smoothstep(0.42, 1.0, u));
@@ -485,11 +490,14 @@ vec4 blackHoleCore(vec2 p)
                     float beam = clamp(1.0 - 0.55 * cosv, 0.42, 2.10);
                     // 温度剖面：越靠内缘越热。留 0.42 的底，否则外盘会被压成一条暗红带，
                     // 贴着视界下方横过去，看着像画错了
-                    float prof = clamp(0.42 + 0.58 * pow(3.00 / hr, 1.5), 0.0, 1.0)
+                    float prof = clamp(0.42 + 0.58 * pow(rIn / hr, 1.5), 0.0, 1.0)
                                * (1.0 - smoothstep(4.90, 6.30, hr));
-                    // 同心细纹 + 团块：纹路沿半径，沿角向会读成一把扇子
+                    // 同心细纹 + 团块：纹路沿半径，沿角向会读成一把扇子。
+                    // 团块振幅交给 uMid：中频段厚的时候盘面明显更碎、更翻滚，
+                    // 之前这里是个常量，中频再怎么动画面也不变，等于没接。
                     float streak = 0.66 + 0.34 * sin(hr * 8.5 - t * 2.4);
-                    float clump = 0.74 + 0.42 * fbm(hit.xz * 1.5 + vec2(t * 0.10, -t * 0.075));
+                    float clump = 0.74 + (0.24 + 0.36 * clamp(uMid, 0.0, 1.0))
+                                * fbm(hit.xz * 1.5 + vec2(t * 0.10, -t * 0.075));
                     vec3 emit = cc * beam * prof * (0.55 + 0.45 * streak) * clump * diskGain;
 
                     // 高频 → 吸积云爆发：三团热斑绕着盘跑，sin^8 的窄包络让每次只亮一下。
@@ -547,7 +555,7 @@ vec4 blackHoleCore(vec2 p)
         vec2 ge = vec2(g.x, g.y / 0.52);
         float geR = length(ge);
         float halo = gauss((geR - 1.34) / 0.46) * 0.050 + gauss(geR / 1.10) * 0.020;
-        halo *= (1.0 - shadowA) * (1.0 + 2.10 * highK * burstG);
+        halo *= (1.0 - shadowA) * (1.0 + 2.10 * highK * burstG) * (0.84 + 0.30 * clamp(uEnergy, 0.0, 1.0));
         pcol += mix(mix(cMid, cHot, 0.40), vec3(1.0, 0.96, 0.90), clamp(highK * burstG * 0.7, 0.0, 0.8)) * halo;
         pa = max(pa, halo * 0.85);
     }
