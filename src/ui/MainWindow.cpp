@@ -238,6 +238,12 @@ MainWindow::MainWindow(QWidget *parent)
             });
     connect(m_searchPanel, &SearchPanelController::addToPlaylistRequested,
             this, &MainWindow::addSearchItemsToPlaylist);
+    connect(m_searchPanel, &SearchPanelController::previewPlaylistRequested,
+            this, [this](const QVector<MediaItem> &items) {
+                // 临时试听整张歌单：由播放列表控制器统一清掉上一轮临时行、
+                // 追加本轮 [临时] 条目并从第一首起播；不触发任何落盘。
+                m_playlists->previewPlaylist(items);
+            });
     connect(m_searchPanel, &SearchPanelController::downloadRequested, this,
             &MainWindow::startDownload);
     connect(m_searchPanel, &SearchPanelController::downloadCollectionRequested, this,

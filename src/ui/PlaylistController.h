@@ -87,6 +87,12 @@ public:
     void addSearchItem(const MediaItem &item, MediaType type);
     /// 整组加入：多集剧只写盘一次，最后汇总新增/更新/重复的集数。
     void addSearchItems(const QVector<MediaItem> &items, MediaType type);
+    /// 临时试听整张歌单：未在音乐列表里的曲目按 previewOnly 追加，不写盘；
+    /// 已保存的同 identity 曲目只刷新地址，不会被降级成临时条目。
+    /// 新一轮试听会先移除上一轮临时条目，避免多张歌单的试听行堆在列表里。
+    /// @param startPlayback true 时切换到音乐列表并从第一首起播；测试可传 false。
+    /// @return 第一首曲目的音乐模型行号；没有可播放曲目时返回 -1。
+    int previewPlaylist(const QVector<MediaItem> &items, bool startPlayback = true);
     /// 删除当前视图全部选中条目；视频分组节点会展开成整组。
     /// 一次批量删除只落盘一次，并统一清理对应播放/歌词缓存。
     void removeSelectedRows(MediaType type);
@@ -150,6 +156,9 @@ private:
                           const QStringList &groupKeys);
     /// 批量删除一组源行，只落盘一次。
     void removeRowsBatch(MediaType type, QVector<int> rows);
+    /// 丢弃当前列表里的全部临时条目：不弹确认、不写盘，同步清理播放缓存。
+    /// 只用于“临时试听整张歌单”替换上一轮试听行，不能用于用户主动删除。
+    void discardPreviewRows(MediaType type);
     void clearPlaylist(MediaType type);
     void showContextMenu(MediaType type, QAbstractItemView *view, PlaylistModel *model,
                          const QPoint &pos);

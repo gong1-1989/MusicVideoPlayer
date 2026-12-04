@@ -75,6 +75,8 @@ signals:
     void mediaActivated(const MediaItem &item);
     /// 多集结果折叠后一次传入整组条目，播放列表只写盘一次并给出汇总提示。
     void addToPlaylistRequested(const QVector<MediaItem> &items, MediaType type);
+    /// 歌单临时试听：整单曲目以 [临时] 条目进入音乐列表，不写入 playlists.json。
+    void previewPlaylistRequested(const QVector<MediaItem> &items);
     void downloadRequested(const MediaItem &item);
     /// 整部剧/整张专辑一次传入，由窗口按顺序解析播放页并加入下载队列。
     void downloadCollectionRequested(const QVector<MediaItem> &items);
@@ -110,7 +112,8 @@ private:
     void handleContextMenu(const QPoint &pos);
     void handleActivated(const QModelIndex &index);
     /// 双击歌单行：异步读取 trackIds + 歌曲详情，成功后整单加入音乐列表。
-    void requestPlaylistTracks(const MediaItem &item);
+    /// @param previewOnly true 时整单只作为临时试听条目，不写入播放列表。
+    void requestPlaylistTracks(const MediaItem &item, bool previewOnly = false);
 
     SearchCoordinator *m_coordinator = nullptr;
     SourceRegistry *m_registry = nullptr;
@@ -123,6 +126,10 @@ private:
     SearchIntent m_lastIntent = SearchIntent::Normal;
     /// 正在解析的歌单 ID，防止用户连续双击同一行重复发请求。
     QSet<QString> m_resolvingPlaylists;
+    /// 本次解析完成后走临时试听而不是永久加入的歌单 ID。
+    /// 和 m_resolvingPlaylists 分开，是因为同一张歌单的入口语义不能混：
+    /// 右键“加入播放列表”必须落盘，右键“临时播放”必须不落盘。
+    QSet<QString> m_previewPlaylistIds;
     QComboBox *m_typeFilter = nullptr;
     QComboBox *m_sourceFilter = nullptr;
     QComboBox *m_qualityFilter = nullptr;

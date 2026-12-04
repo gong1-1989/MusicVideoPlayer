@@ -447,8 +447,15 @@ SearchPanelController::SearchPanelController(SearchCoordinator *coordinator,
             [this](const QString &, const QString &playlistId,
                    const QVector<MediaItem> &items, int skipped, const QString &error) {
                 m_resolvingPlaylists.remove(playlistId);
+                const bool previewOnly = m_previewPlaylistIds.remove(playlistId);
                 if (!error.isEmpty()) {
                     emit statusMessage(error);
+                    return;
+                }
+                if (previewOnly) {
+                    // 临时试听入口不落盘；首曲起播与状态提示由
+                    // PlaylistController::previewPlaylist() 统一给出，避免两条消息互相覆盖。
+                    emit previewPlaylistRequested(items);
                     return;
                 }
                 emit addToPlaylistRequested(items, MediaType::Music);
@@ -1583,15 +1590,19 @@ void SearchPanelController::handleContextMenu(const QPoint &pos)
     if (!item.isValid())
         return;
 
-    // 歌单不是媒体直链：右键只给整单加入/浏览器打开，不给“播放/下载”。
+    // 歌单不是媒体直链：右键只给整单加入/临时试听，不给“播放/下载”。
     if (item.isPlaylist()) {
         QMenu playlistMenu(m_ui.list);
         QAction *addAction = playlistMenu.addAction(
             tr("加入播放列表（%1 首）").arg(item.playlistTrackCount));
+        QAction *previewAction = playlistMenu.addAction(
+            tr("临时播放（%1 首，不保存）").arg(item.playlistTrackCount));
         QAction *openAction = playlistMenu.addAction(tr("在浏览器打开歌单"));
         QAction *chosen = playlistMenu.exec(m_ui.list->viewport()->mapToGlobal(pos));
         if (chosen == addAction)
             requestPlaylistTracks(item);
+        else if (chosen == previewAction)
+            requestPlaylistTracks(item, true);
         else if (chosen == openAction && !item.webUrl.isEmpty())
             QDesktopServices::openUrl(item.webUrl);
         return;
@@ -1671,9 +1682,10 @@ void SearchPanelController::handleActivated(const QModelIndex &index)
     emit mediaActivated(entries.first());
 }
 
-/// @brief 双击/右键“加入播放列表”后解析歌单曲目。
-/// 只接受带 playlistDiscovery 的源；解析期间状态栏提示，完成后发批量加入信号。
-void SearchPanelController::requestPlaylistTracks(const MediaItem &item)
+/// @brief 双击/右键“加入播放列表”或“临时播放”后解析歌单曲目。
+/// 只接受带 playlistDiscovery 的源；解析期间状态栏提示，完成后按入口
+/// 语义发批量加入或临时试听信号。
+void SearchPanelController::requestPlaylistTracks(const MediaItem &item, bool previewOnly)
 {
     if (item.playlistId.isEmpty()) {
         emit statusMessage(tr("歌单信息不完整"));
@@ -1690,6 +1702,11 @@ void SearchPanelController::requestPlaylistTracks(const MediaItem &item)
         return;
     }
     m_resolvingPlaylists.insert(item.playlistId);
-    emit statusMessage(tr("正在读取歌单曲目…"));
+    if (previewOnly)
+        m_previewPlaylistIds.insert(item.playlistId);
+    else
+        m_previewPlaylistIds.remove(item.playlistId);
+    emit statusMessage(previewOnly ? tr("正在读取歌单，准备临时播放…")
+                                  : tr("正在读取歌单曲目…"));
     m_playlistResolver->resolve(source, item.playlistId);
 }

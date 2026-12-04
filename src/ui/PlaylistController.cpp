@@ -759,6 +759,116 @@ void PlaylistController::addSearchItems(const QVector<MediaItem> &items, MediaTy
     emit statusMessage(text);
 }
 
+/// @brief 临时试听整张歌单：只把未保存的曲目以临时条目放进音乐列表。
+/// @note previewOnly 条目不会写盘；已保存的同 identity 曲目仍保持永久，
+///       这样用户试听后想保留时，右键“保存到播放列表”只作用于真正新增的曲目。
+int PlaylistController::previewPlaylist(const QVector<MediaItem> &items, bool startPlayback)
+{
+    PlaylistModel *model = m_musicModel;
+    if (model == nullptr || items.isEmpty()) {
+        emit statusMessage(tr("歌单没有可临时播放的曲目"));
+        return -1;
+    }
+
+    // 上一轮试听条目只是临时上下文；开始新一轮试听先清掉，避免多张歌单
+    // 的 [临时] 行在音乐列表里不断堆积。已提升为永久的条目不在清理范围内。
+    discardPreviewRows(MediaType::Music);
+
+    QVector<int> rows;
+    rows.reserve(items.size());
+    int added = 0;
+    int refreshed = 0;
+    for (const MediaItem &original : items) {
+        MediaItem copy = original;
+        copy.type = MediaType::Music;
+        copy.previewOnly = true;
+        if (!copy.isValid())
+            continue;
+
+        int row = model->indexOf(copy);
+        if (row < 0) {
+            if (!model->addItem(copy))
+                continue;
+            row = model->indexOf(copy);
+            ++added;
+        } else {
+            // 同 identity 的永久条目只刷新可变字段；refreshItem 会保留
+            // previewOnly=false，不会因为一次试听把已保存的歌曲降级。
+            model->refreshItem(row, copy);
+            ++refreshed;
+        }
+        if (row >= 0 && !rows.contains(row))
+            rows.append(row);
+    }
+
+    if (rows.isEmpty()) {
+        emit statusMessage(tr("歌单没有可临时播放的曲目"));
+        return -1;
+    }
+
+    const int firstRow = rows.first();
+    if (startPlayback) {
+        if (m_ui.tabs != nullptr)
+            m_ui.tabs->setCurrentIndex(0);
+        m_player->setPlaylist(model);
+        m_player->playRow(firstRow);
+    }
+
+    QString text = tr("已临时载入歌单：%1 首").arg(rows.size());
+    if (added > 0)
+        text += tr("，新增临时条目 %1 首").arg(added);
+    if (refreshed > 0)
+        text += tr("，%1 首已在列表").arg(refreshed);
+    text += tr("；临时条目不写入播放列表");
+    emit statusMessage(text);
+    return firstRow;
+}
+
+/// @brief 丢弃全部临时条目，供新一轮歌单试听前清场。
+/// @note 不触发保存：previewOnly 条目本来就会被 persistentItems() 过滤；
+///       同步释放缓存句柄并清理缓存，避免试听歌单切换后留下孤儿文件。
+void PlaylistController::discardPreviewRows(MediaType type)
+{
+    PlaylistModel *model = modelFor(type);
+    if (model == nullptr)
+        return;
+
+    QVector<int> rows;
+    for (int row = 0; row < model->rowCount(); ++row) {
+        if (model->itemAt(row).previewOnly)
+            rows.append(row);
+    }
+    if (rows.isEmpty())
+        return;
+
+    const bool playing = (m_player->playlist() == model);
+    bool removedCurrent = false;
+    const int currentRow = playing ? m_player->currentRow() : -1;
+
+    // 从后往前删，避免前面的行号因后面的删除而移动。
+    for (int i = rows.size() - 1; i >= 0; --i) {
+        const int row = rows.at(i);
+        if (row < 0 || row >= model->rowCount())
+            continue;
+        const MediaItem item = model->itemAt(row);
+        if (!item.previewOnly)
+            continue;
+        if (playing && row == currentRow)
+            removedCurrent = true;
+
+        if (!model->removeRow(row))
+            continue;
+        if (playing)
+            m_player->onPlaylistRowRemoved(row);
+        // 播放器停止后代理线程可能仍保留缓存句柄，先释放再删除。
+        m_player->releaseStreamCacheForItem(item);
+        removeCacheAfterPlayback(item);
+    }
+
+    if (removedCurrent)
+        emit playbackInvalidated();
+}
+
 /// @brief 逐个导入本地文件；专用/加密格式统一拦截并汇总提示。
 /// @param type 目标列表类型，决定条目归入音乐或影视。
 /// @param files 待导入的本地路径列表。

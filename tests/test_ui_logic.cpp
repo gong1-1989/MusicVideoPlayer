@@ -149,6 +149,7 @@ private slots:
     void settingsDialogMovesLayoutShortcutsAndConcurrency();
     void downloadDialogSplitsUnfinishedAndCompleted();
     void previewItemNeverPersistsUnlessPromoted();
+    void previewPlaylistReplacesPreviousTemporaryRows();
     void addSearchItemsAddsWholeCollectionInOneBatch();
     void playlistSplitsCollectionsWhenSearchKeyIsReused();
     void playlistReordersRowsAndBatchRemovesSelection();
@@ -928,6 +929,77 @@ void UiLogicTest::previewItemNeverPersistsUnlessPromoted()
     player.shutdownStreamProxy();
     player.shutdownStreamProxy();
 
+    if (oldDataDir.isEmpty())
+        qunsetenv("MVP_DATA_DIR");
+    else
+        qputenv("MVP_DATA_DIR", oldDataDir);
+}
+
+void UiLogicTest::previewPlaylistReplacesPreviousTemporaryRows()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QByteArray oldDataDir = qgetenv("MVP_DATA_DIR");
+    qputenv("MVP_DATA_DIR", temp.path().toUtf8());
+
+    PlaybackController player;
+    QTabWidget tabs;
+    QListView *musicView = new QListView;
+    QTreeView *videoView = new QTreeView;
+    tabs.addTab(musicView, QStringLiteral("音乐"));
+    tabs.addTab(videoView, QStringLiteral("视频"));
+    PlaylistController controller(&player, PlaylistUi{musicView, videoView, &tabs});
+
+    const auto makeSong = [](const QString &title, const QString &url) {
+        MediaItem item;
+        item.type = MediaType::Music;
+        item.title = title;
+        item.url = QUrl(url);
+        item.online = true;
+        return item;
+    };
+
+    // 已保存的曲目必须保持永久；临时试听只补新增曲目，不能把它降级。
+    const MediaItem saved = makeSong(QStringLiteral("已保存"),
+                                     QStringLiteral("https://example.com/saved.mp3"));
+    controller.addSearchItem(saved, MediaType::Music);
+    QCOMPARE(PlaylistStore::load(MediaType::Music).size(), 1);
+
+    QVector<MediaItem> firstPlaylist;
+    firstPlaylist.append(makeSong(QStringLiteral("试听一"),
+                                  QStringLiteral("https://example.com/p1.mp3")));
+    firstPlaylist.append(makeSong(QStringLiteral("试听二"),
+                                  QStringLiteral("https://example.com/p2.mp3")));
+    firstPlaylist.append(makeSong(QStringLiteral("试听三"),
+                                  QStringLiteral("https://example.com/p3.mp3")));
+
+    const int firstRow = controller.previewPlaylist(firstPlaylist, false);
+    QCOMPARE(firstRow, 1);
+    QCOMPARE(controller.musicModel()->size(), 4);
+    QVERIFY(!controller.musicModel()->itemAt(0).previewOnly);
+    for (int i = 1; i < 4; ++i)
+        QVERIFY(controller.musicModel()->itemAt(i).previewOnly);
+    // 临时试听不能把音乐列表写盘，也不能把页签标记为有未保存修改。
+    QVERIFY(!controller.hasUnsavedChanges());
+    QCOMPARE(PlaylistStore::load(MediaType::Music).size(), 1);
+
+    // 换一张歌单试听：上一轮临时行必须被清掉，永久条目继续保留。
+    QVector<MediaItem> secondPlaylist;
+    secondPlaylist.append(makeSong(QStringLiteral("新试听一"),
+                                   QStringLiteral("https://example.com/n1.mp3")));
+    secondPlaylist.append(makeSong(QStringLiteral("新试听二"),
+                                   QStringLiteral("https://example.com/n2.mp3")));
+    controller.previewPlaylist(secondPlaylist, false);
+
+    QCOMPARE(controller.musicModel()->size(), 3);
+    QVERIFY(!controller.musicModel()->itemAt(0).previewOnly);
+    QVERIFY(controller.musicModel()->itemAt(1).previewOnly);
+    QVERIFY(controller.musicModel()->itemAt(2).previewOnly);
+    QCOMPARE(controller.musicModel()->itemAt(1).title, QStringLiteral("新试听一"));
+    QCOMPARE(controller.musicModel()->itemAt(2).title, QStringLiteral("新试听二"));
+    QCOMPARE(PlaylistStore::load(MediaType::Music).size(), 1);
+
+    player.shutdownStreamProxy();
     if (oldDataDir.isEmpty())
         qunsetenv("MVP_DATA_DIR");
     else
