@@ -3,6 +3,7 @@
 #include "ui/UiIcons.h"
 
 #include "ui/ThemeManager.h"
+#include "util/Logging.h"
 
 #include <QAbstractButton>
 #include <QApplication>
@@ -13,6 +14,7 @@
 #include <QFont>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLoggingCategory>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
@@ -21,9 +23,14 @@
 #include <cmath>
 #include <initializer_list>
 
+Q_LOGGING_CATEGORY(lcUiIcons, "mvp.ui.icons")
+
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
+
+/// 每个进程只提示一次配置读取失败，避免启动时按图标数量刷屏。
+bool g_iconConfigWarningLogged = false;
 
 /// @brief 把初始化列表拼成 QPolygonF，便于描述折线顶点。
 QPolygonF makePolyline(std::initializer_list<QPointF> points)
@@ -70,14 +77,27 @@ QString findFileInDir(const QString &dir, const QString &name)
 ///       内置图标兜底。
 QString configuredPath(const QString &name)
 {
-    QFile file(UiIcons::configPath());
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+    const QString configPath = UiIcons::configPath();
+    QFile file(configPath);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        if (QFileInfo::exists(configPath) && !g_iconConfigWarningLogged) {
+            g_iconConfigWarningLogged = true;
+            MVP_LOG_WARNING(lcUiIcons) << "图标配置无法读取，使用内置图标："
+                                       << configPath << file.errorString();
+        }
         return {};
+    }
 
     QJsonParseError error{};
     const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &error);
-    if (error.error != QJsonParseError::NoError || !doc.isObject())
+    if (error.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (!g_iconConfigWarningLogged) {
+            g_iconConfigWarningLogged = true;
+            MVP_LOG_WARNING(lcUiIcons) << "图标配置无法解析，使用内置图标："
+                                       << configPath << error.errorString();
+        }
         return {};
+    }
 
     const QString path = doc.object().value(name).toString().trimmed();
     if (path.isEmpty())

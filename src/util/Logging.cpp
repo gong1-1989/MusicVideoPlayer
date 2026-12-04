@@ -98,6 +98,7 @@ QString moduleForCategory(const QString &category)
         {QStringLiteral("mvp.update.cache"), QStringLiteral("更新缓存")},
         {QStringLiteral("mvp.audio"), QStringLiteral("音频分析")},
         {QStringLiteral("mvp.ui.theme"), QStringLiteral("主题")},
+        {QStringLiteral("mvp.ui.icons"), QStringLiteral("界面图标")},
         {QStringLiteral("mvp.ui.musicvisual"), QStringLiteral("音乐可视化")},
         {QStringLiteral("mvp.ui.download"), QStringLiteral("下载界面")},
         {QStringLiteral("mvp.ui.search"), QStringLiteral("搜索界面")},

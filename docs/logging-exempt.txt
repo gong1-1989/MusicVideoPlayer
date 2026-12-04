@@ -26,7 +26,6 @@ src/ui/SearchWindow.cpp | 纯窗口壳，搜索逻辑在 SearchPanelController
 src/ui/SeekSlider.cpp | 纯滑杆绘制/坐标换算
 src/ui/StatusPresenter.cpp | 纯状态文字优先级调度，无外部 I/O 和失败分支
 src/ui/ShortcutSettingsWidget.cpp | 纯快捷键展示控件
-src/ui/UiIcons.cpp | 纯图标绘制
 src/ui/VideoStage.cpp | 纯视频舞台布局
 src/ui/VideoSurface.cpp | 纯视频表面封装
 src/ui/VideoTreeView.cpp | 纯树视图绘制
