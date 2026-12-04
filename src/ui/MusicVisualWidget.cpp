@@ -175,6 +175,8 @@ void MusicVisualWidget::setTrack(const MediaItem &item)
     m_coverScaled = QPixmap();
     m_coverScaledRadius = 0;
     m_audioSpectrum.clear();
+    m_spectrumDisplay.clear();
+    m_spectrumPeaks.clear();
     m_audioSpectrumAge = 1000;
     if (!item.online && item.posterUrl.isLocalFile()) {
         QPixmap loaded(item.posterUrl.toLocalFile());
@@ -241,6 +243,8 @@ void MusicVisualWidget::reset()
     m_coverScaledRadius = 0;
     m_accent = m_themeAccent;
     m_audioSpectrum.clear();
+    m_spectrumDisplay.clear();
+    m_spectrumPeaks.clear();
     m_audioSpectrumAge = 1000;
     m_lyrics.clear();
     m_lyricIndex = -1;
@@ -399,6 +403,21 @@ QColor MusicVisualWidget::spectrumColor(int bandIndex) const
     return spectrumPaletteColor(progress);
 }
 
+/// @brief 频谱柱专用配色：跟封面/主题强调色走三锚点渐变。
+/// @note 低频偏暖粉、中频偏靛紫、高频偏冷青；比五段彩虹更克制，
+///       同时保留蓝色/粉色主题下与唱片光晕一致的色调。
+QColor MusicVisualWidget::spectrumBarColor(int bandIndex) const
+{
+    const qreal progress =
+        bandIndex <= 0 ? 0.0 : qBound(0.0, qreal(bandIndex) / (kBandCount - 1), 1.0);
+    const QColor low = mixColors(m_accent, QColor(255, 116, 184), 0.42);
+    const QColor mid = mixColors(m_accent, QColor(126, 112, 255), 0.50);
+    const QColor high = mixColors(m_accent, QColor(57, 232, 208), 0.62);
+    if (progress < 0.5)
+        return mixColors(low, mid, progress * 2.0);
+    return mixColors(mid, high, (progress - 0.5) * 2.0);
+}
+
 /// @brief 跟随父控件尺寸变化并保持在父控件最上层。
 bool MusicVisualWidget::eventFilter(QObject *watched, QEvent *event)
 {
@@ -466,7 +485,9 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
 }
 
 /// @brief 绘制 46 根频谱柱；有真实能量时按 dBFS 映射，否则用多正弦叠加的拟真动画。
-/// @note 窄窗口会压缩 gap 并保证 barWidth 至少 1 像素，避免负宽度。
+/// @note 柱底统一落在一条随总能量呼吸的基线上，柱顶只保留圆角；
+///       基线下方加 28% 高度的淡倒影，边柱降低高度和透明度，低频略高、
+///       高频略收，峰值帽单独延迟回落。窄窗口仍会压缩 gap 并保证柱宽至少 1px。
 void MusicVisualWidget::drawSpectrum(QPainter &painter, const QRectF &rect)
 {
     const int count = kBandCount;
@@ -480,62 +501,170 @@ void MusicVisualWidget::drawSpectrum(QPainter &painter, const QRectF &rect)
         gap = totalWidth * 0.4 / qMax(1, count - 1);
     const qreal barWidth = qMax(1.0, (totalWidth - gap * (count - 1)) / count);
     const qreal baseY = rect.height() * 0.88;
-    const qreal maxHeight = rect.height() * ((m_playing || live) ? 0.20 : 0.07);
+    // 稍压低最大高度，为基线倒影留出空间；暂停时仍只保留很矮的静态柱。
+    const qreal maxHeight = rect.height() * ((m_playing || live) ? 0.185 : 0.065);
+    const qreal left = rect.left() + (rect.width() - totalWidth) / 2.0;
 
-    painter.setPen(Qt::NoPen);
+    const bool reset = m_spectrumDisplay.size() != count || m_spectrumPeaks.size() != count;
+    if (reset) {
+        m_spectrumDisplay.resize(count);
+        m_spectrumPeaks.resize(count);
+    }
+
+    qreal heights[kBandCount] = {};
+    qreal capLevels[kBandCount] = {};
+    qreal energy = 0.0;
+
     for (int i = 0; i < count; ++i) {
-        qreal level = 0.0;
+        qreal target = 0.0;
         if (live) {
             // 真实频谱：QAudioBufferOutput 给出的播放器自身 PCM，低频鼓点
             // 和高频乐器各自对应。dBFS 映射后再做一次 gamma，让系统音量
             // 偏低时也能看清细节。
-            level = qBound(0.0, qreal(m_audioSpectrum.at(i)), 1.0);
-            level = qPow(level, 0.72);
+            target = qBound(0.0, qreal(m_audioSpectrum.at(i)), 1.0);
+            target = qPow(target, 0.72);
         } else {
             // 播放器缓冲不可用/尚未出首帧时的兜底：保留原来的拟真动画。
             const qreal a = qSin(m_phase * 2.1 + i * 0.52) * 0.5 + 0.5;
             const qreal b = qSin(m_phase * 3.7 + i * 1.17) * 0.5 + 0.5;
             const qreal c = qSin(m_phase * 0.9 + i * 0.21) * 0.5 + 0.5;
-            level = 0.16 + (a * 0.46 + b * 0.30 + c * 0.24) * 0.84;
-        }
-        const qreal h = maxHeight * level;
-        const QRectF bar(rect.left() + (rect.width() - totalWidth) / 2.0
-                             + i * (barWidth + gap),
-                         baseY - h, barWidth, h + (live ? 2.0 : 8.0));
-
-        // 每根柱子按频段取色：低频暖粉/橙，中频紫/蓝，高频薄荷青。
-        // 能量越高，颜色越亮，保留梦幻感但不让整排柱子同色。
-        const QColor color = spectrumColor(i).lighter(100 + qRound(level * 20));
-        if (h > 1.0) {
-            QColor halo = color;
-            halo.setAlpha(live ? 30 + qRound(level * 34) : 20);
-            const qreal haloPad = qMax(1.0, barWidth * 0.30);
-            painter.setBrush(halo);
-            painter.drawRoundedRect(bar.adjusted(-haloPad, -1.5, haloPad, 3.0),
-                                    (barWidth + haloPad * 2) / 2.0,
-                                    (barWidth + haloPad * 2) / 2.0);
+            target = 0.16 + (a * 0.46 + b * 0.30 + c * 0.24) * 0.84;
         }
 
+        // 快起慢落：上升一帧靠拢 55%，下降只靠拢 10%，削掉真实频谱的硬跳。
+        qreal shown = reset ? target : m_spectrumDisplay.at(i);
+        if (!reset) {
+            const qreal coeff = target > shown ? 0.55 : 0.10;
+            shown += (target - shown) * coeff;
+        }
+        m_spectrumDisplay[i] = shown;
+
+        // 峰值帽只向上跟柱，向下每帧回落 0.010；暂停时定时器停止，帽也冻结。
+        qreal peak = reset ? shown : m_spectrumPeaks.at(i);
+        if (shown >= peak)
+            peak = shown;
+        else
+            peak = qMax(shown, peak - 0.010);
+        m_spectrumPeaks[i] = peak;
+
+        // 低频略高、高频略收，再叠一个轻中央拱形；最左/最右 4 根逐级收高。
+        const qreal frac = count > 1 ? qreal(i) / (count - 1) : 0.0;
+        const qreal tilt = 1.06 - 0.09 * frac + 0.035 * qSin(M_PI * frac);
+        const int edgeIndex = qMin(i, count - 1 - i);
+        const qreal edge = edgeIndex < 4 ? 0.78 + 0.055 * edgeIndex : 1.0;
+        const qreal envelope = tilt * edge;
+
+        heights[i] = maxHeight * shown * envelope;
+        capLevels[i] = maxHeight * peak * envelope;
+        energy += shown;
+    }
+
+    energy /= count;
+
+    painter.setPen(Qt::NoPen);
+
+    // 统一基线：中间亮、两端透明，亮度跟随平均能量；外层再铺一层很淡的光。
+    const QColor horizon = mixColors(m_accent, QColor(224, 244, 255), 0.55);
+    const int horizonAlpha = qRound(58 + energy * 58);
+    QLinearGradient glow(left, baseY, left + totalWidth, baseY);
+    glow.setColorAt(0.0, withAlpha(horizon, 0));
+    glow.setColorAt(0.18, withAlpha(horizon, qRound(horizonAlpha * 0.45)));
+    glow.setColorAt(0.5, withAlpha(horizon, horizonAlpha));
+    glow.setColorAt(0.82, withAlpha(horizon, qRound(horizonAlpha * 0.45)));
+    glow.setColorAt(1.0, withAlpha(horizon, 0));
+    QColor glowBrush = horizon;
+    glowBrush.setAlpha(qRound(12 + energy * 24));
+    painter.setBrush(glowBrush);
+    painter.drawRect(QRectF(left, baseY - 2.0, totalWidth, 4.0));
+    painter.setBrush(glow);
+    painter.drawRect(QRectF(left, baseY - 0.65, totalWidth, 1.3));
+
+    for (int i = 0; i < count; ++i) {
+        const qreal h = heights[i];
+        if (h <= 0.5)
+            continue;
+
+        const int edgeIndex = qMin(i, count - 1 - i);
+        const qreal edgeFade = edgeIndex < 4 ? 0.74 + 0.065 * edgeIndex : 1.0;
+        const qreal barLeft = left + i * (barWidth + gap);
+        const qreal level = m_spectrumDisplay.at(i);
+        const QColor color = spectrumBarColor(i).lighter(100 + qRound(level * 16));
+
+        // 倒影：从基线向下镜像约 28% 高度，越往下越透明，避免盖住控制条。
+        const qreal reflectHeight = h * 0.28;
+        if (reflectHeight > 1.0) {
+            const QRectF reflect(barLeft, baseY + 1.0, barWidth, reflectHeight);
+            QLinearGradient reflectGrad(reflect.topLeft(), reflect.bottomLeft());
+            QColor reflectColor = color;
+            reflectColor.setAlpha(qRound((live ? 50 : 32) * edgeFade));
+            reflectGrad.setColorAt(0.0, reflectColor);
+            reflectGrad.setColorAt(0.55, withAlpha(color, qRound(reflectColor.alpha() * 0.36)));
+            reflectGrad.setColorAt(1.0, withAlpha(color, 0));
+
+            const qreal reflectRadius = qMin(barWidth / 2.0, reflectHeight / 2.0);
+            QPainterPath reflectPath;
+            reflectPath.moveTo(reflect.left(), reflect.top());
+            reflectPath.lineTo(reflect.right(), reflect.top());
+            reflectPath.lineTo(reflect.right(), reflect.bottom() - reflectRadius);
+            reflectPath.quadTo(reflect.right(), reflect.bottom(),
+                               reflect.right() - reflectRadius, reflect.bottom());
+            reflectPath.lineTo(reflect.left() + reflectRadius, reflect.bottom());
+            reflectPath.quadTo(reflect.left(), reflect.bottom(),
+                               reflect.left(), reflect.bottom() - reflectRadius);
+            reflectPath.closeSubpath();
+            painter.setBrush(reflectGrad);
+            painter.drawPath(reflectPath);
+        }
+
+        const QRectF bar(barLeft, baseY - h, barWidth, h);
+
+        // 光晕比原来更窄更淡，只负责把柱顶从背景里托出来。
+        QColor halo = color;
+        halo.setAlpha(qRound((live ? 24 + level * 28 : 18) * edgeFade));
+        const qreal haloPad = qMax(0.8, barWidth * 0.24);
+        painter.setBrush(halo);
+        painter.drawRoundedRect(bar.adjusted(-haloPad, -1.8, haloPad, 0.8),
+                                (barWidth + haloPad * 2) / 2.0,
+                                (barWidth + haloPad * 2) / 2.0);
+
+        // 柱体：顶部圆角、底部平直落在基线上，不再像悬浮的水滴。
         QLinearGradient barGrad(bar.topLeft(), bar.bottomLeft());
-        QColor topColor = color.lighter(140);
-        topColor.setAlpha(live ? 238 : 198);
+        QColor topColor = color.lighter(126);
+        topColor.setAlpha(qRound((live ? 226 : 196) * edgeFade));
         QColor midColor = color;
-        midColor.setAlpha(live ? 216 : 180);
-        QColor bottomColor = color.darker(155);
-        bottomColor.setAlpha(live ? 112 : 78);
+        midColor.setAlpha(qRound((live ? 204 : 176) * edgeFade));
+        QColor bottomColor = color.darker(148);
+        bottomColor.setAlpha(qRound((live ? 166 : 132) * edgeFade));
         barGrad.setColorAt(0.0, topColor);
-        barGrad.setColorAt(0.52, midColor);
+        barGrad.setColorAt(0.55, midColor);
         barGrad.setColorAt(1.0, bottomColor);
-        painter.setBrush(barGrad);
-        painter.drawRoundedRect(bar, barWidth / 2.0, barWidth / 2.0);
 
-        if (h > 2.5) {
-            QColor cap(255, 255, 255, live ? 105 : 70);
-            const QRectF capRect(bar.left(), bar.top(), bar.width(),
-                                 qMin(qreal(2.2), h * 0.18));
-            painter.setBrush(cap);
-            painter.drawRoundedRect(capRect, capRect.height() / 2.0,
-                                    capRect.height() / 2.0);
+        const qreal barRadius = qMin(barWidth / 2.0, h / 2.0);
+        QPainterPath barPath;
+        barPath.moveTo(bar.left(), bar.bottom());
+        barPath.lineTo(bar.left(), bar.top() + barRadius);
+        barPath.quadTo(bar.left(), bar.top(), bar.left() + barRadius, bar.top());
+        barPath.lineTo(bar.right() - barRadius, bar.top());
+        barPath.quadTo(bar.right(), bar.top(), bar.right(), bar.top() + barRadius);
+        barPath.lineTo(bar.right(), bar.bottom());
+        barPath.closeSubpath();
+        painter.setBrush(barGrad);
+        painter.drawPath(barPath);
+
+        // 峰值帽：离开柱体单独悬浮，只做很小的短线，下降比柱体慢。
+        if (capLevels[i] > h + maxHeight * 0.025) {
+            const qreal peakY = baseY - capLevels[i];
+            QColor capColor = color.lighter(168);
+            capColor.setAlpha(qRound((live ? 178 : 128) * edgeFade));
+            const QRectF capRect(barLeft + barWidth * 0.12, peakY - 1.4,
+                                 barWidth * 0.76, 1.7);
+            QColor capGlow = capColor;
+            capGlow.setAlpha(42);
+            painter.setBrush(capGlow);
+            painter.drawRoundedRect(capRect.adjusted(-1.0, -1.8, 1.0, 1.8),
+                                    1.4, 1.4);
+            painter.setBrush(capColor);
+            painter.drawRoundedRect(capRect, 0.85, 0.85);
         }
     }
 }

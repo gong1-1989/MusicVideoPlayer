@@ -55,6 +55,8 @@ protected:
 private:
     void updateCaptureState();
     QColor spectrumColor(int bandIndex) const;
+    /// 频谱柱专用配色：跟封面/主题强调色走双色渐变，避免 46 根柱铺满五段彩虹。
+    QColor spectrumBarColor(int bandIndex) const;
     void drawBackground(QPainter &painter, const QRectF &rect);
     void drawSpectrum(QPainter &painter, const QRectF &rect);
     void drawTrackInfo(QPainter &painter, const QRectF &rect, int basePx);
@@ -69,6 +71,10 @@ private:
     QTimer *m_timer = nullptr;
     AudioSpectrumAnalyzer *m_spectrum = nullptr;
     QVector<float> m_audioSpectrum;
+    /// 绘制层平滑后的频段高度（快速上升、缓慢回落）与延迟回落的峰值帽。
+    /// 只在 MusicVisualWidget::drawSpectrum() 内推进；暂停时随定时器一起冻结。
+    QVector<qreal> m_spectrumDisplay;
+    QVector<qreal> m_spectrumPeaks;
     /// 以 33ms 定时器计数；约 300ms 没有新帧就认为播放器缓冲暂停，回退拟真动画。
     int m_audioSpectrumAge = 1000;
     /// 歌词强调色；没有真实频谱时也用于唱片外圈光晕的默认冷色。
