@@ -472,6 +472,109 @@ void PlaylistController::restore()
     }
 }
 
+/// @brief 手动刷新当前播放列表：重新读取磁盘数据并替换模型。
+/// @note 刷新必须尊重未保存修改和临时试听条目：前者尚未写入 playlists.json，
+///       后者按设计不会持久化，直接重建模型会让它们无声消失，所以先确认。
+///       正在播放的条目按身份重新定位行号，避免模型重建后上一首/下一首
+///       指向别的条目；刷新后条目已不存在时才停止播放。
+bool PlaylistController::refreshPlaylist(MediaType type)
+{
+    PlaylistModel *model = modelFor(type);
+    if (model == nullptr)
+        return false;
+
+    const PlaylistStore::LoadResult loadResult = PlaylistStore::loadAll();
+    m_storageBlocked = loadResult.storageBlocked;
+    if (m_storageBlocked) {
+        MVP_LOG_ERROR(lcPlaylist) << "手动刷新播放列表失败，读取被冻结：" << loadResult.message;
+        emit errorStatusMessage(loadResult.message);
+        return false;
+    }
+
+    const QString listName = type == MediaType::Video ? tr("视频列表") : tr("音乐列表");
+    int previewCount = 0;
+    for (int row = 0; row < model->rowCount(); ++row) {
+        if (model->itemAt(row).previewOnly)
+            ++previewCount;
+    }
+
+    QStringList discarded;
+    if (m_dirty)
+        discarded.append(tr("当前列表可能有未保存修改"));
+    if (previewCount > 0)
+        discarded.append(tr("%1 个临时试听条目").arg(previewCount));
+    if (!discarded.isEmpty() && m_confirmDestructive) {
+        QWidget *dialogParent = m_ui.tabs != nullptr ? m_ui.tabs->window() : nullptr;
+        const QMessageBox::StandardButton answer = QMessageBox::question(
+            dialogParent, tr("刷新%1").arg(listName),
+            tr("刷新会用 Data/playlists.json 的磁盘内容重建%1。\n%2。\n\n确定继续？")
+                .arg(listName, discarded.join(tr("；"))),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes)
+            return false;
+    }
+
+    QVector<MediaItem> refreshed = type == MediaType::Video ? loadResult.video
+                                                           : loadResult.music;
+    refreshed = dedupeMediaItems(refreshed);
+
+    // 菜单刷新时当前行通常是右键选中的条目；按身份恢复第一项选中，
+    // 避免用户点完刷新后列表变成“没有任何选中”的状态。
+    QString selectedIdentity;
+    for (int row : selectedSourceRows(type)) {
+        if (row >= 0 && row < model->rowCount()) {
+            selectedIdentity = mediaIdentity(model->itemAt(row));
+            break;
+        }
+    }
+
+    const bool playingThisList =
+        m_player != nullptr && m_player->playlist() == model && m_player->hasCurrentItem();
+    const int oldPlayingRow = playingThisList ? m_player->currentRow() : -1;
+    const QString playingIdentity =
+        playingThisList ? mediaIdentity(m_player->currentItem()) : QString();
+
+    model->setItems(refreshed);
+
+    if (!playingIdentity.isEmpty()) {
+        int newRow = -1;
+        for (int row = 0; row < model->rowCount(); ++row) {
+            if (mediaIdentity(model->itemAt(row)) == playingIdentity) {
+                newRow = row;
+                break;
+            }
+        }
+        if (newRow >= 0) {
+            // 正在播放的内容没有变化，只把保存的行号同步到刷新后的位置。
+            m_player->onPlaylistRowsReordered(newRow);
+        } else {
+            // 条目已从刷新后的列表中消失，不能继续让旧行号指向新列表的其他内容。
+            m_player->onPlaylistRowRemoved(oldPlayingRow);
+            emit playbackInvalidated();
+        }
+    }
+
+    if (!selectedIdentity.isEmpty()) {
+        for (int row = 0; row < model->rowCount(); ++row) {
+            if (mediaIdentity(model->itemAt(row)) == selectedIdentity) {
+                selectSourceRow(type, row);
+                break;
+            }
+        }
+    }
+
+    // 只刷新当前列表，但 m_dirty 是两个列表共用的全局标记：另一个列表若还有
+    // 未保存修改，不能在这里被误清成“已保存”；从快照恢复时仍要继续标脏。
+    setDirty(m_dirty || loadResult.recoveredFromBackup);
+    if (!loadResult.message.isEmpty())
+        emit statusMessage(loadResult.message);
+    const QString countText = type == MediaType::Music ? tr("%1 首").arg(refreshed.size())
+                                                       : tr("%1 个").arg(refreshed.size());
+    emit statusMessage(tr("已刷新%1：%2").arg(listName, countText));
+    MVP_LOG_INFO(lcPlaylist) << "手动刷新播放列表" << listName << refreshed.size();
+    return true;
+}
+
 /// @brief 退出前保存“当时正在播放的条目”。
 /// @note 用 mediaIdentity() 而不是行号：下次启动前列表可能被搜索/下载改写，
 ///       行号会漂移，身份仍能唯一定位同一条目。
@@ -2137,6 +2240,11 @@ void PlaylistController::showContextMenu(MediaType type, QAbstractItemView *view
     }
 
     QMenu menu(view);
+    // 手动刷新放在菜单最上方：不依赖是否选中条目，用户可随时重新读取磁盘列表。
+    QAction *refreshAction = menu.addAction(
+        type == MediaType::Music ? tr("刷新音乐列表") : tr("刷新视频列表"));
+    refreshAction->setStatusTip(tr("从 Data/playlists.json 重新读取当前列表"));
+    menu.addSeparator();
     if (m_dirty) {
         // 保存失败后修改还在，这里给一个明确的恢复入口，而不是让用户重做操作。
         QAction *retryAction = menu.addAction(tr("重试保存播放列表（未保存）"));
@@ -2240,7 +2348,12 @@ void PlaylistController::showContextMenu(MediaType type, QAbstractItemView *view
         return candidate;
     };
 
-    if (chosen == downloadSelectionAction) {
+    if (chosen == refreshAction) {
+        // 刷新会重读磁盘并重建模型，菜单打开前缓存的行号/条目全部失效；
+        // 这里直接返回，不进入后续按身份重定位的分支。
+        refreshPlaylist(type);
+        return;
+    } else if (chosen == downloadSelectionAction) {
         downloadSelectedItems(type, true);
     } else if (chosen == removeSelectionAction) {
         removeSelectedRows(type);

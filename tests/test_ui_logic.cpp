@@ -148,6 +148,7 @@ private slots:
     void customIconFileOverridesBuiltin();
     void comboPopupUsesDarkPaletteInsteadOfSystemWhite();
     void playlistSaveFailureKeepsDirtyAndRetries();
+    void playlistRefreshReloadsExternalChanges();
     void videoTreeViewDrawsChevronWithoutCrash();
     void settingsDialogMovesLayoutShortcutsAndConcurrency();
     void downloadDialogSplitsUnfinishedAndCompleted();
@@ -869,6 +870,57 @@ void UiLogicTest::playlistSaveFailureKeepsDirtyAndRetries()
     QVERIFY(!controller.hasUnsavedChanges());
     QCOMPARE(tabs.tabText(0), QStringLiteral("音乐"));
     QCOMPARE(tabs.tabText(1), QStringLiteral("视频"));
+
+    if (oldDataDir.isEmpty())
+        qunsetenv("MVP_DATA_DIR");
+    else
+        qputenv("MVP_DATA_DIR", oldDataDir);
+}
+
+/// @brief 右键“刷新播放列表”必须重新读取磁盘，而不是只重绘当前内存模型。
+/// @note 用外部直接调用 saveAll 模拟另一实例/手工修复 playlists.json 后的变化。
+void UiLogicTest::playlistRefreshReloadsExternalChanges()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QByteArray oldDataDir = qgetenv("MVP_DATA_DIR");
+    qputenv("MVP_DATA_DIR", temp.path().toUtf8());
+
+    PlaybackController player;
+    QTabWidget tabs;
+    QListView *musicView = new QListView;
+    QTreeView *videoView = new QTreeView;
+    tabs.addTab(musicView, QStringLiteral("音乐"));
+    tabs.addTab(videoView, QStringLiteral("视频"));
+    PlaylistController controller(&player, PlaylistUi{musicView, videoView, &tabs});
+    controller.setDestructiveConfirmationEnabled(false);
+
+    MediaItem first;
+    first.type = MediaType::Music;
+    first.title = QStringLiteral("刷新前一版");
+    first.url = QUrl(QStringLiteral("https://example.com/first.mp3"));
+    first.online = true;
+    QVERIFY(PlaylistStore::saveAll({first}, {}));
+
+    QVERIFY(controller.refreshPlaylist(MediaType::Music));
+    QCOMPARE(controller.musicModel()->rowCount(), 1);
+    QCOMPARE(controller.musicModel()->itemAt(0).title, first.title);
+
+    MediaItem second;
+    second.type = MediaType::Music;
+    second.title = QStringLiteral("刷新后第一首");
+    second.url = QUrl(QStringLiteral("https://example.com/second.mp3"));
+    second.online = true;
+    MediaItem third = second;
+    third.title = QStringLiteral("刷新后第二首");
+    third.url = QUrl(QStringLiteral("https://example.com/third.mp3"));
+    QVERIFY(PlaylistStore::saveAll({second, third}, {}));
+
+    QVERIFY(controller.refreshPlaylist(MediaType::Music));
+    QCOMPARE(controller.musicModel()->rowCount(), 2);
+    QCOMPARE(controller.musicModel()->itemAt(0).title, second.title);
+    QCOMPARE(controller.musicModel()->itemAt(1).title, third.title);
+    QVERIFY(!controller.hasUnsavedChanges());
 
     if (oldDataDir.isEmpty())
         qunsetenv("MVP_DATA_DIR");

@@ -58,6 +58,10 @@ public:
     bool isGroupIndex(MediaType type, const QModelIndex &index) const;
 
     void restore();
+    /// 手动刷新：重新读取 Data/playlists.json 中当前类型的列表并替换模型。
+    /// 优先保留正在播放条目的行号映射；未保存修改或临时试听条目会先确认丢弃。
+    /// @return 读取成功并已应用刷新时返回 true；用户取消或文件读取被冻结时返回 false。
+    bool refreshPlaylist(MediaType type);
     /// 测试用开关：关闭删除/清空前的模态确认；生产界面必须保持默认开启。
     void setDestructiveConfirmationEnabled(bool enabled) { m_confirmDestructive = enabled; }
     /// 退出前记录当前正在播放的列表条目，供下次启动默认选中。
