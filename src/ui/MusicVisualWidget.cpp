@@ -765,6 +765,84 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
     cool.setColorAt(1.0, QColor(0, 0, 0, 0));
     painter.fillRect(rect, cool);
 
+    // 极光帘：几条竖着挂下来的光幕，上下边缘各走一条正弦曲线，中间用垂直
+    // 渐变填充。原来只有两团圆形光晕，背景看着是"平的"，加光幕之后才有往上
+    // 延伸的纵深，也才能托住中间那几条横向绸带。
+    const int curtainCount = m_lightTheme ? 2 : 3;
+    painter.save();
+    painter.setPen(Qt::NoPen);
+    for (int i = 0; i < curtainCount; ++i) {
+        const qreal ti = curtainCount <= 1 ? 0.0 : qreal(i) / qreal(curtainCount - 1);
+        const QColor curtainColor = mixColors(pal.orbCool, pal.orbWarm, 0.28 + 0.55 * ti);
+        const qreal xCenter = rect.left() + rect.width() * (0.14 + 0.34 * i)
+                            + driftX * (i % 2 == 0 ? 1.0 : -1.0);
+        const qreal halfWidth = rect.width() * (0.19 + 0.04 * i);
+        const qreal phase = m_phase * 0.16 + i * 1.7;
+
+        const int steps = 40;
+        QPainterPath path;
+        for (int s = 0; s <= steps; ++s) {
+            const qreal xn = qreal(s) / qreal(steps);
+            const qreal x = xCenter - halfWidth + halfWidth * 2.0 * xn;
+            const qreal topY = rect.top()
+                             + rect.height() * (0.02 + 0.05 * qSin(xn * 6.0 + phase));
+            if (s == 0)
+                path.moveTo(x, topY);
+            else
+                path.lineTo(x, topY);
+        }
+        for (int s = steps; s >= 0; --s) {
+            const qreal xn = qreal(s) / qreal(steps);
+            const qreal x = xCenter - halfWidth + halfWidth * 2.0 * xn;
+            const qreal botY = rect.top()
+                             + rect.height() * (0.44 + 0.11 * qSin(xn * 4.2 - phase * 1.3));
+            path.lineTo(x, botY);
+        }
+        QLinearGradient curtain(QPointF(0, rect.top()),
+                                QPointF(0, rect.top() + rect.height() * 0.62));
+        const int peak = m_lightTheme ? 10 : 15;
+        curtain.setColorAt(0.0, withAlpha(curtainColor, 0));
+        curtain.setColorAt(0.22, withAlpha(curtainColor, peak));
+        curtain.setColorAt(0.62, withAlpha(curtainColor.darker(118), int(peak * 0.45)));
+        curtain.setColorAt(1.0, withAlpha(curtainColor, 0));
+        painter.setBrush(curtain);
+        painter.drawPath(path);
+    }
+    painter.restore();
+
+    // 星尘只在暗背景上出现：浅底上白点看不见，画了也是白算。
+    if (!m_lightTheme) {
+        painter.save();
+        painter.setPen(Qt::NoPen);
+        for (int i = 0; i < 90; ++i) {
+            // 固定种子的伪随机：位置不抖，只有亮度在呼吸，才不会像噪点。
+            const quint32 h = quint32(i) * 2654435761u;
+            const qreal rx = qreal((h >> 8) % 1000u) / 1000.0;
+            const qreal ry = qreal((h >> 18) % 1000u) / 1000.0;
+            const qreal x = rect.left() + rect.width() * rx;
+            const qreal y = rect.top() + rect.height() * (0.62 * ry);
+            const qreal twinkle = 0.35 + 0.65 * (0.5 + 0.5 * qSin(m_phase * 1.4 + i * 0.7));
+            painter.setBrush(withAlpha(pal.orbRim, int(36 + 104 * twinkle)));
+            const qreal radius = 0.55 + 0.95 * (0.5 + 0.5 * qSin(i * 2.1));
+            painter.drawEllipse(QPointF(x, y), radius, radius);
+        }
+        painter.restore();
+    }
+
+    // 地平线：一条很淡的横向亮带，正对 GPU 舞台的湖面倒影位置（0.715 屏高）。
+    // 两边都不用画线，否则会和倒影抢注意力。
+    {
+        const qreal horizonY = rect.top() + rect.height() * 0.690;
+        const qreal bandHeight = rect.height() * 0.10;
+        QLinearGradient hg(QPointF(0, horizonY - bandHeight * 0.5),
+                           QPointF(0, horizonY + bandHeight * 0.5));
+        hg.setColorAt(0.0, withAlpha(pal.horizon, 0));
+        hg.setColorAt(0.5, withAlpha(pal.horizon, m_lightTheme ? 34 : 60));
+        hg.setColorAt(1.0, withAlpha(pal.horizon, 0));
+        painter.fillRect(QRectF(rect.left(), horizonY - bandHeight * 0.5,
+                                rect.width(), bandHeight), hg);
+    }
+
     // 底部渐层给频谱和曲目信息留出稳定可读区：深色主题压暗，明亮主题
     // 只压一层主题色淡雾，避免又变回一块深色底。
     QLinearGradient floor(rect.topLeft(), rect.bottomLeft());

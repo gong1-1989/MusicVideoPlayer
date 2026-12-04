@@ -199,7 +199,7 @@ vec4 dreamMist(vec2 p)
     // 雾往下方压：天空留深，靠水面/底部才有雾。全屏均匀铺会把深色主题
     // 的底色整片提亮，立刻变成“奶白糊”，梦幻感反而没了。
     float wgt = 0.28 + 0.72 * smoothstep(0.05, 0.78, yn);
-    return vec4(tint, m * wgt * mix(0.09, 0.15, uLightTheme) * (0.85 + 0.30 * uEnergy));
+    return vec4(tint, m * wgt * mix(0.055, 0.105, uLightTheme) * (0.85 + 0.30 * uEnergy));
 }
 
 /// 声球的大范围外光：比球壳光晕大得多的一团柔光，像光在空气里散开。
@@ -260,6 +260,82 @@ vec4 starDust(vec2 p)
     // 光斑单独一层，宁可淡到几乎没有，也不能压过绸带
     vec4 disc = vec4(bokeh, length(bokeh) * mix(0.055, 0.035, uLightTheme));
     return over(disc, stars);
+}
+
+/// 倒影用的简化绸带：形状和主绸带一致，但没有噪声纹理和边线。
+/// 水面看的是模糊后的整体形状，细节反而不需要，这样倒影只多花几次三角函数，
+/// 不必再付一层噪声的开销。
+vec4 silkGhost(vec2 p, float baseY, float slope, float amp, float phase,
+               float halfW, float freq, vec3 tint, float alphaScale, float softPx)
+{
+    float H = uRes.y;
+    float aspect = uRes.x / H;
+    float xn = p.x / H;
+    float cy = baseY + slope * p.x
+             + amp * sin(xn * freq + phase + uTime * 0.28)
+             + amp * 0.28 * sin(xn * freq * 2.07 - phase * 1.30 + uTime * 0.16);
+    float lightK = mix(1.0, 0.70, uLightTheme);
+    float hw = halfW * lightK * (0.58 + 0.42 * sin(xn * 1.55 + phase * 1.30 + uTime * 0.18));
+    hw = max(hw, halfW * 0.18 * lightK);
+
+    float d = (p.y - cy) / hw;
+    float ad = abs(d);
+    float distPx = (1.0 - ad) * hw;
+    if (distPx < -softPx * 2.5)
+        return vec4(0.0);
+
+    float mask = smoothstep(-softPx * 2.0, softPx * 1.0, distPx);
+    vec3 base = mix(vec3(0.52) + 0.48 * tint, tint * 1.05, uLightTheme);
+    float a = clamp(mask * alphaScale * mix(1.0, 0.62, uLightTheme), 0.0, 0.80);
+    a *= smoothstep(0.0, 0.04, xn) * smoothstep(0.0, 0.04, aspect - xn);
+    return vec4(base * 1.04, a);
+}
+
+/// 湖面倒影：只倒映横穿声球那一条绸带 + 球的光。
+/// 三条全倒会把 0.30~0.62 那段压进 0.69~1.0，叠成一片灰雾；
+/// 只倒一条，水面上就只剩一道能认出来的镜像，才是"水"。
+vec4 waterMirror(vec2 p)
+{
+    float H = uRes.y;
+    float hy = H * 0.690;
+    if (p.y <= hy)
+        return vec4(0.0);
+
+    float depth = (p.y - hy) / (H - hy);
+    // 水面把倒影竖向拉长（1.15 而不是压扁），这是水波特有的走形
+    float ripple = sin(p.x / H * 7.0 + uTime * 0.90) * H * 0.011
+                 + sin(p.x / H * 3.1 - uTime * 0.60) * H * 0.007;
+    vec2 mp = vec2(p.x, hy - (p.y - hy) * 1.15 + ripple);
+
+    vec4 c = silkGhost(mp, H * 0.53, 0.095, H * 0.075, 1.30,
+                       H * 0.110, 1.95, uRibbonC, 0.30, 8.0);
+    // 水面本身的微光：一条极淡的横向亮带，把倒影和底色分开
+    c = over(c, vec4(mix(uHorizon, uWave, 0.35),
+                     gauss((p.y - hy - H * 0.03) / (H * 0.045)) * 0.10));
+    c.a *= 1.0 - smoothstep(0.40, 0.98, depth);
+    return c;
+}
+
+/// 声球在湖面上的倒影：一团压扁的彩色光，形状是椭圆的，
+/// 否则球会像照镜子一样原样立在水里。
+vec4 orbMirror(vec2 p)
+{
+    float H = uRes.y;
+    float hy = H * 0.690;
+    if (p.y <= hy)
+        return vec4(0.0);
+
+    vec2 mp = vec2(p.x, hy - (p.y - hy) * 0.92);
+    vec2 g = mp - uOrbCenter;
+    vec2 n = vec2(g.x / max(uOrbRadius, 1.0), g.y / max(uOrbRadius * 0.78, 1.0));
+    float r = length(n);
+    if (r > 1.75)
+        return vec4(0.0);
+
+    float k = gauss(r / 0.95) * (1.0 - smoothstep(1.1, 1.75, r));
+    vec3 tint = mix(uOrbCool, uOrbWarm, 0.5 + 0.5 * sin(uTime * 0.40));
+    float depth = (p.y - hy) / (H - hy);
+    return vec4(tint * 1.08, k * 0.24 * (1.0 - smoothstep(0.35, 1.0, depth)));
 }
 
 /// 声球背后的绸带层。
@@ -347,6 +423,17 @@ vec4 glassOrb(vec2 p)
     fres = fres * fres * fres;
     // 内壁全反射：靠边缘透出一圈冷光，球才有弧度而不是一张贴在背景上的圆片
     col += mix(uOrbCool, uOrbRim, 0.5) * fres * 0.55;
+
+    // 球壳上的彩色薄膜：薄膜干涉的色相随位置和角度一起变，还缓慢流动。
+    // 这是泡壁“有东西在表面游”的关键，没有它球壁就是一层干净的青。
+    float film = 0.5 + 0.5 * sin(n.x * 5.0 + n.y * 4.2 + uTime * 0.55 + r * 7.0);
+    vec3 filmCol = mix(uOrbCool, uOrbWarm, film);
+    col += filmCol * pow(z, 2.4) * 0.10;
+    col += filmCol * fres * 0.24;
+    // 第二层干涉带，相位反着走，两层叠起来才有那种虹彩的“游动感”
+    float film2 = 0.5 + 0.5 * sin(n.y * 6.8 - n.x * 3.4 - uTime * 0.42 + r * 4.5);
+    col += mix(uOrbWarm, vec3(1.0), 0.35) * film2 * pow(z, 3.2) * 0.05;
+
     float a = clamp(0.30 + 0.62 * z + 0.70 * fres, 0.0, 1.0);
     return vec4(col, a * 0.97);
 }
@@ -369,11 +456,13 @@ void main()
     float H = uRes.y;
     vec4 col = vec4(0.0);
 
-    // 空气雾 → 后背两层绸带 → 泡泡球 → 球外柔光 → 浮游星尘
-    // → 前方一条横穿球体的绸带 → 底部低频
+    // 空气雾 → 湖面倒影 → 后背两层绸带 → 泡泡球 → 球的外光与倒影
+    // → 浮游星尘 → 前方一条横穿球体的绸带 → 底部低频
     col = over(col, dreamMist(p));
+    col = over(col, waterMirror(p));
     col = over(col, backField(p));
     col = over(col, glassOrb(p));
+    col = over(col, orbMirror(p));
     col = over(col, dreamHalo(p));
     col = over(col, starDust(p));
     col = over(col, glassSilk(p, H * 0.53, 0.095, H * 0.075, 1.30,
