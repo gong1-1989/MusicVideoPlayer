@@ -100,10 +100,16 @@ QJsonObject loadAppConfig()
     QJsonParseError error;
     const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &error);
     if (error.error != QJsonParseError::NoError || !document.isObject()) {
-        // 配置损坏时不能让用户只看到“下载目录被重置”却查不到原因；保留原
-        // 文件不动，下次保存会以当前内存值覆盖它。
+        // 配置损坏时不能让用户只看到“下载目录被重置”却查不到原因。原文件
+        // 仍留在原位，但下一次保存会覆盖它；先复制一份 .bad 作为现场留证。
+        const QString backup = appConfigPath() + QStringLiteral(".bad");
+        QString backupError;
+        if (!QFileInfo::exists(backup)) {
+            if (!QFile::copy(appConfigPath(), backup))
+                backupError = QStringLiteral("，且无法备份到 %1").arg(backup);
+        }
         MVP_LOG_WARNING(lcApp) << "配置文件解析失败，使用默认值：" << appConfigPath()
-                               << error.errorString();
+                               << error.errorString() << backupError;
         return {};
     }
     return document.object();

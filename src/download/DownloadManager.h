@@ -77,7 +77,6 @@ public:
     const QVector<DownloadJob> &jobs() const { return m_jobs; }
 
     int activeCount() const;
-    int maxConcurrentDownloads() const { return m_maxConcurrentDownloads; }
     /// 设置同时下载上限；范围 1..10，已在运行的任务不会被打断，
     /// 调高后立即补拉排队任务，调低后等活跃数自然回落。
     void setMaxConcurrentDownloads(int max);

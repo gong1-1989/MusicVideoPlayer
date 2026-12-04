@@ -1667,9 +1667,17 @@ QString HlsCacheBuilder::resumeStatePath(const QString &basePath) const
 HlsCacheBuilder::TrackResume HlsCacheBuilder::loadTrackResume(const QString &basePath) const
 {
     TrackResume resume;
-    QFile file(resumeStatePath(basePath));
-    if (!file.open(QIODevice::ReadOnly))
+    const QString path = resumeStatePath(basePath);
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        // 文件不存在是正常的首次缓存；存在却打不开说明续传状态被占用/
+        // 权限异常。旧代码静默从头，用户只能看到进度突然归零。
+        if (QFileInfo::exists(path)) {
+            MVP_LOG_WARNING(lcHlsCache) << "HLS 续传状态无法读取，将从头缓存："
+                                  << path << file.errorString();
+        }
         return resume;
+    }
 
     QJsonParseError error;
     const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &error);
@@ -1679,8 +1687,10 @@ HlsCacheBuilder::TrackResume HlsCacheBuilder::loadTrackResume(const QString &bas
         return resume;
     }
     const QJsonObject object = document.object();
-    if (object.value(QStringLiteral("version")).toInt(-1) != 1)
+    if (object.value(QStringLiteral("version")).toInt(-1) != 1) {
+        MVP_LOG_INFO(lcHlsCache) << "HLS 续传状态版本不兼容，将从头缓存：" << path;
         return resume;
+    }
 
     resume.targetPath = object.value(QStringLiteral("targetPath")).toString();
     // 状态文件也在缓存目录里，必须限制目标与基名同目录，避免被篡改成任意写盘路径。
@@ -1771,7 +1781,11 @@ void HlsCacheBuilder::cleanupRejectedTrackFiles(const QString &basePath)
 /// @brief 删除轨道续传状态；完成落盘或用户删除条目后调用。
 void HlsCacheBuilder::removeTrackResume(const QString &basePath)
 {
-    QFile::remove(resumeStatePath(basePath));
+    const QString path = resumeStatePath(basePath);
+    if (QFileInfo::exists(path) && !QFile::remove(path)) {
+        // 续传状态删不掉时，下一轮还会读到旧进度；必须留下诊断线索。
+        MVP_LOG_WARNING(lcHlsCache) << "无法删除 HLS 续传状态：" << path;
+    }
 }
 
 /// @brief 中止当前缓存流程，清理未完成的轨道与临时文件。

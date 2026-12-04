@@ -29,8 +29,6 @@ public:
 
     explicit PlaylistTreeModel(PlaylistModel *source, QObject *parent = nullptr);
 
-    PlaylistModel *sourceModel() const { return m_source; }
-
     /// 播放列表里一部剧的实际分组键。
     /// 在线搜索结果和本地文件夹导入都会写入 collectionKey：前者跨搜索
     /// 可能被不同剧复用，因此仍需再拼上规范剧名；后者用目录绝对路径，

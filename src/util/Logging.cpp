@@ -33,6 +33,21 @@ QElapsedTimer g_lastFlush;
 bool g_installed = false;
 std::atomic<int> g_minimumLevel{static_cast<int>(Logging::Level::Info)};
 
+/// @brief 日志文件写入/刷新失败后停用文件日志，并只在 stderr 留一条提示。
+/// @note 不能在 QLoggingCategory 内递归写日志，否则再次进入同一处理器。
+void disableLogFile(const char *reason)
+{
+    const QByteArray error = QByteArray("日志文件已停用：") + reason + '\n';
+    std::fwrite(error.constData(), 1, static_cast<size_t>(error.size()), stderr);
+    if (g_logFile != nullptr) {
+        g_logFile->close();
+        delete g_logFile;
+        g_logFile = nullptr;
+    }
+    g_logPath.clear();
+    g_unflushedBytes = 0;
+}
+
 QString moduleForCategory(const QString &category)
 {
     static const QHash<QString, QString> modules = {
@@ -197,9 +212,14 @@ void writeInternal(Logging::Level level, const QString &message, const char *fil
     {
         QMutexLocker locker(&g_mutex);
         if (g_logFile != nullptr && g_logFile->isOpen()) {
-            g_logFile->write(utf8);
-            g_logFile->flush();
-            g_unflushedBytes = 0;
+            const qint64 written = g_logFile->write(utf8);
+            if (written != utf8.size()) {
+                disableLogFile("内部日志短写");
+            } else if (!g_logFile->flush()) {
+                disableLogFile("内部日志刷新失败");
+            } else {
+                g_unflushedBytes = 0;
+            }
         }
     }
     std::fwrite(utf8.constData(), 1, static_cast<size_t>(utf8.size()), stderr);
@@ -212,25 +232,21 @@ void writeLine(const QString &line, bool urgent)
         QMutexLocker locker(&g_mutex);
         if (g_logFile != nullptr && g_logFile->isOpen()) {
             const qint64 written = g_logFile->write(utf8);
-            if (written < 0) {
-                // 写盘失败不能递归调用日志，否则会再次进入同一处理器。
-                const QByteArray error =
-                    QByteArrayLiteral("日志写入失败，后续改写到 stderr\n");
-                std::fwrite(error.constData(), 1, static_cast<size_t>(error.size()), stderr);
-                g_logFile->close();
-                delete g_logFile;
-                g_logFile = nullptr;
-                g_logPath.clear();
-                g_unflushedBytes = 0;
+            if (written != utf8.size()) {
+                // QFile::write() 允许短写；只判断 < 0 会漏掉截断日志。
+                disableLogFile("日志文件短写");
             } else {
                 g_unflushedBytes += written;
                 if (!g_lastFlush.isValid())
                     g_lastFlush.start();
                 if (urgent || g_unflushedBytes >= kFlushBytes
                     || g_lastFlush.elapsed() >= kFlushIntervalMs) {
-                    g_logFile->flush();
-                    g_unflushedBytes = 0;
-                    g_lastFlush.restart();
+                    if (!g_logFile->flush()) {
+                        disableLogFile("日志文件刷新失败");
+                    } else {
+                        g_unflushedBytes = 0;
+                        g_lastFlush.restart();
+                    }
                 }
             }
         }

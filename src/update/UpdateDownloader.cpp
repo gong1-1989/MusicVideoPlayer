@@ -364,12 +364,22 @@ void UpdateDownloader::writeAvailable()
             failCurrentSource(reason);
             return;
         }
-        if (!m_file.write(chunk)) {
-            const QString reason = QStringLiteral("写入断点文件失败：%1")
-                                       .arg(m_file.errorString());
-            closeReply();
-            failCurrentSource(reason);
-            return;
+        // QFile::write() 可能只写入部分字节；旧代码只判断“是否为 0”，
+        // 短写时会把未落盘的数据也计入 m_received，断点文件与实际进度错位，
+        // 续传后可能拼出损坏安装包。这里必须写满整个 chunk 再更新进度。
+        qint64 chunkOffset = 0;
+        while (chunkOffset < chunk.size()) {
+            const qint64 written = m_file.write(chunk.constData() + chunkOffset,
+                                                chunk.size() - chunkOffset);
+            if (written <= 0) {
+                const QString reason = QStringLiteral("写入断点文件失败：%1")
+                                           .arg(m_file.errorString());
+                closeReply();
+                resetPartFile();
+                failCurrentSource(reason);
+                return;
+            }
+            chunkOffset += written;
         }
         m_hash.addData(chunk);
         m_received += chunk.size();
@@ -515,7 +525,11 @@ void UpdateDownloader::resetPartFile()
 {
     if (m_file.isOpen())
         m_file.close();
-    QFile::remove(m_partPath);
+    if (QFileInfo::exists(m_partPath) && !QFile::remove(m_partPath)) {
+        // 删不掉旧断点时后续 preparePartFile 仍会从旧前缀重建哈希；
+        // 留下日志，避免源码回退原因完全不可见。
+        MVP_LOG_WARNING(lcUpdateDownload) << "无法删除旧断点文件：" << m_partPath;
+    }
     m_hash = QCryptographicHash(QCryptographicHash::Sha256);
     m_received = 0;
     m_rate.reset();

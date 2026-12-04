@@ -8,11 +8,11 @@
 #include "util/Logging.h"
 
 #include <QDir>
-#include <QFile>
 #include <QFileInfo>
 #include <QLoggingCategory>
 #include <QNetworkReply>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QSet>
 
 #include <algorithm>
@@ -333,21 +333,14 @@ void HlsSubtitleDownloader::finishWithBody(const QByteArray &body)
 {
     if (!m_active)
         return;
-    QDir().mkpath(QFileInfo(m_outputPath).absolutePath());
-    QFile file(m_outputPath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        fail(tr("无法写入字幕文件：%1").arg(file.errorString()));
-        return;
-    }
     const QByteArray normalized = body.startsWith("\xEF\xBB\xBF")
                                       ? body.mid(3)
                                       : body;
-    if (file.write(normalized) < 0) {
-        file.close();
-        fail(tr("无法写入字幕文件：%1").arg(file.errorString()));
+    QString error;
+    if (!storeBody(normalized, &error)) {
+        fail(error);
         return;
     }
-    file.close();
     m_active = false;
     emit finished(true, m_outputPath, QString());
 }
@@ -356,20 +349,50 @@ void HlsSubtitleDownloader::writeMerged(const QString &text)
 {
     if (!m_active)
         return;
-    QDir().mkpath(QFileInfo(m_outputPath).absolutePath());
-    QFile file(m_outputPath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        fail(tr("无法写入字幕文件：%1").arg(file.errorString()));
+    QString error;
+    if (!storeBody(text.toUtf8(), &error)) {
+        fail(error);
         return;
     }
-    if (file.write(text.toUtf8()) < 0) {
-        file.close();
-        fail(tr("无法写入字幕文件：%1").arg(file.errorString()));
-        return;
-    }
-    file.close();
     m_active = false;
     emit finished(true, m_outputPath, QString());
+}
+
+/// @brief 原子写入字幕正文，避免磁盘满时留下截断字幕却报告成功。
+/// @note 旧实现用 QFile 直接写且只判断 write() < 0；短写/close 失败都会被
+///       当成成功。QSaveFile 的 commit() 可以一次性覆盖短写与落盘失败。
+bool HlsSubtitleDownloader::storeBody(const QByteArray &body, QString *error)
+{
+    if (error != nullptr)
+        error->clear();
+    const QString dir = QFileInfo(m_outputPath).absolutePath();
+    if (!dir.isEmpty() && !QDir().mkpath(dir)) {
+        if (error != nullptr)
+            *error = tr("无法创建字幕目录：%1").arg(dir);
+        return false;
+    }
+
+    QSaveFile file(m_outputPath);
+    if (!file.open(QIODevice::WriteOnly)) {
+        if (error != nullptr)
+            *error = tr("无法写入字幕文件：%1").arg(file.errorString());
+        return false;
+    }
+    const qint64 written = file.write(body);
+    if (written != body.size()) {
+        file.cancelWriting();
+        if (error != nullptr)
+            *error = tr("字幕文件写入不完整：%1/%2 字节")
+                         .arg(written)
+                         .arg(body.size());
+        return false;
+    }
+    if (!file.commit()) {
+        if (error != nullptr)
+            *error = tr("字幕文件提交失败：%1").arg(file.errorString());
+        return false;
+    }
+    return true;
 }
 
 void HlsSubtitleDownloader::fail(const QString &message)

@@ -52,6 +52,8 @@ private:
     void finishWithBody(const QByteArray &body);
     void fail(const QString &message);
     void writeMerged(const QString &text);
+    /// 以原子写方式落盘字幕正文；open、短写或 commit 失败都返回 false。
+    bool storeBody(const QByteArray &body, QString *error);
 
     HttpClient *m_http = nullptr;
     QString m_outputPath;

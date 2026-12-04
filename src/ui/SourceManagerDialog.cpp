@@ -596,7 +596,20 @@ void SourceManagerDialog::onExportPackage()
                                               << file.errorString();
         return;
     }
-    file.write(serializeSourcePackage(package, includePlainSecrets));
+    const QByteArray payload = serializeSourcePackage(package, includePlainSecrets);
+    const qint64 written = file.write(payload);
+    if (written != payload.size()) {
+        // QSaveFile::write() 允许短写；不 cancel 就 commit 会把截断的
+        // 配置包当成成功导出，导入端只能看到 JSON 解析失败。
+        file.cancelWriting();
+        QMessageBox::warning(this, tr("导出失败"),
+                             tr("写入文件不完整：%1/%2 字节")
+                                 .arg(written)
+                                 .arg(payload.size()));
+        MVP_LOG_WARNING(lcSourceManagerDialog) << "配置包写入不完整" << path
+                                              << written << payload.size();
+        return;
+    }
     if (!file.commit()) {
         QMessageBox::warning(this, tr("导出失败"),
                              tr("保存文件失败：%1").arg(file.errorString()));
