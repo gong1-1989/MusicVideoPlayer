@@ -537,8 +537,11 @@ void MusicVisualWidget::renderSilkStageGL()
     program->setUniformValue("uHigh", bandAverage(30, kBandCount - 1));
 
     program->setUniformValue("uOrbCenter",
-                             QVector2D(float(W * 0.74), float(H * 0.43)));
+                             QVector2D(float(W * 0.70), float(H * 0.43)));
     program->setUniformValue("uOrbRadius", float(qMin(W, H) * 0.205));
+    // 核心选择：0 = 机械虹膜，1 = 光茧，2 = 黑洞（真引力透镜）。
+    // 不设置的话 uniform 保持 0，永远只会画虹膜，黑洞分支进不去。
+    program->setUniformValue("uCore", 2.0f);
 
     program->setUniformValue("uOrbDeep", toVec3(pal.orbDeep));
     program->setUniformValue("uOrbCore", toVec3(pal.orbCore));
@@ -744,12 +747,15 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
     const QColor coolColor = live ? spectrumColor(38).lighter(112) : pal.orbCool;
     const qreal driftX = qSin(m_phase * 0.62) * rect.width() * 0.10;
     const qreal driftY = qCos(m_phase * 0.47) * rect.height() * 0.08;
-    const int warmAlpha = m_lightTheme ? 64 : 128;
-    const int coolAlpha = m_lightTheme ? 58 : 112;
+    // 光晕原来给到 128/112 的 alpha、0.62/0.66 的半径，整块背景被染成一层发白的
+    // 粉青雾，舞台上的玻璃和绸带跟着一起发灰。压到 76/70 并把半径收到 0.54/0.56，
+    // 背景才是"深底上两团彩色光"，对比度回来了，玻璃的彩边才看得见。
+    const int warmAlpha = m_lightTheme ? 60 : 76;
+    const int coolAlpha = m_lightTheme ? 54 : 70;
 
     QRadialGradient warm(rect.center() + QPointF(-rect.width() * 0.22 + driftX,
                                                  -rect.height() * 0.16 + driftY),
-                         qMax(rect.width(), rect.height()) * 0.62);
+                         qMax(rect.width(), rect.height()) * 0.54);
     warm.setColorAt(0.0, withAlpha(warmColor, warmAlpha));
     warm.setColorAt(0.45, withAlpha(warmColor.darker(m_lightTheme ? 115 : 150),
                                     m_lightTheme ? 26 : 58));
@@ -758,7 +764,7 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
 
     QRadialGradient cool(rect.center() + QPointF(rect.width() * 0.24 + driftY,
                                                  rect.height() * 0.10 + driftX),
-                         qMax(rect.width(), rect.height()) * 0.66);
+                         qMax(rect.width(), rect.height()) * 0.56);
     cool.setColorAt(0.0, withAlpha(coolColor, coolAlpha));
     cool.setColorAt(0.48, withAlpha(coolColor.darker(m_lightTheme ? 115 : 160),
                                     m_lightTheme ? 24 : 54));
@@ -827,6 +833,16 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
             painter.drawEllipse(QPointF(x, y), radius, radius);
         }
         painter.restore();
+    }
+
+    // 暗角：把四角压暗，画面中心才立得住焦点。深色主题才需要，
+    // 明亮主题压暗角会脏。
+    if (!m_lightTheme) {
+        QRadialGradient vig(rect.center(), qMax(rect.width(), rect.height()) * 0.78);
+        vig.setColorAt(0.0, QColor(0, 0, 0, 0));
+        vig.setColorAt(0.58, QColor(0, 0, 0, 0));
+        vig.setColorAt(1.0, QColor(0, 0, 0, 128));
+        painter.fillRect(rect, vig);
     }
 
     // 地平线：一条很淡的横向亮带，正对 GPU 舞台的湖面倒影位置（0.715 屏高）。

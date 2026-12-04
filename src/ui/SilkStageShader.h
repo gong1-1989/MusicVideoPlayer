@@ -4,10 +4,13 @@
 /// @file SilkStageShader.h
 /// @brief 宽窗动感视图的 GLSL 源码。
 /// @note 用 GLSL 1.20 保持 Windows 默认兼容配置可用；顶点只铺一张全屏四边形，
-///       声球/玻璃绸带/低频波全部在片元着色器里按解析式绘制。
-///       注意：这里一律用 exp(-x*x) 代替 exp(-pow(x,2.0))，因为 GLSL 的
-///       pow() 在底数为负时结果未定义，Intel 驱动会返回 NaN，画面上表现为
-///       红绿色斑和黑圈。
+///       流体玻璃球 / 浮游气泡 / 纱绸 / 星尘全部在片元里按解析式绘制。
+///       约定：
+///       1. 一律用 exp(-x*x) 代替 exp(-pow(x,2.0))，pow() 底数为负时结果未定义，
+///          Intel 驱动会返回 NaN，画面上表现为红绿色斑和黑圈。
+///       2. 不用整数取模 %，GLSL 1.20 没有这个运算符。
+///       3. 不用 atan/极角，个别驱动在原点附近会返回坏值。
+///       4. 所有软边都在"像素"空间算，否则细线会碎成虚线、宽纱会出硬台阶。
 
 inline const char *kSilkStageVertexShader = R"(#version 120
 attribute vec2 aPos;
@@ -29,6 +32,7 @@ uniform float uLightTheme;
 uniform float uHasCover;
 uniform vec2  uOrbCenter;
 uniform float uOrbRadius;
+uniform float uCore;
 
 uniform vec3 uOrbDeep;
 uniform vec3 uOrbCore;
@@ -44,20 +48,9 @@ uniform vec3 uHorizon;
 
 uniform sampler2D uCover;
 
-/// 高斯核；等价于 exp(-pow(x, 2.0))，但对负数安全。
 float gauss(float x)
 {
     return exp(-x * x);
-}
-
-/// 一条从球心射出的光柱：横向按 w 收窄，纵向按 len 衰减。
-/// 不用 atan/极角，避免个别驱动在原点附近返回坏值。
-float ray(vec2 n, vec2 dir, float w, float len)
-{
-    float t = dot(n, dir);
-    float p = dot(n, vec2(-dir.y, dir.x));
-    float along = max(t, 0.0);
-    return gauss(p / w) * exp(-along * len) * step(0.0, t + 0.05);
 }
 
 float hash21(vec2 p)
@@ -96,378 +89,562 @@ vec4 over(vec4 dst, vec4 src)
     return vec4(rgb, a);
 }
 
-/// 玻璃绸带：带子只有三件东西——贴边的一道细白亮线、半透的乳白体色、
-/// 下沿一条暗折。线宽按像素算（softPx 控制轮廓虚化多少像素），
-/// 这样不管带子多宽，边缘都保持同样的锐度，不会糊成一团光。
-vec4 glassSilk(vec2 p, float baseY, float slope, float amp, float phase,
-               float halfW, float freq, vec3 tint, float alphaScale, float softPx)
+/// 一条纱绸：宽而软的一层布，不是一根线。
+/// 结构：中间最亮、两侧柔和落下去的主体，加迎光上缘一道细亮边、绸面里一道内褶，
+/// 再沿长度做色相滑动，看起来才像被风吹着的半透明织物。
+vec4 silkVeil(vec2 p, float baseN, float slopeN, float ampN, float freq,
+              float phase, float halfWN, float twistFreq, float twistPhase,
+              vec3 tintA, vec3 tintB, float alphaScale)
 {
     float H = uRes.y;
     float aspect = uRes.x / H;
     float xn = p.x / H;
-    float cy = baseY + slope * p.x
-             + amp * sin(xn * freq + phase + uTime * 0.28)
-             + amp * 0.28 * sin(xn * freq * 2.07 - phase * 1.30 + uTime * 0.16);
-    // 带子沿走向收放：从宽变窄再张开，才像一条被风带的绸子而不是一块帆布
-    // 明亮主题底色接近白色，同样宽度的半透明带子会叠成一大片灰板，因此收窄。
-    float lightK = mix(1.0, 0.70, uLightTheme);
-    float hw = halfW * lightK * (0.58 + 0.42 * sin(xn * 1.55 + phase * 1.30 + uTime * 0.18))
-             * (0.92 + 0.16 * uEnergy);
-    hw = max(hw, halfW * 0.18 * lightK);
 
-    float d = (p.y - cy) / hw;
-    float ad = abs(d);
-    // 距上下边缘的像素数，内部为正：用它做分辨率无关的柔化
-    float distPx = (1.0 - ad) * hw;
-    if (distPx < -softPx * 2.5)
+    float ang = xn * freq + phase + uTime * 0.11;
+    float cyN = baseN + slopeN * xn + ampN * sin(ang)
+              + ampN * 0.32 * sin(ang * 2.20 - 1.15);
+    float dcy = slopeN + ampN * freq * cos(ang)
+              + ampN * 0.32 * 2.20 * freq * cos(ang * 2.20 - 1.15);
+
+    float tw = cos(xn * twistFreq + twistPhase + uTime * 0.14);
+    float wpx = max(halfWN * H * (0.62 + 0.38 * abs(tw)), 3.0);
+
+    float dpx = (p.y - cyN * H) / sqrt(1.0 + dcy * dcy);
+    if (abs(dpx) > wpx * 1.9 + 8.0)
         return vec4(0.0);
 
-    float mask = smoothstep(-softPx * 1.6, softPx * 0.5, distPx);
-    // 轮廓亮线：紧贴边缘内侧一道细光；更纱版把它压窄压淡，颜色改成主题色，
-    // 白线一强就又变回“玻璃管”，只留一点点贴边的走向提示。
-    float line = gauss((distPx - 2.6) / 2.8);
+    float rel = dpx / wpx;
+    float body = 1.0 - smoothstep(0.62, 1.30, abs(rel));
+    float prof = 0.45 + 0.55 * gauss(rel * 0.92);
 
-    vec3 hi = mix(vec3(1.0), uOrbRim, 0.35 * uLightTheme);
-    // 深色主题：乳白为主、只带一点主题色；明亮主题：直接用主题色，
-    // 半透玻璃在白底上本来就会变淡，混太多白就只剩一块灰。
-    vec3 base = mix(vec3(0.52) + 0.48 * tint, tint * 1.05, uLightTheme);
-    // 更纱版的边光取主题色与乳白的中间值，比纯白柔和，又不会和主题脱节
-    vec3 edgeCol = mix(base * 1.35, hi, 0.30);
+    float edgeW = 2.2 + wpx * 0.055;
+    float rimTop = gauss((dpx + wpx * 0.92) / edgeW);
+    float rimBottom = gauss((dpx - wpx * 0.92) / edgeW) * 0.35;
 
-    // 声球当光源：离球越近的绸带越亮、越透出本色，远处淡出，
-    // 这样三条带子才有统一的入射光方向，而不是三条平铺的灰纱。
-    float dl = length((p - uOrbCenter) / max(uOrbRadius, 1.0));
-    float lightFall = exp(-max(0.0, dl - 0.55) * 0.38);
-    float lit = 0.22 + 0.78 * lightFall;
+    float slide = 0.5 + 0.5 * sin(xn * 2.30 - uTime * 0.20 + phase);
+    vec3 iri = mix(tintA, tintB, 0.30 + 0.55 * slide);
+    float pearl = 0.5 + 0.5 * sin(xn * 15.0 - uTime * 0.5);
+    iri += tintB * pearl * 0.10;
+    vec3 rimCol = mix(iri, uRibbonEdge, 0.34);
+    vec3 bodyCol = iri * (0.92 + 0.52 * prof);
 
-    // 云雾体：两层值噪声叠出细密的浓淡纹理，只取两次噪声而不是完整 fbm，
-    // 三条带子 × 4K 分辨率下这一层的开销仍然可控。
-    // 噪声要顺着绸子走向拉长、横跨带子拉密：这样读到的是几条流动的纱纹。
-    // 再叠一层低频的浓淡，让纱纹之间还有浓淡起伏，不至于变成一把平行细线。
-    float streak = 0.60 * noise21(vec2(xn * 2.20 + phase * 1.70 + uTime * 0.055, d * 8.60))
-                 + 0.40 * noise21(vec2(xn * 5.10 - phase * 0.90 - uTime * 0.100, d * 17.5 + 3.70));
-    float haze = noise21(vec2(xn * 1.30 + phase * 0.60 + uTime * 0.030, d * 2.40 + 8.10));
-    float nz = 0.62 * streak + 0.38 * haze;
-    // 轮廓要靠浓淡自己读出来：贴边摊得更薄，外侧气晕铺得更宽，
-    // 整条带子像一层挂住的纱，而不是有一圈硬边的玻璃。
-    // 纹路对比要够：明亮主题底色浅，浓淡差太小就只剩一块均匀色块，看不见纱
-    float fill = smoothstep(-2.0, 13.0, distPx);
-    float density = fill * (0.62 + 0.38 * nz);
-    float skirt = gauss((ad - 1.06) / 0.44) * 0.24 * (0.45 + 0.55 * nz);
-
-    vec3 c = base * (0.74 + 0.34 * nz) * (0.55 + 0.55 * lit);
-    c = mix(c, edgeCol, line * 0.34);
-    c += hi * nz * nz * 0.10 * lit;
-    // 云雾是散光的，只提一点饱和，别做成彩色烟气
-    c = mix(vec3(dot(c, vec3(0.299, 0.587, 0.114))), c, mix(1.04, 1.30, uLightTheme));
-
-    float a = mask * alphaScale * mix(1.0, 0.70, uLightTheme)
-            * (density * 0.86 + line * 0.24 + skirt * 0.36);
-    // 极淡的虹彩，只落在边线上，避免变成霓虹灯管
-    float irid = xn * 2.2 + d * 1.1 + uTime * 0.20 + phase;
-    c += edgeCol * vec3(0.5 + 0.5 * sin(irid),
-                        0.5 + 0.5 * sin(irid + 2.09),
-                        0.5 + 0.5 * sin(irid + 4.19)) * line * 0.04;
-
-    // 梦幻的一层：让珠光顺着绸子走向缓慢游走。一条带子上同时出现偏粉、
-    // 偏紫、偏青的段落，才会像“会呼吸的丝绸”，而不是固定色的一条布。
-    // 注意不能往纯白混——深色主题的 hi 就是白色，一混就把彩色纱漂成白纱。
-    float flow = 0.5 + 0.5 * sin(xn * 1.55 - uTime * 0.22 + phase * 1.40);
-    c = mix(c, mix(tint, hi, 0.30) * (0.80 + 0.55 * flow), flow * 0.24);
-    // 纱体本身的虹彩：比边线那层宽得多，但强度只有边线的量级，
-    // 让整片纱在不同区域偏一点红/绿/蓝，像真丝绸的干涉色。
-    float iridBody = xn * 1.70 + d * 0.85 + uTime * 0.18 + phase * 1.1;
-    c += vec3(0.5 + 0.5 * sin(iridBody),
-              0.5 + 0.5 * sin(iridBody + 2.09),
-              0.5 + 0.5 * sin(iridBody + 4.19)) * nz * 0.055 * lit;
-
-    a = clamp(a, 0.0, 0.95);
-    a *= smoothstep(0.0, 0.05, xn) * smoothstep(0.0, 0.05, aspect - xn);
-    return vec4(c, a);
+    // 绸面里的一道内褶：让一层布有起伏，不是一片均匀的胶片
+    float fold = gauss((dpx + wpx * 0.34) / (wpx * 0.26));
+    vec3 col = bodyCol * body + rimCol * (rimTop * 0.70 + rimBottom * 0.22)
+             + mix(iri, uRibbonEdge, 0.30) * fold * 0.16;
+    float a = body * (0.15 + 0.22 * prof) + rimTop * 0.26 + rimBottom * 0.08;
+    a *= alphaScale;
+    a = clamp(a, 0.0, 0.92);
+    // 左段留给曲目信息与歌词，右端渐隐
+    a *= smoothstep(0.20, 0.44, xn) * smoothstep(aspect + 0.02, aspect - 0.42, xn);
+    return vec4(col, a);
 }
 
-/// 全舞台的淡色雾：一层极低频噪声慢慢横向漂，给画面铺一层“空气”。
-/// 没有这层，绸带和背景之间是完全干净的边界，看着像贴上去的图。
-vec4 dreamMist(vec2 p)
+/// 竖向色谱：深底 → 主题紫 → 主题粉 → 主题青 → 高光白 → 主题暖。
+/// 球面反射、球内液体、背景高光都取这一条，整幅画才是一套颜色。
+vec3 envGradient(float t)
 {
-    float H = uRes.y;
-    float xn = p.x / H;
-    float yn = p.y / H;
-    float m = noise21(vec2(xn * 1.10 + uTime * 0.020, yn * 1.25 - uTime * 0.014));
-    m = m * m * m;
-    vec3 tint = mix(uOrbCool, uOrbWarm, 0.5 + 0.5 * sin(yn * 1.35 + uTime * 0.12));
-    // 雾往下方压：天空留深，靠水面/底部才有雾。全屏均匀铺会把深色主题
-    // 的底色整片提亮，立刻变成“奶白糊”，梦幻感反而没了。
-    float wgt = 0.28 + 0.72 * smoothstep(0.05, 0.78, yn);
-    return vec4(tint, m * wgt * mix(0.055, 0.105, uLightTheme) * (0.85 + 0.30 * uEnergy));
+    vec3 c = uOrbDeep;
+    c = mix(c, uRibbonB, smoothstep(0.02, 0.26, t));
+    c = mix(c, uRibbonA, smoothstep(0.24, 0.48, t));
+    c = mix(c, uOrbCool, smoothstep(0.46, 0.68, t));
+    c = mix(c, uOrbRim, smoothstep(0.64, 0.78, t));
+    c = mix(c, uOrbWarm, smoothstep(0.84, 1.02, t));
+    return c;
+}
+/// 流体玻璃球：里面是一层流动的彩色液体（主题粉 ↔ 主题青），外面套一层薄玻璃壳。
+/// 三个东西让它像"玻璃"而不像"行星"：
+///   1) 球壁彩边（红在外、蓝在内）+ 一圈细白环，亮度和球内拉开；
+///   2) 左上一扇窗的硬反光 + 右下一点高光，玻璃必须有两个明确的光源痕迹；
+///   3) 中心几乎透一点、边缘收紧的 alpha 曲线，加上内壁全反射的青色泛光。
+vec4 fluidOrb(vec2 p, vec2 center, float rad, float alphaScale, float withCover)
+{
+    vec2 g = (p - center) / rad;
+    float r2 = dot(g, g);
+    float r = sqrt(r2);
+    if (r > 1.9)
+        return vec4(0.0);
+
+    if (r > 1.0) {
+        // 球外的柔光：焦点靠这圈光从背景里浮出来
+        float halo = gauss((r - 1.0) / 0.24) * (1.0 - smoothstep(1.10, 1.85, r));
+        vec3 tint = mix(uOrbWarm, uOrbCool, 0.42);
+        return vec4(tint, halo * mix(0.16, 0.07, uLightTheme) * alphaScale);
+    }
+
+    vec2 n = g;
+    float z = sqrt(max(0.0, 1.0 - r2));
+
+    // 球内液体：越靠边缘压得越扁（玻璃球的折射）
+    vec2 q = n * (1.90 + 0.65 * (1.0 - z));
+    float rot = uTime * 0.06;
+    float cs = cos(rot);
+    float sn = sin(rot);
+    q = vec2(q.x * cs - q.y * sn, q.x * sn + q.y * cs);
+
+    // 环境反射：一条竖向色谱（深底 → 主题紫 → 主题粉 → 主题青 → 高光白 → 主题暖），
+    // 按球面法线的竖向分量去取。这是"液态金属/液态玻璃球"最省成本的画法：
+    // 一个大球只靠环境条就能读成"玻璃里包着一团液体"，而不是贴了张彩图。
+    // 环境反射：球面法线指向哪里，就取哪里的环境。本幅画的环境是"左暖右冷"，
+    // 所以用 n.x 定左右、n.y 定上下，不再用固定的竖向色谱：
+    // 球里的颜色天然跟背景同一套，这是它看起来"属于这个舞台"的主要原因。
+    float lat = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+    float lon = clamp(n.x * 0.5 + 0.5, 0.0, 1.0);
+    vec3 env = mix(uOrbWarm, uOrbCool, smoothstep(0.10, 0.90, lon));
+    env = mix(env, uOrbDeep, smoothstep(0.52, 1.02, lat) * 0.88);
+    env = mix(env, uRibbonA * 0.90, smoothstep(0.46, 0.0, lat) * 0.42);
+    // 液体缓慢流动：只扭一点点，幅度大了就变迷彩
+    float warp = (fbm(q * 0.85 + vec2(uTime * 0.05, 0.0)) - 0.5) * 0.16 * (1.0 - 0.45 * z);
+    lat = clamp(lat + warp, 0.0, 1.0);
+    // 竖直方向的棚灯亮带，位置偏上，是玻璃球的主要高光来源
+    env += uOrbRim * gauss((lat - 0.34) / 0.085) * 0.26;
+    env += uOrbCool * gauss((lat - 0.70) / 0.15) * 0.09;
+    // 去饱和：玻璃靠透射，不靠涂色。留着饱和度的玻璃会读成塑料球。
+    vec3 grey = vec3(dot(env, vec3(0.299, 0.587, 0.114)));
+    env = mix(env, grey, 0.30);
+
+    // 中心星芒：很小的一颗，只做点睛
+    float bandH = 1.0 - smoothstep(0.005, 0.022, abs(n.y));
+    float lenH = 1.0 - smoothstep(0.05, 0.30, abs(n.x));
+    float bandV = 1.0 - smoothstep(0.005, 0.020, abs(n.x));
+    float lenV = 1.0 - smoothstep(0.03, 0.17, abs(n.y));
+    float star = bandH * lenH + 0.65 * bandV * lenV;
+    star *= 0.78 + 0.22 * sin(uTime * 1.3);
+
+    vec3 col = env;
+    // 球芯压暗一圈（液体深处），星芒才亮得出来
+    col *= (1.0 - 0.30 * gauss(r * 3.2));
+    col += vec3(1.0, 0.97, 1.0) * (star * 0.34 + gauss(r * 7.5) * 0.22);
+
+    // 封面：压在球芯，比例小一点，不抢球本身的色
+    float cr = 0.40;
+    if (withCover > 0.5 && uHasCover > 0.5 && r2 < cr * cr) {
+        vec2 cuv = vec2(0.5 + n.x / (2.0 * cr), 0.5 + n.y / (2.0 * cr));
+        vec3 cov = texture2D(uCover, cuv).rgb;
+        float coverMask = 1.0 - smoothstep(cr * 0.80, cr, r);
+        col = mix(col, cov * (0.85 + 0.30 * z), 0.62 * coverMask);
+    }
+
+    // 球壳：薄玻璃壁
+    float ringOuter = gauss((r - 0.983) / 0.010);
+    float ringInner = gauss((r - 0.935) / 0.026);
+    vec3 chromat = vec3(gauss((r - 1.020) / 0.018),
+                        gauss((r - 0.986) / 0.018),
+                        gauss((r - 0.955) / 0.018));
+
+    float upperLeft = clamp(0.55 - 0.55 * n.x - 0.62 * n.y, 0.0, 1.0);
+    // 球壁白环只留受光的那段月牙；整圈都亮就成了贴纸描边
+    col += vec3(0.98) * ringOuter * (0.06 + 0.62 * upperLeft);
+    col += chromat * mix(0.55, 0.34, uLightTheme) * (0.35 + 0.65 * upperLeft);
+    col += mix(uOrbWarm, uOrbCool, 0.55) * ringInner * 0.18;
+
+    // 左上大弧反光（玻璃壁上那扇窗）
+    vec2 hs = mat2(0.940, -0.342, 0.342, 0.940) * (n - vec2(-0.38, -0.50));
+    col += vec3(1.0) * exp(-(hs.x * hs.x / 0.060 + hs.y * hs.y / 0.016)) * 0.40;
+    // 右下一点高光
+    vec2 gp = n - vec2(0.38, 0.44);
+    col += vec3(1.0) * exp(-dot(gp, gp) * 320.0) * 0.24;
+
+    // 内壁全反射：边缘一圈凉青色泛光
+    float fres = 1.0 - z;
+    fres = fres * fres * fres;
+    col += mix(uOrbCool, uOrbRim, 0.65) * fres * 0.34;
+
+    // 球壳彩膜，很轻
+    float film = 0.5 + 0.5 * sin(n.x * 4.6 + n.y * 3.8 + uTime * 0.45 + r * 5.5);
+    col += mix(uOrbCool, uOrbWarm, film) * (z * z) * 0.04;
+
+    // 透射：玻璃中心要能看见后面的背景，边缘才收紧。整颗都不透明的球
+    // 无论颜色怎么调都会像贴上去的，这是"突兀"的根源。
+    float a = mix(0.44, 0.94, clamp(fres * 2.6, 0.0, 1.0));
+    a = max(a, ringOuter * upperLeft * 0.92);
+    // 茎部（球与绸带接触的下缘）再压一点不透明度，让绸带能透出来
+    a *= 1.0 - 0.22 * smoothstep(0.55, 1.0, lat);
+    return vec4(col, a * alphaScale);
 }
 
-/// 声球的大范围外光：比球壳光晕大得多的一团柔光，像光在空气里散开。
-/// 只加这一点，整个舞台就从“物体摆在背景上”变成“物体在光里”。
-vec4 dreamHalo(vec2 p)
+/// 机械虹膜核心：九片金属叶片围成一个会开合的光圈，光圈里是一团流动的星云光。
+/// "半梦半机械"全靠这一层：叶片是冷的、硬的、带刻度的；光圈内是软的、模糊的、在流的。
+/// 没有 3D 也能立住，因为叶片的厚度只靠径向明暗和叶片之间的黑接缝暗示。
+vec4 irisCore(vec2 p)
 {
     vec2 g = (p - uOrbCenter) / uOrbRadius;
-    float r = length(g);
-    if (r > 4.2)
+    float rad = length(g);
+    if (rad > 1.75)
         return vec4(0.0);
-    float halo = gauss((r - 0.60) / 1.55) * (1.0 - smoothstep(2.2, 4.2, r));
-    vec3 tint = mix(uOrbCool, uOrbWarm, 0.5 + 0.5 * sin(uTime * 0.33 + 1.20));
-    return vec4(tint, halo * mix(0.07, 0.11, uLightTheme) * (0.80 + 0.45 * uEnergy));
+
+    float t = uTime;
+    float a01 = atan(g.y, g.x) / 6.28318 + 0.5;      // 0..1，绕一圈
+    float blades = 9.0;
+    float s = fract(a01 * blades + 0.5 + t * 0.015);
+    float mid = abs(s * 2.0 - 1.0);                  // 1 = 叶片中线，0 = 接缝
+    float seam = 1.0 - smoothstep(0.02, 0.075, min(s, 1.0 - s));
+
+    // 口径：低频驱动开合；音乐只推一点点，机械件不该乱抖
+    float open = 0.52 + 0.13 * clamp(uLow, 0.0, 1.0) + 0.02 * sin(t * 0.45);
+    // 刀刃向接缝处外退，光圈轮廓才是有棱角的多边形
+    float apEdge = open * (0.86 + 0.26 * (1.0 - mid));
+    float rOut = 1.00;
+
+    float inBlade = smoothstep(apEdge - 0.004, apEdge + 0.004, rad)
+                  * (1.0 - smoothstep(rOut - 0.014, rOut + 0.002, rad));
+
+    // 金属：径向由暗到亮再压回暗，叶身才有厚度
+    float rr = clamp((rad - apEdge) / max(rOut - apEdge, 0.02), 0.0, 1.0);
+    vec3 metal = mix(vec3(0.045, 0.055, 0.080), vec3(0.30, 0.34, 0.42), rr * rr);
+    metal = mix(metal, mix(uOrbCool, uOrbRim, 0.45) * 0.55, 0.18 + 0.30 * (1.0 - mid));
+    metal *= 1.0 - seam * 0.78;                      // 接缝压黑，叶片才分得开
+    // 每片叶身沿中线的一道窄高光：机器的"抛光面"靠这道反光立住
+    metal += mix(uOrbRim, vec3(1.0), 0.30) * smoothstep(0.55, 1.0, mid) * 0.26;
+    // 叶片棱上那一道冷光，贴着光圈内缘
+    metal += mix(uOrbRim, uOrbCool, 0.30) * gauss((rad - apEdge) / 0.012) * 0.70;
+
+    // 外圈两道环 + 一圈细刻度短线
+    float ringHi = gauss((rad - 1.000) / 0.010) * 0.70 + gauss((rad - 1.075) / 0.006) * 0.40;
+    float tick = step(0.66, fract(a01 * 40.0)) * gauss((rad - 1.036) / 0.018);
+    float tickA = 0.16 + 0.14 * (0.5 + 0.5 * sin(t * 0.7 + a01 * 6.28318));
+    vec3 ringCol = mix(uOrbRim, uOrbCool, 0.35) * ringHi
+                 + mix(uOrbCool, uOrbWarm, 0.40) * tick * tickA;
+
+    // 光圈里的星云：两团低频噪声 + 贴着口径的一圈内环光，不要做成一粒白光点
+    float f = fbm(g * 1.25 + vec2(t * 0.035, -t * 0.025));
+    vec3 neb = mix(uRibbonA, uOrbCool, smoothstep(0.10, 0.90, f));
+    neb = mix(neb, uOrbWarm, smoothstep(0.62, 1.0, f) * 0.55);
+    float apertureMask = 1.0 - smoothstep(apEdge - 0.010, apEdge + 0.030, rad);
+    float glow = gauss(rad / 0.62) * (0.42 + 0.60 * f);
+    float coreHot = gauss(rad / 0.26);
+    float innerRing = gauss((rad - apEdge * 0.90) / 0.035);
+    vec3 inner = neb * glow * 1.35
+               + mix(uOrbRim, uOrbWarm, 0.35) * innerRing * 0.55
+               + mix(uOrbRim, vec3(1.0), 0.30) * coreHot * 0.30;
+    float innerA = clamp(glow * 0.85 + coreHot * 0.45 + innerRing * 0.30, 0.0, 1.0) * apertureMask;
+
+    // 外缘一圈柔光，跟背景接起来，不要一个硬边圆盘
+    float halo = gauss((rad - 1.02) / 0.30) * (1.0 - apertureMask);
+    vec4 acc = vec4(inner + mix(uOrbCool, uOrbWarm, 0.45) * halo * 0.16,
+                    max(innerA, halo * 0.20));
+    return over(acc, vec4(metal + ringCol, inBlade * 0.96));
 }
 
-/// 浮游星尘：2x2 邻域取稀疏亮点，每点带一点闪烁和大小随机。
-/// 这是纯几何，不需要噪声，开销只有 4 次 hash + 4 次高斯。
-vec4 starDust(vec2 p)
+/// 光茧核心：没有边界的一团体积光，靠两层低频噪声 + 一条细丝带叠出"里面有东西在翻涌"。
+/// 全透明计算，它只是光，不读成物体——这是它不扎眼的原因。
+vec4 nebulaCore(vec2 p)
+{
+    vec2 g = (p - uOrbCenter) / uOrbRadius;
+    float rad = length(g);
+    if (rad > 1.65)
+        return vec4(0.0);
+    float t = uTime;
+    float f1 = fbm(g * 0.85 + vec2(t * 0.030, -t * 0.018));
+    float f2 = fbm(g * 1.90 + vec2(-t * 0.045, t * 0.028) + 3.7);
+    // 细丝：|f - 0.5| 很小的地方亮起来，才有云气丝丝的感觉，不然就是一团糊
+    float fil = 1.0 - smoothstep(0.0, 0.10, abs(f2 - 0.50));
+    float body = gauss(rad / 1.00) * (0.22 + 0.60 * f1)
+               + gauss(rad / 0.62) * 0.34 * fil
+               + gauss(rad / 0.34) * 0.26;
+    float coreHot = gauss(rad / 0.24);
+    vec3 tint = mix(uRibbonA, uOrbCool, smoothstep(0.15, 0.85, f1));
+    tint = mix(tint, uOrbWarm, smoothstep(0.55, 1.0, f2) * 0.60);
+    tint = mix(tint, uOrbRim, coreHot * 0.55);
+    vec3 col = tint * (body * 1.10) + mix(uOrbRim, vec3(1.0), 0.40) * coreHot * 0.34;
+    // 两道压扁的柔光环：让这团光有个"形体"，不然只是一片糊
+    float er = length(vec2(g.x, g.y * 1.55));
+    float ring1 = gauss((er - 0.72) / 0.11) * 0.20;
+    float ring2 = gauss((er - 1.00) / 0.06) * 0.13;
+    col += mix(uOrbRim, uRibbonA, 0.45) * (ring1 + ring2);
+    float a = clamp(body * 0.76 + coreHot * 0.42 + (ring1 + ring2) * 0.60, 0.0, 0.90);
+    return vec4(col / max(a, 0.08), a);
+}
+
+/// 被引力弯过的背景：点质量薄透镜 β = θ - θE²/θ。
+/// 源平面放一层稀疏星点，放大率 μ = 1/|1 - (θE/θ)⁴|，
+/// 靠近爱因斯坦半径的一圈会被拉成弧、被放大到过曝，环就是这么长出来的，不是画的。
+vec4 lensedBackdrop(vec2 p)
+{
+    vec2 g = (p - uOrbCenter) / uOrbRadius;
+    float th = length(g);
+    if (th < 0.12 || th > 3.2)
+        return vec4(0.0);
+
+    float thE = 0.78;
+    float beta = th - thE * thE / th;
+    vec2 src = (g / th) * beta;
+    float q = thE / th;
+    float q4 = q * q * q * q;
+    float mu = clamp(1.0 / max(abs(1.0 - q4), 0.12), 0.0, 3.5);
+    float band = smoothstep(0.12, 0.34, th) * smoothstep(3.20, 2.10, th);
+    band *= mix(1.0, 0.28, uLightTheme);
+
+    vec2 sp = src * 3.4 + vec2(uTime * 0.010, uTime * 0.006);
+    vec2 cell = floor(sp);
+    vec3 rgb = vec3(0.0);
+    for (int j = 0; j < 2; ++j) {
+        for (int i = 0; i < 2; ++i) {
+            vec2 id = cell + vec2(float(i), float(j));
+            float h = hash21(id + 9.1);
+            if (h < 0.72)
+                continue;
+            vec2 off = vec2(hash21(id + vec2(3.31, 1.77)), hash21(id + vec2(8.13, 5.29)));
+            vec2 dd = sp - (id + off);
+            float s = 0.020 + 0.032 * hash21(id + vec2(6.41, 2.93));
+            float k = gauss(length(dd) / s);
+            rgb += mix(uOrbRim, uOrbWarm, hash21(id + vec2(4.02, 7.11))) * k;
+        }
+    }
+    rgb *= mu * band * 0.85;
+    rgb += mix(uOrbCool, uRibbonA, 0.45) * fbm(src * 1.15 + vec2(3.0, 1.7)) * band * mu * 0.030;
+    float a = clamp(length(rgb) * 1.1, 0.0, 1.0);
+    if (a < 0.002)
+        return vec4(0.0);
+    return vec4(rgb / a, a);
+}
+
+/// 黑洞核心：真引力透镜。
+/// 不是"贴一张黑圆 + 画一道拱弧"。这里逐像素在史瓦西度规里把视线积出来：
+/// 光线从摄像机出发，按 d²x/dλ² = -1.5 h² x / r⁵ 偏折（h = |x × v| 守恒），
+/// 每前进一段判它与倾斜薄盘（y = 0 平面）是否相交，相交就发射一次，
+/// 落进事件视界就记成全黑。盘的后半圈因此被弯到视界上方和下方各拱一道，
+/// 贴近光子球的光线绕几圈才射出，光子环是它自己长出来的。
+/// 代价是每像素最多 40 步积分，所以先用碰撞参数 b 把不相关的像素剔掉。
+/// 单位约定：视界 rs = 1，盘内缘 2.45、外缘 5.9。
+vec4 blackHoleCore(vec2 p)
+{
+    vec2 g = (p - uOrbCenter) / uOrbRadius;
+    float rad = length(g);
+    float t = uTime;
+
+    // 盘色全部从主题色系派生，四套主题各自一版：内缘白热、中段主题暖、外缘沉入深色
+    vec3 cHot = mix(uOrbRim, vec3(1.0, 0.93, 0.99), 0.32);
+    vec3 cMid = mix(uOrbWarm, uRibbonA, 0.22);
+    vec3 cOut = mix(uRibbonA, uOrbDeep, 0.28);
+    // 浅色主题：白底上再亮就什么都看不见了，盘色整体压深、往紫红偏，靠对比立住
+    float diskGain = 2.45;
+    if (uLightTheme > 0.5) {
+        cHot = mix(cHot, vec3(0.62, 0.24, 0.42), 0.55);
+        cMid = mix(cMid, vec3(0.44, 0.10, 0.28), 0.60);
+        cOut = mix(cOut, vec3(0.26, 0.06, 0.20), 0.62);
+        diskGain = 1.05;
+    }
+
+    float S = 0.230;                  // rs → 舞台单位：视界的像直径约占画面高度 12%
+                                      // （光子球临界碰撞参数 b_c = 3√3 M ≈ 2.598 rs，
+                                      //   2.598 * 0.230 ≈ 0.60，正好对上原来那颗黑圆的尺寸）
+    vec2 T = g / S;
+    float D = 15.0;
+    float sinE = 0.160;
+    float cosE = 0.987;
+    vec3 cam = vec3(0.0, D * sinE, D * cosE);
+    vec3 fwd = normalize(-cam);
+    vec3 rgt = vec3(1.0, 0.0, 0.0);
+    vec3 upv = vec3(0.0, cosE, -sinE);
+    vec3 dir = normalize(fwd + rgt * (T.x / D) - upv * (T.y / D));
+
+    vec3 Lv = cross(cam, dir);
+    float b2 = dot(Lv, Lv);
+
+    vec3 pcol = vec3(0.0);            // 预乘色：光已经乘过覆盖率
+    float trans = 1.0;                // 沿视线剩余透过率
+    float captured = 0.0;
+
+    if (b2 < 64.0) {                  // 碰撞参数 b < 8 rs 才可能与盘相交
+        vec3 pos = cam;
+        vec3 vel = dir;
+        float h2 = b2;
+        for (int i = 0; i < 56; ++i) {
+            float r2 = dot(pos, pos) + 0.0001;
+            float r = sqrt(r2);
+            if (r < 1.0) {
+                captured = 1.0;
+                break;
+            }
+            // 逃出盘区就没必要再积下去
+            if (r2 > 121.0 && dot(pos, vel) > 0.0)
+                break;
+
+            // 速度 Verlet：前向欧拉在近光子球处会多转半圈，视界会比理论值大一圈
+            vec3 pPrev = pos;
+            float dL = clamp(0.11 * r, 0.045, 0.42);
+            vel += (-0.75 * h2 * pos / (r2 * r2 * r)) * dL;
+            pos += vel * dL;
+            float r2b = dot(pos, pos) + 0.0001;
+            vel += (-0.75 * h2 * pos / (r2b * r2b * sqrt(r2b))) * dL;
+
+            if (pPrev.y * pos.y < 0.0) {
+                float s = pPrev.y / (pPrev.y - pos.y);
+                vec3 hit = mix(pPrev, pos, s);
+                float hr = length(hit.xz);
+                if (hr > 3.00 && hr < 6.40) { float u = clamp((hr - 3.00) / 3.40, 0.0, 1.0);
+                    float hot = 1.0 - u;
+                    vec3 cc = mix(mix(cHot, cMid, smoothstep(0.0, 0.55, u)),
+                                  cOut, smoothstep(0.42, 1.0, u));
+                    // 引力红移：越贴视界越暗，最内缘不能是最亮的
+                    cc *= mix(0.72, 1.0, smoothstep(0.03, 0.30, u));
+                    // 多普勒束流：朝向观者的一侧亮，黑洞照片里最抢眼的不对称
+                    vec3 vorb = normalize(vec3(-hit.z, 0.0, hit.x));
+                    float cosv = dot(normalize(vel), vorb);
+                    float beam = clamp(1.0 - 0.55 * cosv, 0.42, 2.10);
+                    // 温度剖面：越靠内缘越热。留 0.42 的底，否则外盘会被压成一条暗红带，
+                    // 贴着视界下方横过去，看着像画错了
+                    float prof = clamp(0.42 + 0.58 * pow(3.00 / hr, 1.5), 0.0, 1.0)
+                               * (1.0 - smoothstep(4.90, 6.30, hr));
+                    // 同心细纹 + 团块：纹路沿半径，沿角向会读成一把扇子
+                    float streak = 0.66 + 0.34 * sin(hr * 8.5 - t * 2.4);
+                    float clump = 0.74 + 0.42 * fbm(hit.xz * 1.5 + vec2(t * 0.10, -t * 0.075));
+                    vec3 emit = cc * beam * prof * (0.55 + 0.45 * streak) * clump * diskGain;
+                    // 光学厚度：盘是厚盘，贴着看的那一面必须接近不透明，
+                    // 否则薄薄一层会把亮度按 da 打折，正中那条近侧盘就发暗
+                    float da = clamp(pow(prof, 1.35) * clump * 1.05, 0.0, 0.95);
+                    // 前向合成：远处的样本必须被前面已积累的透过率衰减。
+                    // 写反了（把新样本当更近）就会让靠近视界的内盘暗色盖住外盘的亮，
+                    // 表现为黑圆正中横着一条暗红带。
+                    pcol += emit * da * trans;
+                    trans *= (1.0 - da);
+                }
+            }
+        }
+    }
+
+    // 视界吃掉它背后的一切；它前面（已积累的）盘光不受影响
+    float shadowA = 0.0;
+    float pa = 1.0 - trans;
+    if (captured > 0.5) {
+        shadowA = trans * 0.985;
+        trans *= 0.015;
+        pa = 1.0 - trans;
+    }
+
+    // 浅色主题在核心后面垫一小片深空，否则白底上的黑球像贴纸
+    if (uLightTheme > 0.5) {
+        vec2 gp = vec2(g.x, g.y / 0.62);
+        float pool = gauss(length(gp) / 1.30);
+        pcol += vec3(0.055, 0.018, 0.085) * pool;
+        pa = max(pa, pool * 0.62);
+    }
+
+    // 极淡外辉：把盘缘的硬边吃掉，也让核心与背景之间有过渡。
+    // 必须被视界挡住，否则会在黑圆上糊出一条暗红色横带（上一版就是这么翻车的）。
+    {
+        vec2 ge = vec2(g.x, g.y / 0.52);
+        float geR = length(ge);
+        float halo = gauss((geR - 1.34) / 0.46) * 0.050 + gauss(geR / 1.10) * 0.020;
+        halo *= (1.0 - shadowA);
+        pcol += mix(cMid, cHot, 0.40) * halo;
+        pa = max(pa, halo * 0.85);
+    }
+
+    // 潮汐瓦解：8～15 秒一次（低频越快周期越短）。物质流从外侧被拉长，
+    // 绕两圈卷下去，最后沉进视界。整段是屏幕近似，靠相位控制出场与消散。
+    {
+        float period = mix(15.0, 8.0, clamp(uLow, 0.0, 1.0));
+        float ph = fract(t / period);
+        float life = smoothstep(0.02, 0.16, ph) * (1.0 - smoothstep(0.72, 0.94, ph));
+        float a01 = atan(g.y, g.x) / 6.28318 + 0.5;
+        float aLoc = fract(a01 - ph * 2.0);
+        float streamR = 1.90 - 1.20 * smoothstep(0.0, 0.55, aLoc);
+        float streamW = 0.085 * (1.0 - 0.50 * smoothstep(0.0, 0.55, aLoc));
+        float mask = smoothstep(0.00, 0.05, aLoc) * (1.0 - smoothstep(0.54, 0.68, aLoc));
+        float stream = gauss((rad - streamR) / streamW) * mask;
+        float clumpS = gauss((rad - streamR) / (streamW * 0.60))
+                     * gauss((aLoc - 0.26) / 0.045);
+        // 碎块：把物质流打成断续的丝，不能是一根光滑的管子
+        float fraq = fbm(g * 2.4 + vec2(t * 0.18, -t * 0.12));
+        float tde = clamp(0.35 + 0.55 * uLow + 0.30 * uEnergy, 0.0, 1.6);
+        float sA = (stream * 0.85 + clumpS * 0.55) * (0.35 + 0.75 * fraq) * life * tde;
+        sA = clamp(sA, 0.0, 0.52);
+        sA *= smoothstep(0.50, 0.66, rad);       // 卷到视界边上就被吃掉
+        vec3 sCol = mix(uOrbCool, uOrbRim, 0.65);
+        pcol = pcol * (1.0 - sA) + sCol * sA;
+        pa = max(pa, sA);
+    }
+
+    if (pa < 0.004 && dot(pcol, pcol) < 0.0002)
+        return vec4(0.0);
+    float outA = clamp(pa, 0.0, 1.0);
+    return vec4(pcol / max(outA, 0.004), outA);
+}
+
+/// 浮游星尘：稀疏小亮点 + 两处虚焦光斑
+vec4 floatingDust(vec2 p)
 {
     float H = uRes.y;
-    vec2 q = p / H * 3.20 + vec2(uTime * 0.045, uTime * 0.030);
+    vec2 q = p / H * 3.20 + vec2(uTime * 0.040, uTime * 0.026);
     vec2 cell = floor(q);
     vec4 acc = vec4(0.0);
     for (int j = 0; j < 2; ++j) {
         for (int i = 0; i < 2; ++i) {
             vec2 id = cell + vec2(float(i), float(j));
             float h = hash21(id);
-            if (h < 0.42)
+            if (h < 0.60)
                 continue;
             vec2 off = vec2(hash21(id + vec2(1.37, 0.51)), hash21(id + vec2(7.73, 3.19)));
             vec2 dd = q - (id + off);
-            // 颗粒要小：星尘是“浮尘”，一颗占几十像素就会变成脏点
-            float s = 0.028 + 0.048 * hash21(id + vec2(4.11, 9.23));
+            float s = 0.026 + 0.040 * hash21(id + vec2(4.11, 9.23));
             float k = gauss(length(dd) / s);
-            float tw = 0.55 + 0.45 * sin(uTime * 1.10 + h * 24.0);
+            float twinkle = 0.55 + 0.45 * sin(uTime * 1.10 + h * 24.0);
             vec3 tint = mix(uOrbRim, uOrbWarm, hash21(id + vec2(2.55, 6.61)));
-            acc.rgb += tint * k * tw;
-            acc.a = max(acc.a, k * tw);
+            acc.rgb += tint * k * twinkle;
+            acc.a = max(acc.a, k * twinkle);
         }
     }
-    // 三处很大的虚焦光斑：摄影级景深那种前景糊掉的圆斑，是“梦”的直接来源。
-    // 位置固定、缓慢漂移，强度极低，只负责把画面分层。
+
     vec3 bokeh = vec3(0.0);
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 2; ++i) {
         float fi = float(i);
-        vec2 bp = vec2(0.16 + 0.36 * fi + 0.05 * sin(uTime * 0.09 + fi * 2.1),
-                       0.30 + 0.22 * sin(fi * 3.3) + 0.04 * cos(uTime * 0.11 + fi * 1.7)) * H;
-        float br = (0.055 + 0.022 * fi) * H;
-        float bk = gauss(length(p - bp) / br);
-        bokeh += mix(uOrbRim, uOrbWarm, 0.35 + 0.30 * fi) * bk;
+        vec2 bp = vec2(0.24 + 0.46 * fi + 0.04 * sin(uTime * 0.09 + fi * 2.1),
+                       0.24 + 0.20 * sin(fi * 3.3) + 0.035 * cos(uTime * 0.11 + fi * 1.7)) * H;
+        float br = (0.050 + 0.025 * fi) * H;
+        bokeh += mix(uOrbRim, uOrbWarm, 0.35 + 0.30 * fi) * gauss(length(p - bp) / br);
     }
 
     if (acc.a < 0.001 && dot(bokeh, bokeh) < 0.0001)
         return vec4(0.0);
-    // 星尘要很轻：只在暗背景上作为“浮尘”，亮背景上会被吞掉，正好不用处理
-    float amt = acc.a * mix(0.22, 0.10, uLightTheme);
-    vec4 stars = vec4(acc.rgb / max(acc.a, 0.001), amt);
-    // 光斑单独一层，宁可淡到几乎没有，也不能压过绸带
-    vec4 disc = vec4(bokeh, length(bokeh) * mix(0.055, 0.035, uLightTheme));
+    vec4 stars = vec4(acc.rgb / max(acc.a, 0.001), acc.a * mix(0.26, 0.10, uLightTheme));
+    vec4 disc = vec4(bokeh, length(bokeh) * mix(0.045, 0.024, uLightTheme));
     return over(disc, stars);
 }
 
-/// 倒影用的简化绸带：形状和主绸带一致，但没有噪声纹理和边线。
-/// 水面看的是模糊后的整体形状，细节反而不需要，这样倒影只多花几次三角函数，
-/// 不必再付一层噪声的开销。
-vec4 silkGhost(vec2 p, float baseY, float slope, float amp, float phase,
-               float halfW, float freq, vec3 tint, float alphaScale, float softPx)
+/// 地平线微光：画面底部一条很软的横向亮带，把舞台和下方信息区隔开
+vec4 horizonGlow(vec2 p)
 {
     float H = uRes.y;
-    float aspect = uRes.x / H;
-    float xn = p.x / H;
-    float cy = baseY + slope * p.x
-             + amp * sin(xn * freq + phase + uTime * 0.28)
-             + amp * 0.28 * sin(xn * freq * 2.07 - phase * 1.30 + uTime * 0.16);
-    float lightK = mix(1.0, 0.70, uLightTheme);
-    float hw = halfW * lightK * (0.58 + 0.42 * sin(xn * 1.55 + phase * 1.30 + uTime * 0.18));
-    hw = max(hw, halfW * 0.18 * lightK);
-
-    float d = (p.y - cy) / hw;
-    float ad = abs(d);
-    float distPx = (1.0 - ad) * hw;
-    if (distPx < -softPx * 2.5)
-        return vec4(0.0);
-
-    float mask = smoothstep(-softPx * 2.0, softPx * 1.0, distPx);
-    vec3 base = mix(vec3(0.52) + 0.48 * tint, tint * 1.05, uLightTheme);
-    float a = clamp(mask * alphaScale * mix(1.0, 0.62, uLightTheme), 0.0, 0.80);
-    a *= smoothstep(0.0, 0.04, xn) * smoothstep(0.0, 0.04, aspect - xn);
-    return vec4(base * 1.04, a);
-}
-
-/// 湖面倒影：只倒映横穿声球那一条绸带 + 球的光。
-/// 三条全倒会把 0.30~0.62 那段压进 0.69~1.0，叠成一片灰雾；
-/// 只倒一条，水面上就只剩一道能认出来的镜像，才是"水"。
-vec4 waterMirror(vec2 p)
-{
-    float H = uRes.y;
-    float hy = H * 0.690;
-    if (p.y <= hy)
-        return vec4(0.0);
-
-    float depth = (p.y - hy) / (H - hy);
-    // 水面把倒影竖向拉长（1.15 而不是压扁），这是水波特有的走形
-    float ripple = sin(p.x / H * 7.0 + uTime * 0.90) * H * 0.011
-                 + sin(p.x / H * 3.1 - uTime * 0.60) * H * 0.007;
-    vec2 mp = vec2(p.x, hy - (p.y - hy) * 1.15 + ripple);
-
-    vec4 c = silkGhost(mp, H * 0.53, 0.095, H * 0.075, 1.30,
-                       H * 0.110, 1.95, uRibbonC, 0.30, 8.0);
-    // 水面本身的微光：一条极淡的横向亮带，把倒影和底色分开
-    c = over(c, vec4(mix(uHorizon, uWave, 0.35),
-                     gauss((p.y - hy - H * 0.03) / (H * 0.045)) * 0.10));
-    c.a *= 1.0 - smoothstep(0.40, 0.98, depth);
-    return c;
-}
-
-/// 声球在湖面上的倒影：一团压扁的彩色光，形状是椭圆的，
-/// 否则球会像照镜子一样原样立在水里。
-vec4 orbMirror(vec2 p)
-{
-    float H = uRes.y;
-    float hy = H * 0.690;
-    if (p.y <= hy)
-        return vec4(0.0);
-
-    vec2 mp = vec2(p.x, hy - (p.y - hy) * 0.92);
-    vec2 g = mp - uOrbCenter;
-    vec2 n = vec2(g.x / max(uOrbRadius, 1.0), g.y / max(uOrbRadius * 0.78, 1.0));
-    float r = length(n);
-    if (r > 1.75)
-        return vec4(0.0);
-
-    float k = gauss(r / 0.95) * (1.0 - smoothstep(1.1, 1.75, r));
-    vec3 tint = mix(uOrbCool, uOrbWarm, 0.5 + 0.5 * sin(uTime * 0.40));
-    float depth = (p.y - hy) / (H - hy);
-    return vec4(tint * 1.08, k * 0.24 * (1.0 - smoothstep(0.35, 1.0, depth)));
-}
-
-/// 声球背后的绸带层。
-vec4 backField(vec2 p)
-{
-    float H = uRes.y;
-    vec4 c = vec4(0.0);
-    c = over(c, glassSilk(p, H * 0.62, -0.095, H * 0.080, 0.0,
-                          H * 0.150, 1.55, uRibbonA, 1.00, 5.0));
-    c = over(c, glassSilk(p, H * 0.40, 0.070, H * 0.105, 2.10,
-                          H * 0.115, 2.00, uRibbonB, 0.95, 5.0));
-    return c;
-}
-
-/// 泡泡星云球：球内粉紫青三层 fbm 星云加中心星芒，球壳只有轮廓细环、
-/// 内壁虹彩环和一道左上弧形反光，整体像肥皂泡而不是实心玻璃珠。
-vec4 glassOrb(vec2 p)
-{
-    vec2 g = (p - uOrbCenter) / uOrbRadius;
-    float r2 = dot(g, g);
-    float r = sqrt(r2);
-    if (r > 1.95)
-        return vec4(0.0);
-
-    vec3 glow = mix(uOrbCool, uOrbWarm, 0.5 + 0.5 * sin(uTime * 0.40));
-    if (r > 1.0) {
-        // 光晕必须平滑衰减到 0 再退出，否则会在球外圈留下一道硬边
-        float halo = gauss((r - 1.0) / 0.42) * (1.0 - smoothstep(1.30, 1.90, r));
-        return vec4(glow, halo * (uLightTheme > 0.5 ? 0.05 : 0.09) * (0.8 + 0.4 * uEnergy));
-    }
-
-    vec2 n = g;
-    float z = sqrt(max(0.0, 1.0 - r2));
-
-    // 星云：球面坐标上的分形噪声，粉、青两块色相要分开，别混成一团灰紫
-    vec2 q = n * 2.05 + vec2(uTime * 0.045, -uTime * 0.070);
-    float w = fbm(q * 1.35 + uTime * 0.08);
-    float f1 = fbm(q * 1.05 + vec2(w * 1.15, w * 0.55));
-    float f2 = fbm(q * 2.55 + vec2(-w * 0.75, 3.10));
-    float hue = clamp((f1 - 0.44) * 3.2 + 0.5, 0.0, 1.0);
-    vec3 neb = mix(uOrbWarm, uOrbCool, hue);
-    neb = mix(neb, uOrbWarm * 1.20, clamp((f2 - 0.46) * 2.4, 0.0, 1.0));
-    neb = mix(neb, uOrbCore * 1.30, clamp((1.0 - z) * 0.75, 0.0, 1.0));
-    float depthMask = 0.30 + 0.70 * z;
-    vec3 col = neb * (0.22 + 1.05 * f1) * depthMask * (0.80 + 0.30 * uEnergy);
-
-    // 中心星芒：一横一竖两道光晕交叠出的十字星，外加柔和核心辉光。
-    float bandH = 1.0 - smoothstep(0.008, 0.038, abs(n.y));
-    float lenH = 1.0 - smoothstep(0.16, 0.80, abs(n.x));
-    float bandV = 1.0 - smoothstep(0.007, 0.032, abs(n.x));
-    float lenV = 1.0 - smoothstep(0.10, 0.46, abs(n.y));
-    float star = bandH * lenH + 0.90 * bandV * lenV;
-    star *= 0.72 + 0.28 * sin(uTime * 1.3);
-    float core = exp(-r * 8.0) * 0.95;
-    col += vec3(1.0, 0.95, 0.99) * (star * 0.90 + core);
-
-
-    // 封面：只压在球芯，边缘让位给星云，避免整颗球变成一张方图
-    float cr = 0.58;
-    if (uHasCover > 0.5 && r2 < cr * cr) {
-        vec2 cuv = vec2(0.5 + n.x / (2.0 * cr), 0.5 + n.y / (2.0 * cr));
-        vec3 cov = texture2D(uCover, cuv).rgb;
-        float coverMask = 1.0 - smoothstep(cr * 0.80, cr, r);
-        col = mix(col, cov * (0.86 + 0.20 * z) + neb * 0.12, 0.80 * coverMask);
-    }
-
-    // 球壳：外轮廓细环 + 内壁虹彩环
-    float ringOuter = gauss((r - 0.993) / 0.008);
-    float ringInner = gauss((r - 0.952) / 0.020);
-    vec3 shell = mix(vec3(1.0), uOrbRim, 0.45);
-    col += shell * ringOuter * 0.42;
-    col += mix(uOrbRim, uOrbCool, 0.55) * ringInner * 0.14;
-
-    // 左上大弧反光：泡状玻璃壁那团柔和的窗影，是“泡”感的关键
-    vec2 hs = mat2(0.940, -0.342, 0.342, 0.940) * (n - vec2(-0.40, -0.46));
-    float glowSpot = exp(-(hs.x * hs.x / 0.075 + hs.y * hs.y / 0.024));
-    col += vec3(1.0) * glowSpot * 0.30;
-
-    // 右下小高光，补一处玻璃厚度
-    vec2 gp = n - vec2(0.38, 0.44);
-    col += vec3(1.0) * exp(-dot(gp, gp) * 220.0) * 0.30;
-
-
-    float fres = 1.0 - z;
-    fres = fres * fres * fres;
-    // 内壁全反射：靠边缘透出一圈冷光，球才有弧度而不是一张贴在背景上的圆片
-    col += mix(uOrbCool, uOrbRim, 0.5) * fres * 0.55;
-
-    // 球壳上的彩色薄膜：薄膜干涉的色相随位置和角度一起变，还缓慢流动。
-    // 这是泡壁“有东西在表面游”的关键，没有它球壁就是一层干净的青。
-    float film = 0.5 + 0.5 * sin(n.x * 5.0 + n.y * 4.2 + uTime * 0.55 + r * 7.0);
-    vec3 filmCol = mix(uOrbCool, uOrbWarm, film);
-    col += filmCol * pow(z, 2.4) * 0.10;
-    col += filmCol * fres * 0.24;
-    // 第二层干涉带，相位反着走，两层叠起来才有那种虹彩的“游动感”
-    float film2 = 0.5 + 0.5 * sin(n.y * 6.8 - n.x * 3.4 - uTime * 0.42 + r * 4.5);
-    col += mix(uOrbWarm, vec3(1.0), 0.35) * film2 * pow(z, 3.2) * 0.05;
-
-    float a = clamp(0.30 + 0.62 * z + 0.70 * fres, 0.0, 1.0);
-    return vec4(col, a * 0.97);
-}
-
-/// 底部低频：一条宽而软的横向绸带 + 一层辉光，两端收窄。
-vec4 bottomWave(vec2 p)
-{
-    float H = uRes.y;
-    vec4 col = glassSilk(p, H * 0.905, 0.012, H * 0.020, 5.40,
-                         H * 0.070, 1.85, uWave, 1.00, 7.0);
-    float dy = (p.y - (H * 0.905)) / (H * 0.075);
-    col = over(col, vec4(mix(uHorizon, uWave, 0.5),
-                         exp(-dy * dy) * 0.075 * (0.8 + 0.6 * uEnergy)));
-    return col;
+    float d = (p.y - H * 0.82) / (H * 0.10);
+    vec3 tint = mix(uHorizon, uWave, 0.35);
+    return vec4(tint, gauss(d) * mix(0.14, 0.08, uLightTheme));
 }
 
 void main()
 {
     vec2 p = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
-    float H = uRes.y;
-    vec4 col = vec4(0.0);
 
-    // 空气雾 → 湖面倒影 → 后背两层绸带 → 泡泡球 → 球的外光与倒影
-    // → 浮游星尘 → 前方一条横穿球体的绸带 → 底部低频
-    col = over(col, dreamMist(p));
-    col = over(col, waterMirror(p));
-    col = over(col, backField(p));
-    col = over(col, glassOrb(p));
-    col = over(col, orbMirror(p));
-    col = over(col, dreamHalo(p));
-    col = over(col, starDust(p));
-    col = over(col, glassSilk(p, H * 0.53, 0.095, H * 0.075, 1.30,
-                              H * 0.110, 1.95, uRibbonC, 0.90, 4.0));
-    col = over(col, bottomWave(p));
+    vec4 col = vec4(0.0);
+    col = over(col, horizonGlow(p));
+    // 黑洞模式下，背景星点也要被同一套透镜方程弯一遍，否则背景是平的、盘是弯的，会绷不住
+    if (uCore > 1.5)
+        col = over(col, lensedBackdrop(p));
+    // 下层纱：从左下斜上来，托住球的下缘
+    col = over(col, silkVeil(p, 0.780, -0.115, 0.060, 1.05, 0.35,
+                             0.082, 2.10, 1.60, uRibbonB, uOrbCool, 0.80));
+    // 核心：0 = 机械虹膜，1 = 光茧，2 = 黑洞（都是体积光/薄片，不做实体球）
+    vec4 coreCol;
+    if (uCore > 1.5)
+        coreCol = blackHoleCore(p);
+    else if (uCore > 0.5)
+        coreCol = nebulaCore(p);
+    else
+        coreCol = irisCore(p);
+    col = over(col, coreCol);
+    // 核心落在纱上的光：下缘洒一小片亮在绸带上，两个元素才是一体的
+    {
+        vec2 cp = uOrbCenter + vec2(0.0, uOrbRadius * 0.84);
+        vec2 dq = vec2((p.x - cp.x) / (uOrbRadius * 1.34), (p.y - cp.y) / (uOrbRadius * 0.26));
+        col.rgb += mix(uRibbonB, uOrbCool, 0.55) * gauss(length(dq)) * 0.18;
+        col.rgb += uOrbWarm * gauss(length(dq) * 1.9) * 0.05;
+    }
+    // 上层纱：斜着从右上下来，擦过核心的上缘
+    col = over(col, silkVeil(p, 0.245, -0.105, 0.038, 1.30, 2.20,
+                             0.070, 1.55, 0.90, uRibbonA, uOrbWarm, 0.62));
+    // 浮尘
+    col = over(col, floatingDust(p));
 
     gl_FragColor = vec4(clamp(col.rgb, 0.0, 1.0), clamp(col.a, 0.0, 1.0));
 }
