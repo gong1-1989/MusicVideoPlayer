@@ -140,6 +140,7 @@ private slots:
     void screenWakePolicyFollowsVideoPlaybackAndWindowState();
     void statusPresenterPrioritizesProgressAndError();
     void themeFontScaleChangesFixedPixelSizes();
+    void dreamThemesAreRegistered();
     void userThemeJsonIsDiscoveredAndRemoved();
     void customIconFileOverridesBuiltin();
     void comboPopupUsesDarkPaletteInsteadOfSystemWhite();
@@ -657,6 +658,36 @@ void UiLogicTest::userThemeJsonIsDiscoveredAndRemoved()
         qApp->setStyleSheet(QString());
 }
 
+void UiLogicTest::dreamThemesAreRegistered()
+{
+    // 内置主题表必须包含两套新增配色，否则发布包即使带了 QSS 也选不到。
+    ThemeManager &manager = ThemeManager::instance();
+    manager.refreshUserThemes();
+
+    QString blueName;
+    QString pinkName;
+    QString blueAccent;
+    QString pinkAccent;
+    for (const ThemeInfo &theme : manager.themes()) {
+        if (theme.id == QStringLiteral("blue")) {
+            blueName = theme.name;
+            blueAccent = theme.accentColor.name();
+        } else if (theme.id == QStringLiteral("pink")) {
+            pinkName = theme.name;
+            pinkAccent = theme.accentColor.name();
+        }
+    }
+    QCOMPARE(blueName, QStringLiteral("蓝色梦幻"));
+    QCOMPARE(pinkName, QStringLiteral("粉色梦幻"));
+    QCOMPARE(blueAccent, QStringLiteral("#5fd8ff"));
+    QCOMPARE(pinkAccent, QStringLiteral("#e85fae"));
+    // dark/light 仍是默认回退项，新增主题不能挤掉旧 id。
+    QVERIFY(manager.themes().first().id == QStringLiteral("dark"));
+
+    if (qApp != nullptr)
+        qApp->setStyleSheet(QString());
+}
+
 void UiLogicTest::customIconFileOverridesBuiltin()
 {
     // 自定义图标目录必须是 exe 同级 resources/icons，且同名 PNG 能覆盖内置绘制。
@@ -693,6 +724,8 @@ void UiLogicTest::comboPopupUsesDarkPaletteInsteadOfSystemWhite()
 {
     // 默认主题是 dark；弹层视图、viewport 和容器都必须显式拿到深色底，
     // 不能再依赖 QSS 是否命中 QComboBoxPrivateContainer。
+    // 具体色值现在从当前主题的 fadeColor/accentColor 推导，以支持蓝色/粉色主题，
+    // 因此这里断言“深底浅字”的可读性约束，而不是写死旧的深紫值。
     ThemeManager &manager = ThemeManager::instance();
     QComboBox combo;
     combo.addItems({QStringLiteral("深色梦幻"), QStringLiteral("轻快明亮梦幻")});
@@ -702,19 +735,20 @@ void UiLogicTest::comboPopupUsesDarkPaletteInsteadOfSystemWhite()
     QVERIFY(view != nullptr);
     QVERIFY(view->viewport() != nullptr);
 
-    const QColor expectedBackground(0x14, 0x12, 0x2e);
-    const QColor expectedText(0xe6, 0xec, 0xff);
-    QCOMPARE(view->palette().color(QPalette::Base), expectedBackground);
+    const QColor expectedBackground = view->palette().color(QPalette::Base);
+    const QColor expectedText = view->palette().color(QPalette::Text);
+    QVERIFY(expectedBackground.lightness() < 100);
+    QVERIFY(expectedText.lightness() > 180);
     QCOMPARE(view->viewport()->palette().color(QPalette::Base), expectedBackground);
-    QCOMPARE(view->palette().color(QPalette::Text), expectedText);
-    QVERIFY(view->styleSheet().contains(QStringLiteral("#14122e")));
+    QVERIFY(view->styleSheet().contains(expectedBackground.name()));
 
     QWidget *container = view->parentWidget();
     QVERIFY(container != nullptr);
     if (QLatin1String(container->metaObject()->className())
         == QLatin1String("QComboBoxPrivateContainer")) {
-        QCOMPARE(container->palette().color(QPalette::Window), expectedBackground);
-        QVERIFY(container->styleSheet().contains(QStringLiteral("#14122e")));
+        QCOMPARE(container->palette().color(QPalette::Window).rgba(),
+                 expectedBackground.rgba());
+        QVERIFY(container->styleSheet().contains(expectedBackground.name()));
     }
 
     // 真正把弹层显示出来再抓像素：背景像素里不能再出现成片纯白。

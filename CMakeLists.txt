@@ -453,7 +453,11 @@ endif() # BUILD_TESTING
 qt_add_resources(MusicVideoPlayer "app_themes"
     PREFIX "/themes"
     BASE "resources/themes"
-    FILES resources/themes/dark.qss resources/themes/light.qss
+    FILES
+        resources/themes/dark.qss
+        resources/themes/blue.qss
+        resources/themes/light.qss
+        resources/themes/pink.qss
 )
 
 # 运行时窗口图标与启动页共用同一份 PNG，避免各处再画一个近似图标

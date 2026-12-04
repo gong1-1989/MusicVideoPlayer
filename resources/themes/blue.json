@@ -1,0 +1,8 @@
+{
+  "id": "blue",
+  "name": "蓝色梦幻",
+  "qss": "blue.qss",
+  "fadeColor": "#08182E",
+  "accentColor": "#5FD8FF",
+  "stageBorder": "#3C5FD8FF"
+}

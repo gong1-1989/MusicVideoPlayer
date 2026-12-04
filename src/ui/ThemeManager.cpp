@@ -50,6 +50,25 @@ QColor jsonColor(const QJsonObject &object, const QString &key, const QColor &fa
     return color.isValid() ? color : fallback;
 }
 
+/// @brief 把强调色按比例叠到面板底色上，用于生成弹层悬停/边框等过渡色。
+QColor blendColor(const QColor &base, const QColor &overlay, qreal overlayRatio)
+{
+    const qreal ratio = qBound<qreal>(0.0, overlayRatio, 1.0);
+    return QColor(qRound(base.red() * (1.0 - ratio) + overlay.red() * ratio),
+                  qRound(base.green() * (1.0 - ratio) + overlay.green() * ratio),
+                  qRound(base.blue() * (1.0 - ratio) + overlay.blue() * ratio));
+}
+
+/// @brief 生成 QSS 支持的 rgba(r, g, b, a%) 字符串。
+QString rgbaCss(const QColor &color, int alphaPercent)
+{
+    return QStringLiteral("rgba(%1, %2, %3, %4%)")
+        .arg(color.red())
+        .arg(color.green())
+        .arg(color.blue())
+        .arg(qBound(0, alphaPercent, 100));
+}
+
 } // namespace
 
 /// @brief 返回进程级单例。
@@ -84,9 +103,15 @@ QVector<ThemeInfo> ThemeManager::builtinThemes()
         {QStringLiteral("dark"), QStringLiteral("深色梦幻"),
          QStringLiteral(":/themes/dark.qss"), QColor(0x10, 0x12, 0x26),
          QColor(0x6f, 0xe6, 0xff), QColor(120, 170, 235, 60)},
+        {QStringLiteral("blue"), QStringLiteral("蓝色梦幻"),
+         QStringLiteral(":/themes/blue.qss"), QColor(0x08, 0x18, 0x2e),
+         QColor(0x5f, 0xd8, 0xff), QColor(95, 216, 255, 60)},
         {QStringLiteral("light"), QStringLiteral("轻快明亮梦幻"),
          QStringLiteral(":/themes/light.qss"), QColor(0xfd, 0xfc, 0xff),
          QColor(0x6a, 0x4b, 0xff), QColor(120, 130, 220, 70)},
+        {QStringLiteral("pink"), QStringLiteral("粉色梦幻"),
+         QStringLiteral(":/themes/pink.qss"), QColor(0xff, 0xf6, 0xfa),
+         QColor(0xe8, 0x5f, 0xae), QColor(232, 95, 174, 70)},
     };
 }
 
@@ -298,12 +323,22 @@ void ThemeManager::applyComboBoxTheme(QComboBox *combo) const
     if (view == nullptr || view->viewport() == nullptr)
         return;
 
-    const bool dark = current().fadeColor.lightness() < 128;
-    const QColor background = dark ? QColor(0x14, 0x12, 0x2e) : QColor(0xff, 0xff, 0xff);
-    const QColor text = dark ? QColor(0xe6, 0xec, 0xff) : QColor(0x2b, 0x2b, 0x45);
-    const QColor border = dark ? QColor(0x45, 0x3f, 0x78) : QColor(0xd8, 0xd2, 0xf2);
-    const QColor hover = dark ? QColor(0x23, 0x20, 0x4a) : QColor(0xf1, 0xed, 0xff);
-    const QColor selected = dark ? QColor(0x4b, 0x3f, 0xbf) : QColor(0xe6, 0xe0, 0xff);
+    const ThemeInfo theme = current();
+    const bool dark = theme.fadeColor.lightness() < 128;
+    const int accentHue = theme.accentColor.hslHue() >= 0
+                              ? theme.accentColor.hslHue()
+                              : (dark ? 210 : 330);
+
+    // 弹层不再写死深紫/白紫，而是从当前主题的 fadeColor + accentColor 推导，
+    // 这样蓝色梦幻、粉色梦幻以及用户自定义主题都不会出现“主界面换了、弹层没换”。
+    const QColor background = dark ? theme.fadeColor.lighter(112) : theme.fadeColor;
+    const QColor text = QColor::fromHslF(accentHue / 360.0,
+                                         dark ? 0.38 : 0.24,
+                                         dark ? 0.90 : 0.20);
+    const QColor border = blendColor(background, theme.accentColor, dark ? 0.38 : 0.30);
+    const QColor hover = blendColor(background, theme.accentColor, dark ? 0.10 : 0.07);
+    const QColor selected = dark ? theme.accentColor.darker(185)
+                                 : blendColor(background, theme.accentColor, 0.20);
     const QColor selectedText = dark ? QColor(Qt::white) : text;
 
     QPalette palette = view->palette();
@@ -342,8 +377,12 @@ void ThemeManager::applyComboBoxTheme(QComboBox *combo) const
         "  background-color: %4;"
         "  color: %5;"
         "}")
-        .arg(background.name(), text.name(), border.name(), selected.name(),
-             selectedText.name(), hover.name()));
+        .arg(background.name())
+        .arg(text.name())
+        .arg(rgbaCss(border, dark ? 42 : 32))
+        .arg(selected.name())
+        .arg(selectedText.name())
+        .arg(hover.name()));
 
     // QComboBoxPrivateContainer 是弹层的黑底宿主；它默认透明时会露出
     // Fusion 为顶层窗口准备的白色背景，这正是截图里白底浅字的来源。
@@ -374,7 +413,12 @@ void ThemeManager::applyWindowChrome(QWidget *window) const
 {
     const ThemeInfo theme = current();
     const bool dark = theme.fadeColor.lightness() < 128;
-    // 标题栏底色跟面板底色一致，标题文字用与主题正文接近的浅/深色
-    const QColor text = dark ? QColor(0xdd, 0xe4, 0xff) : QColor(0x33, 0x33, 0x4f);
+    const int accentHue = theme.accentColor.hslHue() >= 0
+                              ? theme.accentColor.hslHue()
+                              : (dark ? 210 : 330);
+    // 标题栏文字也从主题强调色推导：深色主题取高明度冷/暖白，浅色主题取低明度同色系深色。
+    const QColor text = QColor::fromHslF(accentHue / 360.0,
+                                         dark ? 0.22 : 0.18,
+                                         dark ? 0.88 : 0.22);
     WindowChrome::apply(window, dark, theme.fadeColor, text);
 }

@@ -1,0 +1,8 @@
+{
+  "id": "pink",
+  "name": "粉色梦幻",
+  "qss": "pink.qss",
+  "fadeColor": "#FFF6FA",
+  "accentColor": "#E85FAE",
+  "stageBorder": "#46E85FAE"
+}

@@ -11,8 +11,12 @@ resources/
 └─ themes/            主题：*.json 元数据 + *.qss 样式
    ├─ dark.json
    ├─ dark.qss
+   ├─ blue.json
+   ├─ blue.qss
    ├─ light.json
-   └─ light.qss
+   ├─ light.qss
+   ├─ pink.json
+   └─ pink.qss
 ```
 
 ## 一、自定义图标
@@ -42,7 +46,7 @@ resources/
 
 ## 二、自定义主题
 
-一个主题由一对文件组成，都放在 `resources/themes/`：
+内置提供四套主题：深色梦幻、蓝色梦幻、轻快明亮梦幻、粉色梦幻。一个主题由一对文件组成，都放在 `resources/themes/`：
 
 - `xxx.json`：主题元数据（必填 id、显示名、QSS 文件名、自绘控件用的颜色）
 - `xxx.qss`：Qt 样式表，决定大部分控件的外观
@@ -79,7 +83,7 @@ resources/
 
 ### 覆盖内置主题
 
-`dark.json` / `light.json` 与同名 QSS 就在这个目录里，直接改 `dark.qss` 就能改内置深色主题；同 id 的用户 JSON 会覆盖内置元数据，QSS 文件存在时连样式一起覆盖。若把 QSS 删掉，程序会自动回落到 exe 内置的样式，不会白屏。
+`dark.json` / `blue.json` / `light.json` / `pink.json` 与同名 QSS 就在这个目录里，直接改对应 `.qss` 就能改内置主题；同 id 的用户 JSON 会覆盖内置元数据，QSS 文件存在时连样式一起覆盖。若把 QSS 删掉，程序会自动回落到 exe 内置的样式，不会白屏。
 
 ### 写 QSS 的注意点
 

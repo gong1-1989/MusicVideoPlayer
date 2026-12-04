@@ -1,0 +1,1144 @@
+/* ============================================================
+   主题：粉色梦幻（pink dream）
+   玫瑰白渐变底 + 半透明粉玻璃面板 + 玫红/蜜桃强调
+   基于“轻快明亮梦幻”控件结构，只重映射配色，布局与尺寸保持一致
+   ============================================================ */
+
+QWidget {
+    font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    font-size: 13px;
+    color: #482838;
+}
+
+QMainWindow {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0    #FDF6FA,
+                                stop:0.3  #FCECF5,
+                                stop:0.62 #FBF4EC,
+                                stop:0.85 #FCF1F3,
+                                stop:1    #FDF9F4);
+}
+
+QWidget#centralwidget {
+    background: transparent;
+}
+
+/* ------------------------------------------------ 白玻璃面板 */
+QFrame#panelSidebar,
+QFrame#panelStage,
+QFrame#panelTransport {
+    background: rgba(252, 250, 251, 72%);
+    border: 1px solid rgba(217, 133, 178, 22%);
+    border-radius: 18px;
+}
+
+QFrame#panelStage {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #FCFAFB,
+                                stop:1 #FDF0F7);
+    border: 1px solid rgba(229, 189, 146, 30%);
+}
+
+/* 侧栏做成浮层时压在画面上，底色要更实才看得清；回布局时保持原来的淡玻璃 */
+QFrame#panelSidebar[floating="true"] {
+    background: rgba(255, 252, 254, 92%);
+}
+
+/* 侧栏与播放区之间的手动分隔条：平时隐形，悬停时给一条淡紫提醒可拖动 */
+QSplitter#mainSplitter {
+    background: transparent;
+}
+QSplitter#mainSplitter::handle {
+    background: transparent;
+    border-radius: 4px;
+}
+QSplitter#mainSplitter::handle:hover {
+    background: rgba(215, 95, 159, 32%);
+}
+
+/* 搜索分页条与结果列表分开，避免最后一行贴着翻页按钮像被压住 */
+QFrame#frame_searchPager {
+    border: none;
+    border-top: 1px solid rgba(217, 133, 178, 18%);
+    background: transparent;
+}
+
+/* 页码平时像文字，点击后变成可输入的紧凑框；不能沿用通用输入框的大边框 */
+QLineEdit#edit_searchPage {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    color: #482838;
+    padding: 0 6px;
+}
+QLineEdit#edit_searchPage:hover {
+    background: rgba(178, 72, 129, 6%);
+}
+QLineEdit#edit_searchPage:focus {
+    background: #FCFAFB;
+    border: 1px solid rgba(232, 114, 177, 55%);
+    color: #381C2A;
+}
+
+QFrame#panelTransport {
+    background: rgba(252, 250, 251, 85%);
+    border: 1px solid rgba(217, 133, 178, 22%);
+}
+
+/* 全屏时控制条压在视频上，底色要比普通浮层更实，保证文字和进度条可读 */
+QFrame#panelTransport[fullscreen="true"] {
+    background: rgba(254, 248, 251, 95%);
+    border: 1px solid rgba(217, 133, 178, 38%);
+    border-radius: 18px;
+}
+
+/* ------------------------------------------------ 文字层级 */
+
+QFrame#brandLine {
+    border: none;
+    border-radius: 1px;
+    min-height: 2px;
+    max-height: 2px;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                                stop:0    rgba(230, 100, 169, 85%),
+                                stop:0.45 rgba(236, 157, 170, 80%),
+                                stop:1    rgba(230, 100, 169, 0%));
+}
+
+QLabel#label_searchTitle,
+QLabel#label_playlistTitle {
+    color: rgba(72, 40, 56, 45%);
+    font-size: 12px;
+    padding-left: 4px;
+}
+
+QLabel#label_status {
+    color: rgba(72, 40, 56, 80%);
+    font-size: 12px;
+}
+
+QLabel#label_time {
+    color: rgba(160, 117, 70, 85%);
+    font-size: 12px;
+}
+
+QLabel#label_volume {
+    color: rgba(72, 40, 56, 45%);
+    font-size: 12px;
+}
+
+/* ------------------------------------------------ 输入类 */
+QLineEdit#edit_search {
+    background: rgba(252, 250, 251, 90%);
+    border: 1px solid rgba(217, 133, 178, 30%);
+    border-radius: 19px;
+    padding: 4px 14px;
+    color: #482838;
+    selection-background-color: #B53E7B;
+    selection-color: #FCFAFB;
+}
+
+QLineEdit#edit_search:hover {
+    border: 1px solid rgba(217, 133, 178, 55%);
+}
+
+QLineEdit#edit_search:focus {
+    background: #FCFAFB;
+    border: 1px solid rgba(230, 100, 169, 70%);
+}
+
+QComboBox {
+    background: rgba(252, 250, 251, 92%);
+    border: 1px solid rgba(217, 133, 178, 30%);
+    border-radius: 10px;
+    padding: 4px 10px;
+    min-height: 26px;
+    color: #482838;
+}
+
+QComboBox:hover {
+    border: 1px solid rgba(230, 100, 169, 55%);
+}
+
+QComboBox::drop-down {
+    border: none;
+    width: 22px;
+}
+
+QComboBox QAbstractItemView {
+    background: #FCFAFB;
+    border: 1px solid rgba(217, 133, 178, 35%);
+    border-radius: 10px;
+    padding: 4px;
+    color: #482838;
+    outline: 0;
+    selection-background-color: rgba(232, 114, 177, 18%);
+    selection-color: #482838;
+}
+
+/* 弹层容器是独立顶层窗口，显式给不透明浅色底，避免平台默认白窗穿透。 */
+QComboBoxPrivateContainer {
+    background: #FCFAFB;
+    border: none;
+}
+
+QComboBox QAbstractItemView::item {
+    min-height: 24px;
+    padding: 4px 8px;
+    background: transparent;
+    color: #482838;
+}
+
+QComboBox QAbstractItemView::item:hover {
+    background: #FCF0F6;
+    color: #3D192B;
+}
+
+QComboBox QAbstractItemView::item:selected {
+    background: rgba(232, 114, 177, 18%);
+    color: #482838;
+}
+
+/* 下拉弹层上下滚动器默认带浅色底板，会在浅色弹层底部留下色块 */
+QComboBoxPrivateScroller {
+    background: transparent;
+    border: none;
+    min-height: 0;
+    max-height: 0;
+}
+
+QComboBox#combo_searchType,
+QComboBox#combo_searchSource,
+QComboBox#combo_searchQuality {
+    padding: 2px 18px 2px 5px;
+    border-radius: 8px;
+    min-height: 24px;
+}
+
+QComboBox#combo_searchType::drop-down,
+QComboBox#combo_searchSource::drop-down,
+QComboBox#combo_searchQuality::drop-down {
+    width: 16px;
+}
+
+QListWidget#list_searchSuggestions {
+    background: #FCFAFB;
+    border: 1px solid rgba(217, 133, 178, 40%);
+    border-radius: 10px;
+    padding: 4px;
+    color: #482838;
+    outline: none;
+    selection-background-color: rgba(232, 114, 177, 18%);
+    selection-color: #482838;
+}
+
+QListWidget#list_searchSuggestions::item {
+    padding: 7px 10px;
+    border-radius: 8px;
+}
+
+QListWidget#list_searchSuggestions::item:hover,
+QListWidget#list_searchSuggestions::item:selected {
+    background: rgba(232, 114, 177, 14%);
+    color: #391C2B;
+}
+
+/* ------------------------------------------------ 通用按钮 */
+QPushButton {
+    background: rgba(252, 250, 251, 85%);
+    border: 1px solid rgba(217, 133, 178, 28%);
+    border-radius: 14px;
+    padding: 6px 16px;
+    min-height: 26px;
+    color: #5F334A;
+}
+
+/* 源管理左侧 4 列紧凑按钮：收窄左右内边距，避免两字标签被裁 */
+QPushButton#btn_add,
+QPushButton#btn_duplicate,
+QPushButton#btn_remove,
+QPushButton#btn_addSite,
+QPushButton#btn_import,
+QPushButton#btn_export,
+QPushButton#btn_example,
+QPushButton#btn_refresh {
+    padding: 2px 4px;
+    min-height: 20px;
+}
+
+QPushButton:hover {
+    background: #FCFAFB;
+    border: 1px solid rgba(230, 100, 169, 55%);
+}
+
+QPushButton:pressed {
+    background: rgba(232, 114, 177, 12%);
+}
+
+QPushButton:disabled {
+    color: rgba(72, 40, 56, 35%);
+    border-color: rgba(217, 133, 178, 12%);
+}
+
+QPushButton#btn_search {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #E872B1,
+                                stop:1 #D99C5B);
+    border: 1px solid rgba(252, 250, 251, 70%);
+    border-radius: 19px;
+    color: #FCFAFB;
+    font-weight: 600;
+    padding: 0;
+}
+
+/* 搜索翻页按钮改成纯图标，固定紧凑尺寸 */
+QPushButton#btn_searchPrev,
+QPushButton#btn_searchNext {
+    min-width: 30px;
+    max-width: 30px;
+    min-height: 26px;
+    max-height: 26px;
+    border-radius: 13px;
+    padding: 0;
+}
+
+QPushButton#btn_search:hover {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #EC88BD,
+                                stop:1 #E0AF7B);
+}
+
+QWidget#SearchWindow {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #FDFBF9,
+                                stop:0.55 #FDF2F8,
+                                stop:1 #FCF7F1);
+    color: #3D212F;
+}
+
+QLabel#label_searchStatus,
+QLabel#label_downloadStatus {
+    color: rgba(118, 80, 40, 85%);
+    font-size: 12px;
+    padding: 2px 4px;
+}
+
+QLabel#label_searchHint {
+    /* 45% 的深色叠在近白渐变上只剩约 2.3:1 对比度，占位提示几乎看不清；
+       提高到 65% 后仍保持次要层级，同时能满足正文可读性。 */
+    color: rgba(72, 40, 56, 65%);
+    padding: 12px 6px;
+}
+
+QLabel#label_keywordHint {
+    /* 关键词语法是常驻辅助说明，字号比正文小一号并降低对比度，
+       避免和搜索框、结果标题抢视觉层级。 */
+    color: rgba(72, 40, 56, 62%);
+    font-size: 11px;
+    padding: 0 4px;
+}
+
+QPushButton#btn_play {
+    min-width: 56px;
+    max-width: 56px;
+    min-height: 56px;
+    max-height: 56px;
+    border-radius: 28px;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #EFAAB6,
+                                stop:0.5 #ED8DC0,
+                                stop:1 #D99C5B);
+    border: 1px solid rgba(252, 250, 251, 85%);
+    color: #FCFAFB;
+    font-weight: 700;
+    padding: 0;
+}
+
+QPushButton#btn_play:hover {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #F2BDC6,
+                                stop:0.5 #EFA0CA,
+                                stop:1 #E1B381);
+}
+
+QPushButton#btn_stop,
+QPushButton#btn_mode,
+QPushButton#btn_fullscreen,
+QPushButton#btn_openSearch,
+QPushButton#btn_downloads,
+QPushButton#btn_prev,
+QPushButton#btn_next,
+QPushButton#btn_seekBack,
+QPushButton#btn_seekForward {
+    min-width: 38px;
+    max-width: 38px;
+    min-height: 38px;
+    max-height: 38px;
+    border-radius: 19px;
+    padding: 0;
+}
+
+/* 侧栏底部按钮改成纯图标，固定方形，悬停提示由代码写入 */
+QPushButton#btn_settings {
+    min-width: 38px;
+    max-width: 38px;
+    min-height: 38px;
+    max-height: 38px;
+    border-radius: 19px;
+    padding: 0;
+    color: rgba(72, 40, 56, 65%);
+}
+
+/* ------------------------------------------------ 列表 */
+QListView,
+QListWidget,
+QTreeView {
+    background: transparent;
+    border: none;
+    outline: none;
+    color: #532F41;
+}
+
+QListView::item,
+QListWidget::item,
+QTreeView::item {
+    padding: 7px 10px;
+    border-radius: 10px;
+    margin: 2px 4px;
+}
+
+/* 树视图的剧头箭头画在行内左侧，给 padding-left 留出 24px；
+   分支区已由 PlaylistController 关闭，不再有独立的占位列。 */
+QTreeView::item {
+    padding: 7px 10px 7px 24px;
+}
+
+QListView::item:hover,
+QListWidget::item:hover,
+QTreeView::item:hover {
+    background: rgba(232, 114, 177, 10%);
+}
+
+QListView::item:selected,
+QListWidget::item:selected,
+QTreeView::item:selected {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                                stop:0 rgba(232, 114, 177, 22%),
+                                stop:1 rgba(217, 156, 91, 14%));
+    color: #361B29;
+}
+
+/* 单列树不需要表头；显式透明可避免主题切换时残留表头底色。 */
+QTreeView QHeaderView,
+QHeaderView::section {
+    background: transparent;
+    border: none;
+}
+
+/* ------------------------------------------------ 自绘容器 */
+QWidget#videoStage {
+    background: transparent;
+}
+
+/* ------------------------------------------------ 标签页 */
+QTabWidget::pane {
+    border: none;
+    background: transparent;
+}
+
+QTabWidget::tab-bar {
+    left: 0;
+}
+
+QTabBar::tab {
+    background: rgba(252, 250, 251, 70%);
+    color: rgba(72, 40, 56, 55%);
+    padding: 7px 16px;
+    border-radius: 12px;
+    margin-right: 6px;
+    min-width: 64px;
+    border: 1px solid rgba(217, 133, 178, 18%);
+}
+
+QTabBar::tab:hover {
+    background: #FCFAFB;
+}
+
+QTabBar::tab:selected {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 rgba(232, 114, 177, 30%),
+                                stop:1 rgba(217, 156, 91, 22%));
+    color: #361B29;
+    border: 1px solid rgba(230, 100, 169, 40%);
+}
+
+/* ------------------------------------------------ 滑块 */
+QSlider {
+    background: transparent;
+}
+
+QSlider::groove:horizontal {
+    height: 6px;
+    border-radius: 3px;
+    background: rgba(190, 120, 157, 10%);
+}
+
+QSlider::sub-page:horizontal {
+    border-radius: 3px;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                                stop:0 #E872B1,
+                                stop:1 #D99C5B);
+}
+
+QSlider::add-page:horizontal {
+    border-radius: 3px;
+    background: rgba(190, 120, 157, 10%);
+}
+
+QSlider::handle:horizontal {
+    width: 14px;
+    height: 14px;
+    margin: -5px 0;
+    border-radius: 8px;
+    background: #FCFAFB;
+    border: 1px solid rgba(230, 100, 169, 70%);
+}
+
+QSlider#slider_volume::groove:horizontal {
+    height: 4px;
+    border-radius: 2px;
+}
+
+QSlider#slider_volume::handle:horizontal {
+    width: 11px;
+    height: 11px;
+    margin: -4px 0;
+    border-radius: 6px;
+}
+
+QPushButton#btn_volume {
+    min-width: 38px;
+    max-width: 38px;
+    min-height: 38px;
+    max-height: 38px;
+    border-radius: 19px;
+    padding: 0;
+}
+
+QFrame#volumePopup {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                                stop:0 rgba(252, 250, 251, 98%),
+                                stop:1 rgba(252, 247, 241, 98%));
+    border: 1px solid rgba(230, 100, 169, 45%);
+    border-radius: 16px;
+}
+
+QLabel#label_volumeValue {
+    color: #703A57;
+    font-weight: 600;
+    padding: 2px 6px;
+    border-radius: 8px;
+    background: rgba(230, 100, 169, 10%);
+}
+
+QSlider#slider_volume::groove:vertical {
+    width: 8px;
+    border-radius: 4px;
+    background: rgba(171, 99, 137, 20%);
+    border: 1px solid rgba(230, 100, 169, 22%);
+}
+
+QSlider#slider_volume::sub-page:vertical {
+    border-radius: 4px;
+    background: qlineargradient(x1:0, y1:1, x2:0, y2:0,
+                                stop:0 #E872B1,
+                                stop:1 #D99C5B);
+}
+
+QSlider#slider_volume::add-page:vertical {
+    border-radius: 4px;
+    background: rgba(171, 99, 137, 12%);
+}
+
+QSlider#slider_volume::handle:vertical {
+    width: 18px;
+    height: 18px;
+    margin: 0 -6px;
+    border-radius: 9px;
+    background: #FCFAFB;
+    border: 1px solid rgba(230, 100, 169, 80%);
+}
+
+/* ------------------------------------------------ 滚动条 */
+QScrollBar:vertical {
+    background: transparent;
+    width: 8px;
+    margin: 4px 2px 4px 2px;
+}
+
+QScrollBar::handle:vertical {
+    background: rgba(190, 120, 157, 22%);
+    border-radius: 4px;
+    min-height: 28px;
+}
+
+QScrollBar::handle:vertical:hover {
+    background: rgba(230, 100, 169, 40%);
+}
+
+QScrollBar::add-line:vertical,
+QScrollBar::sub-line:vertical {
+    height: 0;
+}
+
+QScrollBar::add-page:vertical,
+QScrollBar::sub-page:vertical {
+    background: transparent;
+}
+
+QScrollBar:horizontal {
+    background: transparent;
+    height: 8px;
+}
+
+QScrollBar::handle:horizontal {
+    background: rgba(190, 120, 157, 22%);
+    border-radius: 4px;
+    min-width: 28px;
+}
+
+/* ------------------------------------------------ 菜单 / 提示 / 对话框 */
+QMenu {
+    background: #FCFAFB;
+    border: 1px solid rgba(217, 133, 178, 30%);
+    border-radius: 12px;
+    padding: 6px;
+}
+
+QMenu::item {
+    padding: 7px 24px 7px 14px;
+    border-radius: 8px;
+    color: #482838;
+}
+
+QMenu::item:selected {
+    background: rgba(232, 114, 177, 18%);
+}
+
+QToolTip {
+    background: #FCFAFB;
+    color: #532F41;
+    border: 1px solid rgba(217, 133, 178, 35%);
+    border-radius: 6px;
+    padding: 4px 8px;
+}
+
+/* 系统消息框：跟主题底色对齐，避免浅底深字/深底浅字混着来 */
+QMessageBox {
+    background: #FFFCFE;
+}
+
+QMessageBox QLabel {
+    color: #532F41;
+    background: transparent;
+}
+
+QMessageBox QPushButton {
+    min-width: 76px;
+    padding: 4px 14px;
+}
+
+QDialog#SettingsDialog,
+QDialog#SourceManagerDialog,
+QDialog#SourceProbeDialog {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #FEFAFC,
+                                stop:0.55 #FDF1F7,
+                                stop:1 #FBF5EE);
+}
+
+/* 外部解析器配置是源管理里的二级弹窗，补齐与源管理一致的浅色底和卡片，
+   避免它落回系统默认纯白后与主界面字号/层级不一致。 */
+QDialog#SourceParserSettingsDialog {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #FEFAFC,
+                                stop:0.55 #FDF1F7,
+                                stop:1 #FBF5EE);
+}
+
+QDialog#SourceParserSettingsDialog QLabel {
+    color: #5F334A;
+    background: transparent;
+}
+
+QDialog#SourceParserSettingsDialog QLineEdit {
+    background: #FCFAFB;
+    border: 1px solid rgba(217, 133, 178, 28%);
+    border-radius: 8px;
+    padding: 3px 8px;
+    color: #482838;
+    selection-background-color: rgba(232, 114, 177, 30%);
+}
+
+QDialog#SourceParserSettingsDialog QLineEdit:focus {
+    border: 1px solid rgba(232, 114, 177, 65%);
+}
+
+QDialog#SourceParserSettingsDialog QFrame#settingsCard {
+    background: #FCFAFB;
+    border: 1px solid rgba(217, 133, 178, 20%);
+    border-radius: 14px;
+}
+
+/* 搜索源管理 / 探源窗口里的表单控件 */
+QDialog#SourceManagerDialog QLineEdit,
+QDialog#SourceProbeDialog QLineEdit,
+QDialog#SourceManagerDialog QPlainTextEdit,
+QDialog#SourceProbeDialog QPlainTextEdit,
+QDialog#SourceManagerDialog QComboBox,
+QDialog#SourceProbeDialog QComboBox {
+    background: #FCFAFB;
+    border: 1px solid rgba(217, 133, 178, 28%);
+    border-radius: 8px;
+    padding: 3px 8px;
+    color: #482838;
+    selection-background-color: rgba(232, 114, 177, 30%);
+}
+
+QDialog#SourceManagerDialog QLineEdit:focus,
+QDialog#SourceProbeDialog QLineEdit:focus,
+QDialog#SourceManagerDialog QPlainTextEdit:focus,
+QDialog#SourceProbeDialog QPlainTextEdit:focus,
+QDialog#SourceManagerDialog QComboBox:focus,
+QDialog#SourceProbeDialog QComboBox:focus {
+    border: 1px solid rgba(232, 114, 177, 65%);
+}
+
+QDialog#SourceManagerDialog QGroupBox,
+QDialog#SourceProbeDialog QGroupBox {
+    border: 1px solid rgba(217, 133, 178, 20%);
+    border-radius: 12px;
+    margin-top: 14px;
+    padding: 6px 8px 4px 8px;
+}
+
+QDialog#SourceManagerDialog QGroupBox::title,
+QDialog#SourceProbeDialog QGroupBox::title {
+    subcontrol-origin: margin;
+    left: 10px;
+    padding: 0 4px;
+    color: #E664A9;
+}
+
+/* 探源结果表：默认 QTableWidget 会退回系统浅色底，必须显式覆盖表体与表头 */
+QDialog#SourceProbeDialog QTableWidget#table_results {
+    background: #FCFAFB;
+    alternate-background-color: #FDF6FA;
+    border: 1px solid rgba(217, 133, 178, 26%);
+    border-radius: 8px;
+    color: #482838;
+    gridline-color: rgba(217, 133, 178, 18%);
+    selection-background-color: rgba(232, 114, 177, 28%);
+    selection-color: #482838;
+}
+
+QDialog#SourceProbeDialog QTableWidget#table_results::item {
+    padding: 4px 6px;
+    border: none;
+}
+
+QDialog#SourceProbeDialog QHeaderView::section {
+    background-color: #FDF1F7;
+    color: #482838;
+    border: none;
+    border-right: 1px solid rgba(217, 133, 178, 18%);
+    border-bottom: 1px solid rgba(217, 133, 178, 28%);
+    padding: 5px 6px;
+    font-weight: 600;
+}
+
+QDialog#SourceProbeDialog QTableCornerButton::section {
+    background-color: #FDF1F7;
+    border: none;
+}
+
+/* 主操作按钮禁用时不能继续显示成可点击的高亮按钮 */
+QPushButton#btn_applyPrimary:disabled {
+    background: rgba(217, 133, 178, 10%);
+    border: 1px solid rgba(217, 133, 178, 16%);
+    color: rgba(72, 40, 56, 45%);
+}
+
+QDialog#SourceManagerDialog QCheckBox,
+QDialog#SourceProbeDialog QCheckBox {
+    color: #482838;
+}
+
+QCheckBox {
+    color: #482838;
+    spacing: 6px;
+}
+
+QSpinBox {
+    background: rgba(252, 250, 251, 80%);
+    border: 1px solid rgba(128, 86, 42, 22%);
+    border-radius: 10px;
+    padding: 3px 8px;
+    min-height: 26px;
+    color: #3A1C2B;
+}
+
+QSpinBox:hover {
+    border: 1px solid rgba(175, 112, 45, 45%);
+}
+
+QDialog#SourceManagerDialog QLabel,
+QDialog#SourceProbeDialog QLabel {
+    color: #5F334A;
+}
+
+/* 源列表启用了交替行，显式给浅色主题一个淡紫交替底色，避免落回系统默认色 */
+QDialog#SourceManagerDialog QListWidget#list_music,
+QDialog#SourceManagerDialog QListWidget#list_video {
+    alternate-background-color: rgba(232, 114, 177, 6%);
+    color: #482838;
+}
+
+/* 搜索源管理的音乐/视频两列各自是独立卡片，需要显式底色与描边 */
+QDialog#SourceManagerDialog QFrame#settingsCard {
+    background: #FEFBFD;
+    border: 1px solid #F1DAE6;
+    border-radius: 14px;
+}
+
+QDialog#SourceProbeDialog QListWidget {
+    background: #FCFAFB;
+    border: 1px solid rgba(217, 133, 178, 20%);
+    border-radius: 10px;
+    color: #482838;
+}
+
+QDialog#SettingsDialog QScrollArea,
+QDialog#SourceManagerDialog QScrollArea,
+QDialog#SourceProbeDialog QScrollArea {
+    background: transparent;
+    border: none;
+}
+
+/* 滚动容器使用与对话框一致的底色。
+   半透明卡片必须叠在不透明底色上才不会被“透明套透明”吃掉边框和背景。 */
+QWidget#scroll_widget,
+QWidget#scroll_bodyWidget,
+QWidget#rightBox {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #FEFAFC,
+                                stop:0.55 #FDF1F7,
+                                stop:1 #FBF5EE);
+}
+
+QDialog#SettingsDialog QScrollArea QScrollBar:vertical,
+QDialog#SourceManagerDialog QScrollArea QScrollBar:vertical,
+QDialog#SourceProbeDialog QScrollArea QScrollBar:vertical {
+    background: rgba(217, 133, 178, 8%);
+    width: 8px;
+    border-radius: 4px;
+}
+
+QDialog#SettingsDialog QScrollArea QScrollBar::handle:vertical,
+QDialog#SourceManagerDialog QScrollArea QScrollBar::handle:vertical,
+QDialog#SourceProbeDialog QScrollArea QScrollBar::handle:vertical {
+    background: rgba(232, 114, 177, 40%);
+    border-radius: 4px;
+    min-height: 24px;
+}
+
+QLabel#label_sectionTitle {
+    color: #E664A9;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+QDialog#SettingsDialog QScrollArea QFrame#settingsCard {
+    /* 滚动区里的半透明控件在透明父层上会被吃掉，改用等效的不透明底色 */
+    background: #FEFBFD;
+    border: 1px solid #F1DAE6;
+    border-radius: 14px;
+}
+
+QLabel#label_hint {
+    /* 设置页/搜索源的说明文字曾用 50% 透明深灰，浅色背景上偏淡；
+       提高到 65%，与占位提示保持同一可读层级。 */
+    color: rgba(72, 40, 56, 65%);
+    font-size: 12px;
+}
+
+QLabel#label_error,
+QPlainTextEdit#label_error {
+    color: #AA364A;
+    background: rgba(207, 71, 94, 8%);
+    border: 1px solid rgba(207, 71, 94, 20%);
+    border-radius: 10px;
+    font-size: 12px;
+}
+
+QPushButton#btn_applyPrimary {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #E872B1,
+                                stop:1 #D99C5B);
+    border: 1px solid rgba(252, 250, 251, 70%);
+    color: #FCFAFB;
+    font-weight: 600;
+    border-radius: 14px;
+    padding: 7px 22px;
+}
+
+/* 下载管理器：浅色主题下保持同一套玻璃质感 */
+QDialog#DownloadManagerDialog {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #FDFBF9,
+                                stop:1 #FBF4ED);
+    color: #482838;
+}
+QDialog#DownloadManagerDialog QLabel {
+    color: #482838;
+    background: transparent;
+}
+QDialog#DownloadManagerDialog QTreeWidget {
+    background: rgba(252, 250, 251, 86%);
+    alternate-background-color: rgba(229, 189, 146, 7%);
+    border: 1px solid rgba(229, 189, 146, 28%);
+    border-radius: 10px;
+    color: #482838;
+    outline: none;
+}
+QDialog#DownloadManagerDialog QTreeWidget::item {
+    padding: 4px 2px;
+    border-bottom: 1px solid rgba(72, 40, 56, 7%);
+}
+QDialog#DownloadManagerDialog QTreeWidget::item:selected {
+    background: rgba(227, 184, 138, 24%);
+    color: #301824;
+}
+QDialog#DownloadManagerDialog QHeaderView {
+    background-color: #FCF6F0;
+    border: none;
+}
+QDialog#DownloadManagerDialog QHeaderView::section {
+    background-color: #FAF2E9;
+    color: #511F38;
+    border: none;
+    border-right: 1px solid rgba(197, 142, 83, 14%);
+    border-bottom: 1px solid rgba(197, 142, 83, 22%);
+    padding: 8px 10px;
+    font-weight: 600;
+}
+QDialog#DownloadManagerDialog QProgressBar {
+    background: rgba(72, 40, 56, 5%);
+    border: 1px solid rgba(229, 189, 146, 26%);
+    border-radius: 7px;
+    color: #482838;
+    text-align: center;
+    font-size: 11px;
+    min-height: 14px;
+    max-height: 14px;
+}
+QDialog#DownloadManagerDialog QProgressBar::chunk {
+    border-radius: 6px;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                                stop:0 #E872B1,
+                                stop:1 #D99C5B);
+}
+
+/* 设置页路径输入框：浅色主题跟随玻璃卡片 */
+QDialog#SettingsDialog QLineEdit {
+    background: rgba(252, 250, 251, 88%);
+    border: 1px solid rgba(229, 189, 146, 28%);
+    border-radius: 8px;
+    padding: 4px 8px;
+    color: #482838;
+    selection-background-color: rgba(232, 115, 177, 35%);
+    selection-color: #301824;
+}
+QDialog#SettingsDialog QLineEdit:focus {
+    background: #FCFAFB;
+    border: 1px solid rgba(229, 189, 146, 65%);
+}
+
+/* 快捷键设置已嵌入系统设置页，不再有独立的 ShortcutSettingsDialog。
+   这里按控件自身的 objectName 命中；否则选中行失去焦点时会退回
+   Qt 默认的白色选中底。 */
+QWidget#ShortcutSettingsWidget QLabel {
+    color: #664F37;
+}
+QWidget#ShortcutSettingsWidget QTableWidget#table_shortcuts {
+    background: rgba(252, 250, 251, 88%);
+    alternate-background-color: rgba(253, 250, 247, 92%);
+    border: 1px solid rgba(229, 189, 146, 26%);
+    border-radius: 12px;
+    color: #482838;
+    gridline-color: rgba(229, 189, 146, 12%);
+    selection-background-color: rgba(232, 115, 177, 22%);
+    selection-color: #301824;
+}
+QWidget#ShortcutSettingsWidget QTableWidget#table_shortcuts::item {
+    color: #482838;
+    padding: 3px 8px;
+    border: none;
+}
+QWidget#ShortcutSettingsWidget QTableWidget#table_shortcuts::item:selected,
+QWidget#ShortcutSettingsWidget QTableWidget#table_shortcuts::item:selected:!active {
+    color: #301824;
+    background: rgba(232, 115, 177, 24%);
+}
+QWidget#ShortcutSettingsWidget QHeaderView::section {
+    background-color: #FAF2E9;
+    color: #511F38;
+    border: none;
+    border-right: 1px solid rgba(197, 142, 83, 14%);
+    border-bottom: 1px solid rgba(197, 142, 83, 22%);
+    padding: 7px 8px;
+    font-weight: 600;
+}
+QWidget#ShortcutSettingsWidget QKeySequenceEdit,
+QWidget#ShortcutSettingsWidget QLineEdit {
+    background: rgba(252, 250, 251, 92%);
+    border: 1px solid rgba(229, 189, 146, 28%);
+    border-radius: 8px;
+    padding: 3px 8px;
+    color: #482838;
+    selection-background-color: rgba(232, 115, 177, 35%);
+    selection-color: #301824;
+}
+QWidget#ShortcutSettingsWidget QKeySequenceEdit:focus,
+QWidget#ShortcutSettingsWidget QLineEdit:focus {
+    background: #FCFAFB;
+    border: 1px solid rgba(229, 189, 146, 65%);
+}
+
+/* Utility dialog surface and controls for the light theme. */
+QDialog {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                stop:0 #FCFAFB,
+                                stop:1 #FDF2F8);
+    color: #482838;
+}
+QDialog QLabel {
+    color: #482838;
+    background: transparent;
+}
+QDialog QLabel:disabled {
+    /* 缓存中心等窗口用 setEnabled(false) 承载操作提示，55% 叠在白底上
+       对比度不足；提高到 70%，保留“非交互提示”语义但保证可读。 */
+    color: rgba(117, 91, 63, 70%);
+}
+QDialog QLineEdit,
+QDialog QPlainTextEdit,
+QDialog QComboBox {
+    background: rgba(252, 250, 251, 92%);
+    border: 1px solid rgba(217, 133, 178, 28%);
+    border-radius: 8px;
+    padding: 4px 8px;
+    color: #482838;
+    selection-background-color: rgba(232, 114, 177, 30%);
+    selection-color: #301824;
+}
+QDialog QLineEdit:focus,
+QDialog QPlainTextEdit:focus,
+QDialog QComboBox:focus {
+    background: #FCFAFB;
+    border: 1px solid rgba(232, 114, 177, 65%);
+}
+QDialog QTableWidget,
+QDialog QTreeWidget,
+QDialog QListView,
+QDialog QListWidget {
+    background: rgba(252, 250, 251, 92%);
+    alternate-background-color: #FDF6FA;
+    border: 1px solid rgba(217, 133, 178, 28%);
+    border-radius: 10px;
+    color: #482838;
+    gridline-color: rgba(207, 113, 163, 14%);
+    selection-background-color: rgba(232, 114, 177, 22%);
+    selection-color: #301824;
+    outline: none;
+}
+QDialog QTableWidget::item,
+QDialog QTreeWidget::item {
+    padding: 4px 6px;
+    border: none;
+}
+QDialog QHeaderView::section {
+    background-color: #FBE8F2;
+    color: #511F38;
+    border: none;
+    border-right: 1px solid rgba(188, 92, 143, 16%);
+    border-bottom: 1px solid rgba(188, 92, 143, 24%);
+    padding: 6px 8px;
+    font-weight: 600;
+}
+QDialog QTableCornerButton::section {
+    background-color: #FBE8F2;
+    border: none;
+}
+
+QPushButton#btn_speed,
+QPushButton#btn_subtitle {
+    min-width: 38px;
+    max-width: 38px;
+    min-height: 38px;
+    max-height: 38px;
+    padding: 0;
+    border-radius: 19px;
+    font-weight: 600;
+    font-size: 11px;
+    color: #4E253A;
+    background: rgba(252, 250, 251, 85%);
+    border: 1px solid rgba(217, 133, 178, 28%);
+}
+QPushButton#btn_speed:hover,
+QPushButton#btn_subtitle:hover {
+    background: #FCFAFB;
+    border: 1px solid rgba(230, 100, 169, 55%);
+}
+QPushButton#btn_speed:pressed,
+QPushButton#btn_subtitle:pressed {
+    background: rgba(232, 114, 177, 12%);
+}
+QPushButton#btn_subtitle:checked {
+    color: #3D192B;
+    background: rgba(232, 114, 177, 28%);
+    border: 1px solid rgba(232, 114, 177, 65%);
+}
+QPushButton#btn_speed::menu-indicator {
+    image: none;
+    width: 0px;
+}
+QMenu::item:checked {
+    background: rgba(232, 114, 177, 18%);
+    color: #3D192B;
+    font-weight: 600;
+}
+
+QDialog#ScheduleDownloadDialog QDateTimeEdit {
+    background: rgba(252, 250, 251, 92%);
+    border: 1px solid rgba(217, 133, 178, 28%);
+    border-radius: 8px;
+    padding: 4px 8px;
+    min-height: 28px;
+    color: #482838;
+    selection-background-color: rgba(232, 114, 177, 30%);
+    selection-color: #301824;
+}
+QDialog#ScheduleDownloadDialog QDateTimeEdit:focus {
+    background: #FCFAFB;
+    border: 1px solid rgba(232, 114, 177, 65%);
+}
+QDialog#ScheduleDownloadDialog QDateTimeEdit::drop-down {
+    border: none;
+    width: 24px;
+}
+QDialog#ScheduleDownloadDialog QDateTimeEdit::up-button,
+QDialog#ScheduleDownloadDialog QDateTimeEdit::down-button {
+    width: 0px;
+    border: none;
+}
