@@ -109,9 +109,11 @@ vec4 glassSilk(vec2 p, float baseY, float slope, float amp, float phase,
              + amp * sin(xn * freq + phase + uTime * 0.28)
              + amp * 0.28 * sin(xn * freq * 2.07 - phase * 1.30 + uTime * 0.16);
     // 带子沿走向收放：从宽变窄再张开，才像一条被风带的绸子而不是一块帆布
-    float hw = halfW * (0.58 + 0.42 * sin(xn * 1.55 + phase * 1.30 + uTime * 0.18))
+    // 明亮主题底色接近白色，同样宽度的半透明带子会叠成一大片灰板，因此收窄。
+    float lightK = mix(1.0, 0.70, uLightTheme);
+    float hw = halfW * lightK * (0.58 + 0.42 * sin(xn * 1.55 + phase * 1.30 + uTime * 0.18))
              * (0.92 + 0.16 * uEnergy);
-    hw = max(hw, halfW * 0.18);
+    hw = max(hw, halfW * 0.18 * lightK);
 
     float d = (p.y - cy) / hw;
     float ad = abs(d);
@@ -133,7 +135,9 @@ vec4 glassSilk(vec2 p, float baseY, float slope, float amp, float phase,
     float shade = smoothstep(0.30, 1.0, d);
 
     vec3 hi = mix(vec3(1.0), uOrbRim, 0.35 * uLightTheme);
-    vec3 base = mix(vec3(1.0), tint, 0.80);
+    // 深色主题：乳白为主、只带一点主题色；明亮主题：直接用主题色并提饱和，
+    // 半透玻璃在白底上本来就会变淡，颜色不够纯就只剩一块灰。
+    vec3 base = mix(vec3(0.62) + 0.38 * tint, tint * 1.15, uLightTheme);
 
     // 声球当光源：离球越近的绸带越亮、越透出本色，远处淡出，
     // 这样三条带子才有统一的入射光方向，而不是三条平铺的灰纱。
@@ -141,12 +145,16 @@ vec4 glassSilk(vec2 p, float baseY, float slope, float amp, float phase,
     float lightFall = exp(-max(0.0, dl - 0.55) * 0.38);
     float lit = 0.22 + 0.78 * lightFall;
 
-    vec3 c = base * (0.42 + 0.30 * face) * (0.55 + 0.55 * lit);
+    float faceK = mix(0.42 + 0.30 * face, 0.56 + 0.34 * face, uLightTheme);
+    vec3 c = base * faceK * (0.55 + 0.55 * lit);
     c += hi * spec * 0.45 * (0.50 + 0.50 * lit);
-    c *= 1.0 - 0.50 * shade;
+    c *= 1.0 - mix(0.50, 0.34, uLightTheme) * shade;
     c = mix(c, hi, line * 0.85);
+    // 提饱和：把颜色从自身灰度里拉开，避免白底上糊成一片中性灰
+    c = mix(vec3(dot(c, vec3(0.299, 0.587, 0.114))), c, mix(1.0, 1.35, uLightTheme));
 
-    float a = mask * alphaScale * (body * (0.30 + 0.30 * lit) + line * 0.55 + spec * 0.10);
+    float a = mask * alphaScale * mix(1.0, 0.78, uLightTheme)
+            * (body * (0.30 + 0.30 * lit) + line * 0.55 + spec * 0.10);
     // 极淡的虹彩，只落在边线上，避免变成霓虹灯管
     float irid = xn * 2.2 + d * 1.1 + uTime * 0.20 + phase;
     c += hi * vec3(0.5 + 0.5 * sin(irid),
