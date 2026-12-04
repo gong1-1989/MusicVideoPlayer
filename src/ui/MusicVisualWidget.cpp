@@ -146,9 +146,9 @@ SilkPalette silkPaletteFor(const QString &themeId, bool lightTheme)
 {
     if (themeId == QLatin1String("blue")) {
         return {QColor(10, 45, 66), QColor(38, 104, 145), QColor(176, 238, 255),
-                QColor(74, 224, 224), QColor(225, 249, 255), QColor(32, 101, 138),
-                QColor(56, 162, 194), QColor(128, 233, 244), QColor(232, 251, 255),
-                QColor(45, 133, 168), QColor(41, 123, 154)};
+                QColor(74, 224, 224), QColor(225, 249, 255), QColor(74, 58, 150),
+                QColor(24, 116, 158), QColor(158, 240, 250), QColor(240, 252, 255),
+                QColor(28, 100, 150), QColor(41, 123, 154)};
     }
     if (themeId == QLatin1String("light")) {
         return {QColor(34, 24, 72), QColor(92, 70, 168), QColor(255, 184, 229),
