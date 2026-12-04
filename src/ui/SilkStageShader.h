@@ -44,6 +44,10 @@ uniform vec3 uHorizon;
 
 uniform sampler2D uCover;
 
+// 绸带体材质开关：1 = 云雾体（噪声浓淡 + 外溢淡雾），0 = 横截面明暗的实体带。
+// 仅用于本机对比预览，定稿后删掉此开关并保留选中的分支。
+#define SILK_MIST 1
+
 /// 高斯核；等价于 exp(-pow(x, 2.0))，但对负数安全。
 float gauss(float x)
 {
@@ -135,9 +139,9 @@ vec4 glassSilk(vec2 p, float baseY, float slope, float amp, float phase,
     float shade = smoothstep(0.30, 1.0, d);
 
     vec3 hi = mix(vec3(1.0), uOrbRim, 0.35 * uLightTheme);
-    // 深色主题：乳白为主、只带一点主题色；明亮主题：直接用主题色并提饱和，
-    // 半透玻璃在白底上本来就会变淡，颜色不够纯就只剩一块灰。
-    vec3 base = mix(vec3(0.62) + 0.38 * tint, tint * 1.15, uLightTheme);
+    // 深色主题：乳白为主、只带一点主题色；明亮主题：直接用主题色，
+    // 半透玻璃在白底上本来就会变淡，混太多白就只剩一块灰。
+    vec3 base = mix(vec3(0.62) + 0.38 * tint, tint * 1.05, uLightTheme);
 
     // 声球当光源：离球越近的绸带越亮、越透出本色，远处淡出，
     // 这样三条带子才有统一的入射光方向，而不是三条平铺的灰纱。
@@ -145,16 +149,42 @@ vec4 glassSilk(vec2 p, float baseY, float slope, float amp, float phase,
     float lightFall = exp(-max(0.0, dl - 0.55) * 0.38);
     float lit = 0.22 + 0.78 * lightFall;
 
+    vec3 c;
+    float a;
+#if SILK_MIST
+    // 云雾体：两层值噪声叠出细密的浓淡纹理，只取两次噪声而不是完整 fbm，
+    // 三条带子 × 4K 分辨率下这一层的开销仍然可控。
+    // 噪声要顺着绸子走向拉长、横跨带子拉密：这样读到的是几条流动的纱纹。
+    // 再叠一层低频的浓淡，让纱纹之间还有浓淡起伏，不至于变成一把平行细线。
+    float streak = 0.60 * noise21(vec2(xn * 2.20 + phase * 1.70 + uTime * 0.055, d * 8.60))
+                 + 0.40 * noise21(vec2(xn * 5.10 - phase * 0.90 - uTime * 0.100, d * 17.5 + 3.70));
+    float haze = noise21(vec2(xn * 1.30 + phase * 0.60 + uTime * 0.030, d * 2.40 + 8.10));
+    float nz = 0.62 * streak + 0.38 * haze;
+    // 轮廓仍要读得出一条绸子：中轴最浓、贴边摊薄，外侧再加极淡的一层气晕
+    float fill = smoothstep(-0.6, 9.0, distPx);
+    float density = fill * (0.66 + 0.34 * nz);
+    float skirt = gauss((ad - 1.02) / 0.34) * 0.20 * (0.45 + 0.55 * nz);
+
+    c = base * (0.80 + 0.26 * nz) * (0.55 + 0.55 * lit);
+    c = mix(c, hi, line * 0.78);
+    c += hi * nz * nz * 0.10 * lit;
+    // 云雾是散光的，只提一点饱和，别做成彩色烟气
+    c = mix(vec3(dot(c, vec3(0.299, 0.587, 0.114))), c, mix(1.04, 1.30, uLightTheme));
+
+    a = mask * alphaScale * mix(1.0, 0.70, uLightTheme)
+      * (density * 0.82 + line * 0.44 + skirt * 0.26);
+#else
     float faceK = mix(0.42 + 0.30 * face, 0.56 + 0.34 * face, uLightTheme);
-    vec3 c = base * faceK * (0.55 + 0.55 * lit);
+    c = base * faceK * (0.55 + 0.55 * lit);
     c += hi * spec * 0.45 * (0.50 + 0.50 * lit);
     c *= 1.0 - mix(0.50, 0.34, uLightTheme) * shade;
     c = mix(c, hi, line * 0.85);
     // 提饱和：把颜色从自身灰度里拉开，避免白底上糊成一片中性灰
     c = mix(vec3(dot(c, vec3(0.299, 0.587, 0.114))), c, mix(1.0, 1.35, uLightTheme));
 
-    float a = mask * alphaScale * mix(1.0, 0.78, uLightTheme)
-            * (body * (0.30 + 0.30 * lit) + line * 0.55 + spec * 0.10);
+    a = mask * alphaScale * mix(1.0, 0.78, uLightTheme)
+      * (body * (0.30 + 0.30 * lit) + line * 0.55 + spec * 0.10);
+#endif
     // 极淡的虹彩，只落在边线上，避免变成霓虹灯管
     float irid = xn * 2.2 + d * 1.1 + uTime * 0.20 + phase;
     c += hi * vec3(0.5 + 0.5 * sin(irid),
