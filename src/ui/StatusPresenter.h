@@ -36,8 +36,7 @@ public:
     /// 主动清除错误，让进度/通知/底层状态重新显示。
     void clearError();
 
-    /// 当前实际显示的文字和级别，供回归测试核对优先级。
-    QString visibleText() const;
+    /// 当前实际显示的级别，供回归测试核对优先级。
     Level visibleLevel() const;
 
 private:

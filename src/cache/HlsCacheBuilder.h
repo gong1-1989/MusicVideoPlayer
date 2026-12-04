@@ -85,8 +85,6 @@ public:
     void resumeAfterDownload(const MediaItem &item, const QUrl &sourceUrl);
     /// 条目切换、删除或退出时丢弃“等待手动下载结束”的恢复现场。
     void cancelPausedForDownload();
-    /// 只丢弃指定条目的暂停现场；别的条目下载完成时不能误伤当前条目。
-    void cancelPausedForItem(const MediaItem &item);
     /// 用户主动取消（如删除条目）：中止任务并清掉未完成的分片/轨道。
     void cancel();
     /// 删除播放列表条目：中止并移除这个条目的未完成与最终正文。

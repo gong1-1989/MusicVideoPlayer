@@ -152,16 +152,6 @@ bool HlsCacheCoordinator::isActive(const QString &requestId) const
     return m_active && m_active->id == requestId;
 }
 
-QString HlsCacheCoordinator::activeRequestId() const
-{
-    return m_active ? m_active->id : QString();
-}
-
-int HlsCacheCoordinator::pendingRequestCount() const
-{
-    return m_pending.size();
-}
-
 /// @brief 把启动延后到事件循环，避免在构建器完成/失败信号栈里同步重入。
 void HlsCacheCoordinator::scheduleStart()
 {

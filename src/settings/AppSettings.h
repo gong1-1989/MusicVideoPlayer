@@ -133,7 +133,6 @@ void setUpdateAutoCheck(bool enabled);
 QString updateSkippedVersion();
 void setUpdateSkippedVersion(const QString &version);
 QString updateChannel();
-void setUpdateChannel(const QString &channel);
 
 // ---------------------------------------------------------------- 快捷键
 /// 快捷键按动作 id 保存。动作清单与默认值由 AppShortcuts 统一维护，

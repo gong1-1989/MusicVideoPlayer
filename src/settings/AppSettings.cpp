@@ -90,24 +90,50 @@ QString appConfigPath()
 QJsonObject loadAppConfig()
 {
     QFile file(appConfigPath());
-    if (!file.open(QIODevice::ReadOnly))
+    if (!file.exists())
         return {};
+    if (!file.open(QIODevice::ReadOnly)) {
+        MVP_LOG_WARNING(lcApp) << "配置文件无法读取，使用默认值：" << appConfigPath()
+                               << file.errorString();
+        return {};
+    }
     QJsonParseError error;
     const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &error);
-    if (error.error != QJsonParseError::NoError || !document.isObject())
+    if (error.error != QJsonParseError::NoError || !document.isObject()) {
+        // 配置损坏时不能让用户只看到“下载目录被重置”却查不到原因；保留原
+        // 文件不动，下次保存会以当前内存值覆盖它。
+        MVP_LOG_WARNING(lcApp) << "配置文件解析失败，使用默认值：" << appConfigPath()
+                               << error.errorString();
         return {};
+    }
     return document.object();
 }
 
 bool saveAppConfig(const QJsonObject &root)
 {
-    if (!QDir().mkpath(StoragePaths::dataDir()))
+    if (!QDir().mkpath(StoragePaths::dataDir())) {
+        MVP_LOG_WARNING(lcApp) << "无法创建配置目录：" << StoragePaths::dataDir();
         return false;
+    }
     QSaveFile file(appConfigPath());
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        MVP_LOG_WARNING(lcApp) << "配置文件无法写入：" << appConfigPath()
+                               << file.errorString();
         return false;
-    file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
-    return file.commit();
+    }
+    const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Indented);
+    if (file.write(payload) != payload.size()) {
+        // 短写必须 cancel，避免 commit 把截断的 JSON 当成有效配置落盘。
+        file.cancelWriting();
+        MVP_LOG_WARNING(lcApp) << "配置文件写入不完整，已取消提交：" << appConfigPath();
+        return false;
+    }
+    if (!file.commit()) {
+        MVP_LOG_WARNING(lcApp) << "配置文件提交失败：" << appConfigPath()
+                               << file.errorString();
+        return false;
+    }
+    return true;
 }
 
 /// 首次升级时把旧注册表里的下载目录搬到 app.json，成功后删除旧键。
@@ -652,11 +678,6 @@ QString updateChannel()
             .toString()
             .trimmed();
     return channel.isEmpty() ? QStringLiteral("stable") : channel;
-}
-
-void setUpdateChannel(const QString &channel)
-{
-    settings().setValue(QLatin1String(kUpdateChannel), channel.trimmed());
 }
 
 /// @brief 读取最近一次文件选择目录。

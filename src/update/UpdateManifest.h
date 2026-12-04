@@ -42,10 +42,6 @@ struct UpdateManifest
     /// 官方包地址 + 清单内镜像，按出现顺序去重。
     QList<QUrl> downloadUrls() const;
 
-    /// 判断另一份清单是否描述同一个发布：版本、包大小和 SHA-256 必须完全一致。
-    /// 官方备份清单只有通过这项校验，才能提供安装包下载地址。
-    bool sameReleaseAs(const UpdateManifest &other) const;
-
     /// 把 "v1.0.0" / "1.0" 统一成 QVersionNumber；只接受 1~3 段数字。
     static bool parseVersion(const QString &text, QVersionNumber *version,
                              QString *error = nullptr);

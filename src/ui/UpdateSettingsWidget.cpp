@@ -524,6 +524,16 @@ void UpdateSettingsWidget::clearUpdateCache()
                              tr("更新包正在下载，完成或取消后再清理缓存。"));
         return;
     }
+    if (UpdateCache::hasInterruptedUpdate()) {
+        // 与 UpdateCache::clearAll() 的守卫保持一致，先给用户解释原因，
+        // 而不是让 clearAll 静默返回 0 后弹“已释放 0 B”。
+        MVP_LOG_WARNING(lcUpdateSettingsWidget) << "存在未完成更新，拒绝清理更新缓存";
+        QMessageBox::warning(
+            this, tr("存在未完成更新"),
+            tr("上次更新尚未收尾，回退备份和任务文件需要保留。"
+               "请先重启程序完成恢复，再清理更新缓存。"));
+        return;
+    }
 
     const qint64 occupied = UpdateCache::bytes();
     if (occupied <= 0) {

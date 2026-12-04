@@ -68,8 +68,18 @@ qint64 bytes()
     return total;
 }
 
+bool hasInterruptedUpdate()
+{
+    return QFileInfo::exists(QDir(updateDir()).filePath(QStringLiteral("inprogress.txt")));
+}
+
 qint64 clearAll()
 {
+    if (hasInterruptedUpdate()) {
+        // 半安装状态下 backup/ 与 job.txt 是回滚依据，不能当普通缓存清掉。
+        MVP_LOG_WARNING(lcUpdateCache) << "检测到未完成更新，拒绝清空更新缓存";
+        return 0;
+    }
     const qint64 before = bytes();
     MVP_LOG_INFO(lcUpdateCache) << "开始清空更新缓存" << before;
     QDir root(updateDir());
@@ -114,6 +124,8 @@ qint64 clearAll()
 
 int removeObsoleteVersions(const QString &currentVersion)
 {
+    if (hasInterruptedUpdate())
+        return 0;
     QDir root(updateDir());
     if (!root.exists())
         return 0;
@@ -136,6 +148,8 @@ int removeObsoleteVersions(const QString &currentVersion)
 
 int pruneBackups(int keep)
 {
+    if (hasInterruptedUpdate())
+        return 0;
     QDir backupDir(QDir(updateDir()).filePath(QStringLiteral("backup")));
     if (!backupDir.exists())
         return 0;
@@ -164,6 +178,8 @@ int pruneBackups(int keep)
 
 int removeStaleFiles()
 {
+    if (hasInterruptedUpdate())
+        return 0;
     QDir root(updateDir());
     if (!root.exists())
         return 0;

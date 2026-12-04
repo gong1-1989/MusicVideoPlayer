@@ -9,8 +9,13 @@ namespace UpdateCache {
 /// @brief 统计 Data/update 当前占用字节数。
 qint64 bytes();
 
+/// @brief 是否存在更新助手留下的 inprogress.txt（说明上次安装未收尾）。
+/// @note 该标记存在时，回退备份和 job.txt 是恢复半安装状态的唯一依据，
+///       所有清理入口都必须跳过，不能按普通缓存删除。
+bool hasInterruptedUpdate();
+
 /// @brief 清空更新缓存：删除所有版本包目录、全部回退备份、job.txt 和更新日志。
-/// @return 实际释放的字节数。
+/// @return 实际释放的字节数；存在未完成更新标记时返回 0，不删除任何文件。
 /// @note 保留更新助手副本、recover 副本和 inprogress.txt，避免影响正在进行/待恢复的更新。
 qint64 clearAll();
 

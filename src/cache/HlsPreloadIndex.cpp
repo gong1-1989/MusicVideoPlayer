@@ -84,24 +84,34 @@ void HlsPreloadIndex::openJournal(const QString &path)
         return;
 
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly))
+    if (!file.open(QIODevice::ReadOnly)) {
+        // 索引文件不存在是正常情况；存在却打不开才是磁盘/权限异常。
+        if (QFileInfo::exists(path))
+            MVP_LOG_WARNING(lcPreloadIndex) << "HLS 预加载索引无法读取：" << path
+                                             << file.errorString();
         return;
+    }
+    int malformed = 0;
     while (!file.atEnd()) {
         const QByteArray line = file.readLine().trimmed();
         if (line.isEmpty())
             continue;
         QJsonParseError error;
         const QJsonDocument document = QJsonDocument::fromJson(line, &error);
-        if (error.error != QJsonParseError::NoError || !document.isObject())
+        if (error.error != QJsonParseError::NoError || !document.isObject()) {
+            ++malformed;
             continue;
+        }
         const QJsonObject object = document.object();
         const QString identity = object.value(QStringLiteral("i")).toString();
         const QString url = object.value(QStringLiteral("u")).toString();
         const QString filePath = object.value(QStringLiteral("p")).toString();
         const qint64 offset = object.value(QStringLiteral("o")).toVariant().toLongLong();
         const qint64 size = object.value(QStringLiteral("s")).toVariant().toLongLong();
-        if (identity.isEmpty() || url.isEmpty() || filePath.isEmpty() || offset < 0 || size <= 0)
+        if (identity.isEmpty() || url.isEmpty() || filePath.isEmpty() || offset < 0 || size <= 0) {
+            ++malformed;
             continue;
+        }
         HlsPreloadSlice slice;
         slice.filePath = filePath;
         slice.offset = offset;
@@ -115,6 +125,11 @@ void HlsPreloadIndex::openJournal(const QString &path)
         slice.range = normalizeRange(range);
         if (parsed.isValid())
             m_slices.insert(keyFor(identity, parsed, range), slice);
+    }
+    if (malformed > 0) {
+        // 单行损坏不应阻塞其余索引，但必须让诊断日志知道有截断/损坏。
+        MVP_LOG_WARNING(lcPreloadIndex) << "HLS 预加载索引存在损坏行，已跳过"
+                                        << malformed << "行：" << path;
     }
 }
 
@@ -145,11 +160,21 @@ void HlsPreloadIndex::recordMany(const QString &identity, const QList<HlsPreload
     if (payload.isEmpty() || m_journalPath.isEmpty())
         return;
 
-    QDir().mkpath(QFileInfo(m_journalPath).absolutePath());
-    QFile file(m_journalPath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text))
+    const QString parent = QFileInfo(m_journalPath).absolutePath();
+    if (!QDir().mkpath(parent)) {
+        // 没有索引目录只影响下次续播命中，不能丢已下载分片，但必须可诊断。
+        MVP_LOG_WARNING(lcPreloadIndex) << "HLS 预加载索引目录创建失败：" << parent;
         return;
-    file.write(payload);
+    }
+    QFile file(m_journalPath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+        MVP_LOG_WARNING(lcPreloadIndex) << "HLS 预加载索引无法追加：" << m_journalPath
+                                        << file.errorString();
+        return;
+    }
+    if (file.write(payload) != payload.size()) {
+        MVP_LOG_WARNING(lcPreloadIndex) << "HLS 预加载索引追加不完整：" << m_journalPath;
+    }
 }
 
 void HlsPreloadIndex::clearTrack(const QString &targetPath)
@@ -174,11 +199,18 @@ void HlsPreloadIndex::clearTrack(const QString &targetPath)
 
     // 日志是视频/音轨共用的；重写时只删除目标轨道的行，另一条轨道仍可续用。
     QFile source(m_journalPath);
-    if (!source.open(QIODevice::ReadOnly))
+    if (!source.open(QIODevice::ReadOnly)) {
+        if (QFileInfo::exists(m_journalPath))
+            MVP_LOG_WARNING(lcPreloadIndex) << "清理 HLS 预加载索引时无法读取原文件："
+                                             << m_journalPath << source.errorString();
         return;
+    }
     QSaveFile target(m_journalPath);
-    if (!target.open(QIODevice::WriteOnly | QIODevice::Text))
+    if (!target.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        MVP_LOG_WARNING(lcPreloadIndex) << "清理 HLS 预加载索引时无法写入：" << m_journalPath
+                                        << target.errorString();
         return;
+    }
     while (!source.atEnd()) {
         const QByteArray line = source.readLine();
         const QJsonDocument document = QJsonDocument::fromJson(line.trimmed());
@@ -187,7 +219,13 @@ void HlsPreloadIndex::clearTrack(const QString &targetPath)
             if (path == base || path == partial)
                 continue;
         }
-        target.write(line);
+        if (target.write(line) != line.size()) {
+            // 重写短写必须放弃提交，保留原索引；否则会把另一条轨道也截断。
+            target.cancelWriting();
+            MVP_LOG_WARNING(lcPreloadIndex) << "重写 HLS 预加载索引不完整，已取消提交："
+                                             << m_journalPath;
+            return;
+        }
     }
     source.close();
     if (!target.commit())

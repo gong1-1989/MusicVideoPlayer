@@ -903,8 +903,14 @@ bool rollback(const std::wstring &target, const std::wstring &backupDir,
         if (!line.empty() && line.back() == '\r')
             line.pop_back();
         const size_t tab = line.find('\t');
-        if (tab == std::string::npos)
-            continue;
+        if (tab == std::string::npos) {
+            // 备份清单损坏时不能跳过该行继续“成功”回滚：跳过会让部分
+            // 文件留在新版本、部分留在旧版本，最后还删掉恢复标记。
+            if (error != nullptr)
+                *error = L"备份清单行格式错误";
+            ok = false;
+            break;
+        }
         const std::string kind = line.substr(0, tab);
         std::wstring relative;
         if (!isSafeRelative(utf8ToWide(line.substr(tab + 1)), &relative, error)) {
@@ -927,12 +933,25 @@ bool rollback(const std::wstring &target, const std::wstring &backupDir,
                 ok = false;
                 break;
             }
+        } else {
+            if (error != nullptr)
+                *error = L"备份清单包含未知条目类型：" + utf8ToWide(kind);
+            ok = false;
+            break;
         }
     }
     if (!ok)
         return false;
 
-    DeleteFileW(pathJoin(target, L"Data\\update\\inprogress.txt").c_str());
+    const std::wstring marker = pathJoin(target, L"Data\\update\\inprogress.txt");
+    SetFileAttributesW(marker.c_str(), FILE_ATTRIBUTE_NORMAL);
+    if (!DeleteFileW(marker.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) {
+        // 回滚已经完成，但标记删不掉会导致下次启动再次回滚；必须把失败
+        // 传回主程序，让启动清理继续保留备份而不是误判为已收尾。
+        if (error != nullptr)
+            *error = L"回滚完成但无法删除更新标记：" + marker;
+        return false;
+    }
     return true;
 }
 
@@ -1167,7 +1186,14 @@ bool runUpdate(const Job &job, std::wstring *error)
     }
 
     reportProgress(L"清理临时文件", 96);
-    DeleteFileW(marker.c_str());
+    SetFileAttributesW(marker.c_str(), FILE_ATTRIBUTE_NORMAL);
+    if (!DeleteFileW(marker.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) {
+        // 标记删不掉就不能先把 backup 和 job.txt 清掉：否则下次启动会
+        // 看到标记却没有回滚材料，更新状态再也无法判定。
+        if (error != nullptr)
+            *error = L"程序文件已替换，但无法删除更新标记：" + marker;
+        return false;
+    }
     fs::remove_all(fs::path(staging), ec);
     // 安装成功后不再需要下载包，也不再保留回退备份；失败回滚已在前面处理。
     // 这里失败不影响更新结果，只写日志，避免 100 MB 级包和备份越积越多。
@@ -1199,8 +1225,10 @@ bool recover(const std::wstring &target, DWORD waitPid, std::wstring *error)
         return false;
     const std::wstring backupDir = trim(utf8ToWide(bytes));
     const std::wstring normalized = fs::path(backupDir).lexically_normal().wstring();
-    const std::wstring prefix = toLower(pathJoin(target, L"Data\\update\\backup"));
-    if (toLower(normalized).find(prefix) != 0) {
+    const std::wstring backupRoot = pathJoin(target, L"Data\\update\\backup");
+    // 必须按“完整目录边界”判断，不能只比字符串前缀：`backup-evil` 也能
+    // 通过 find(prefix)==0，随后 rollback 会读取其中的伪造 backup.txt。
+    if (!isPathInside(normalized, backupRoot)) {
         if (error != nullptr)
             *error = L"恢复标记中的备份目录不在 Data/update/backup 下";
         return false;

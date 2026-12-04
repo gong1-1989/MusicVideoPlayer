@@ -56,7 +56,10 @@ MarqueeDelegate::MarqueeDelegate(QAbstractItemView *view)
     Q_ASSERT(m_view != nullptr);
 
     m_timer.setInterval(40);
-    QObject::connect(&m_timer, &QTimer::timeout, m_view->viewport(), [this] { advance(); });
+    // 上下文对象必须是委托本身：委托被 setItemDelegate 替换并析构时，连接
+    // 会随 this 一起断开，不能留下“viewport 还活着、lambda 里的 this 已释放”
+    // 的悬空回调。
+    QObject::connect(&m_timer, &QTimer::timeout, this, [this] { advance(); });
     m_timer.start();
 
     m_view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);

@@ -98,6 +98,13 @@ bool recoverInterruptedUpdate()
 /// 失败只写警告，不阻塞启动。
 void cleanupUpdateCacheOnStartup()
 {
+    // 恢复失败（例如 mvp_updater.exe 缺失）时标记会留在磁盘上；此时
+    // backup/ 和 job.txt 是下一次恢复的唯一依据，启动清理绝不能把它们
+    // 当成普通缓存删掉，否则半安装目录将永久无法回滚。
+    if (UpdateCache::hasInterruptedUpdate()) {
+        MVP_LOG_WARNING(lcApp) << "检测到未完成更新，跳过启动更新缓存清理";
+        return;
+    }
     const QString currentVersion = QCoreApplication::applicationVersion();
     const int versions = UpdateCache::removeObsoleteVersions(currentVersion);
     const int backups = UpdateCache::pruneBackups(0);

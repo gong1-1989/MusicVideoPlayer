@@ -34,8 +34,15 @@ QString filePath()
 QJsonObject loadRoot()
 {
     QFile file(filePath());
-    if (!file.exists() || !file.open(QIODevice::ReadOnly))
+    if (!file.exists())
         return {};
+    if (!file.open(QIODevice::ReadOnly)) {
+        // 文件存在但读不了，说明权限/占用或磁盘异常；不能和“还没记录过”
+        // 混为一谈，否则用户线路数据丢失时日志里没有任何线索。
+        MVP_LOG_WARNING(lcLineCenter) << "线路记录无法读取" << filePath()
+                                      << file.errorString();
+        return {};
+    }
 
     QJsonParseError error{};
     const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &error);
@@ -58,7 +65,13 @@ bool saveRoot(const QJsonObject &root)
         MVP_LOG_WARNING(lcLineCenter) << "线路记录无法写入" << file.errorString();
         return false;
     }
-    file.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+    const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Compact);
+    if (file.write(payload) != payload.size()) {
+        // 与缓存旁车一致：短写立即取消，避免提交截断的 JSON。
+        file.cancelWriting();
+        MVP_LOG_WARNING(lcLineCenter) << "线路记录写入不完整，已取消提交";
+        return false;
+    }
     if (!file.commit()) {
         MVP_LOG_WARNING(lcLineCenter) << "线路记录提交失败" << file.errorString();
         return false;

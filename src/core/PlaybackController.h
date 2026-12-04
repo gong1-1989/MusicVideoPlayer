@@ -98,14 +98,10 @@ public:
     /// 纯函数供 UI 与测试复用；总时长未知时原样返回基准位置。
     static qint64 steppedSeekTarget(qint64 position, qint64 duration, qint64 deltaMs);
 
-    /// 当前媒体是否带字幕轨；下载得到的 MP4 软字幕会走这里。
-    bool hasSubtitleTracks() const;
+    /// 当前媒体字幕轨数量；下载得到的 MP4 软字幕会走这里。
     int subtitleTrackCount() const;
     /// 字幕总开关。关闭时记录当前轨，重新打开优先恢复中文/首条字幕。
-    bool subtitlesEnabled() const { return m_subtitlesEnabled; }
     void setSubtitlesEnabled(bool enabled);
-    /// 选择具体字幕轨；-1 表示关闭。越界时忽略。
-    void setSubtitleTrack(int index);
 
     qint64 position() const;
     qint64 duration() const;

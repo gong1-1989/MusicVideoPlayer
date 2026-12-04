@@ -888,11 +888,6 @@ void PlaybackController::setVolumePercent(int percent)
     emit volumePercentChanged(m_volume);
 }
 
-bool PlaybackController::hasSubtitleTracks() const
-{
-    return !m_player->subtitleTracks().isEmpty();
-}
-
 int PlaybackController::subtitleTrackCount() const
 {
     return m_player->subtitleTracks().size();
@@ -955,21 +950,6 @@ void PlaybackController::setSubtitlesEnabled(bool enabled)
             m_player->setActiveSubtitleTrack(track);
     }
     emit subtitleAvailabilityChanged(count > 0, count);
-}
-
-void PlaybackController::setSubtitleTrack(int index)
-{
-    if (index < 0) {
-        setSubtitlesEnabled(false);
-        return;
-    }
-    const int count = m_player->subtitleTracks().size();
-    if (index >= count)
-        return;
-    m_subtitlesEnabled = true;
-    m_lastSubtitleTrack = index;
-    m_player->setActiveSubtitleTrack(index);
-    emit subtitleAvailabilityChanged(true, count);
 }
 
 qreal PlaybackController::playbackRate() const

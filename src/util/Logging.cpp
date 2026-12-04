@@ -377,11 +377,6 @@ QString formatRecord(const Record &record)
     return line;
 }
 
-QString currentThreadName()
-{
-    return normalizedThreadName();
-}
-
 bool enabled(Level level, const QLoggingCategory &category)
 {
     if (static_cast<int>(level) < g_minimumLevel.load(std::memory_order_relaxed))

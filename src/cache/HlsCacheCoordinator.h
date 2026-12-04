@@ -77,8 +77,6 @@ public:
     void shutdown();
 
     bool isActive(const QString &requestId) const;
-    QString activeRequestId() const;
-    int pendingRequestCount() const;
 
 signals:
     void requestStarted(const QString &requestId, const MediaItem &item);

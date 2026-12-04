@@ -77,12 +77,6 @@ void StatusPresenter::clearError()
     clearErrorText();
 }
 
-/// @brief 当前实际显示文字。
-QString StatusPresenter::visibleText() const
-{
-    return m_label != nullptr ? m_label->text() : QString();
-}
-
 /// @brief 当前实际显示级别；用于核对优先级是否符合预期。
 StatusPresenter::Level StatusPresenter::visibleLevel() const
 {

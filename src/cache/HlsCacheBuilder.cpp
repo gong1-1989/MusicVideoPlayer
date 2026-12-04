@@ -1612,15 +1612,6 @@ void HlsCacheBuilder::cancelPausedForDownload()
     m_pausedSourceUrl = QUrl();
 }
 
-/// @brief 只丢弃指定条目的暂停现场，供“别的下载完成”通知使用。
-void HlsCacheBuilder::cancelPausedForItem(const MediaItem &item)
-{
-    if (m_pausedForDownload && item.isValid()
-        && mediaIdentity(m_pausedItem) == mediaIdentity(item)) {
-        cancelPausedForDownload();
-    }
-}
-
 /// @brief 只中止网络侧工作，不清 m_item；调用方负责日志与 resetSessionState()。
 /// @return 中止前是否存在下载任务、播放列表请求或转封装。
 bool HlsCacheBuilder::stopNetworkWork()

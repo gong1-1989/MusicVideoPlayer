@@ -38,6 +38,7 @@ void UpdateService::check(const QStringList &manifestUrls, const QString &curren
 
     // 没有任何有效地址时直接收口，不再进入异步链路。
     if (urls.isEmpty()) {
+        MVP_LOG_WARNING(lcUpdate) << "没有配置有效的更新源，拒绝检查更新";
         emit checkFinished(false, false, UpdateManifest(),
                            QStringLiteral("没有配置更新源"));
         return;
@@ -57,6 +58,9 @@ void UpdateService::tryNext(const QStringList &manifestUrls, const QString &curr
 {
     // 所有候选都失败：把每个地址的失败原因合并成一条，避免用户只看到最后一条。
     if (index >= manifestUrls.size()) {
+        // 聚合错误既回给界面，也写日志；否则用户只看到“全部不可用”，
+        // 无法判断是 DNS、证书还是清单格式问题。
+        MVP_LOG_WARNING(lcUpdate) << "所有更新源均失败：" << errors.join(QStringLiteral("；"));
         emit checkFinished(false, false, UpdateManifest(),
                            QStringLiteral("所有更新源均不可用：%1")
                                .arg(errors.join(QStringLiteral("；"))));
@@ -64,6 +68,7 @@ void UpdateService::tryNext(const QStringList &manifestUrls, const QString &curr
     }
 
     if (m_http == nullptr) {
+        MVP_LOG_WARNING(lcUpdate) << "更新检查失败：HTTP 客户端未初始化";
         emit checkFinished(false, false, UpdateManifest(),
                            QStringLiteral("HTTP 客户端未初始化"));
         return;
@@ -75,6 +80,9 @@ void UpdateService::tryNext(const QStringList &manifestUrls, const QString &curr
         QStringList nextErrors = errors;
         nextErrors.append(QStringLiteral("%1：更新清单地址必须是 HTTPS")
                               .arg(url.host().isEmpty() ? url.toString() : url.host()));
+        MVP_LOG_WARNING(lcUpdate) << "更新源被拒绝：非 HTTPS"
+                                 << (url.host().isEmpty() ? QStringLiteral("<无效地址>")
+                                                          : url.host());
         tryNext(manifestUrls, currentVersion, index + 1, nextErrors);
         return;
     }
@@ -104,6 +112,10 @@ void UpdateService::tryNext(const QStringList &manifestUrls, const QString &curr
                                     url](const QString &reason) {
                 if (guard.isNull() || generation != guard->m_generation)
                     return;
+                MVP_LOG_WARNING(lcUpdate) << "更新源尝试失败"
+                                         << (url.host().isEmpty() ? QStringLiteral("<无效地址>")
+                                                                  : url.host())
+                                         << reason;
                 QStringList nextErrors = errors;
                 nextErrors.append(QStringLiteral("%1：%2")
                                       .arg(url.host().isEmpty() ? url.toString()

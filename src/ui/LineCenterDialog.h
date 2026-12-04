@@ -56,7 +56,6 @@ private:
         LineCenterStore::LineState state;
     };
 
-    void rebuildRows();
     void updateRow(int row);
     void updateSummary();
     void updateButtons();

@@ -204,10 +204,3 @@ QList<QUrl> UpdateManifest::downloadUrls() const
     }
     return urls;
 }
-
-bool UpdateManifest::sameReleaseAs(const UpdateManifest &other) const
-{
-    return version == other.version
-        && package.size == other.package.size
-        && package.sha256 == other.package.sha256;
-}

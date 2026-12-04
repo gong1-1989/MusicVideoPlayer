@@ -47,9 +47,6 @@ QString sourceLocation(const QString &file, int line, const QString &function);
 /// 把一条记录格式化成最终文本；不含末尾换行。
 QString formatRecord(const Record &record);
 
-/// 当前线程中文名；主线程、流转线程、音频分析线程使用固定名称。
-QString currentThreadName();
-
 /// 全局最低级别与分类开关同时满足时返回 true。
 bool enabled(Level level, const QLoggingCategory &category);
 

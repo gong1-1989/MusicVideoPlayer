@@ -32,6 +32,7 @@
 #include "core/LineCenterStore.h"
 #include "settings/AppShortcuts.h"
 #include "stream/StreamProxy.h"
+#include "update/UpdateCache.h"
 #include "stream/HlsPlaylist.h"
 #include "stream/HlsSeekWindow.h"
 #include "stream/StreamCacheStore.h"
@@ -1036,6 +1037,7 @@ private slots:
     void preferredPlaybackUrlSelectsProgressive();
     void playbackCandidateUrlsKeepOriginalAsFallback();
     void lineCenterStorePersistsProbeAndLock();
+    void updateCacheKeepsRecoveryDataWhileInterrupted();
     void mediaItemValidity();
     void mediaIdentityUsesStableWebUrl();
     void dedupeItemsKeepsFirstOccurrence();
@@ -5908,6 +5910,53 @@ void CoreLogicTest::providerRegistryRegistersAndRejectsDuplicates()
     registry.clear();
     QVERIFY(registry.metadataProviderIds().isEmpty());
     QVERIFY(registry.subtitleProviderIds().isEmpty());
+}
+
+void CoreLogicTest::updateCacheKeepsRecoveryDataWhileInterrupted()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QByteArray oldDataDir = qgetenv("MVP_DATA_DIR");
+    const bool hadDataDir = qEnvironmentVariableIsSet("MVP_DATA_DIR");
+    struct EnvGuard
+    {
+        QByteArray oldValue;
+        bool had = false;
+        ~EnvGuard()
+        {
+            if (had)
+                qputenv("MVP_DATA_DIR", oldValue);
+            else
+                qunsetenv("MVP_DATA_DIR");
+        }
+    } guard{oldDataDir, hadDataDir};
+    qputenv("MVP_DATA_DIR", temp.path().toUtf8());
+
+    const QString updateDir = QDir(temp.path()).filePath(QStringLiteral("update"));
+    const QString backupDir =
+        QDir(updateDir).filePath(QStringLiteral("backup/1.0.0-20260101"));
+    QVERIFY(QDir().mkpath(backupDir));
+    const QString marker = QDir(updateDir).filePath(QStringLiteral("inprogress.txt"));
+    const QString job = QDir(updateDir).filePath(QStringLiteral("job.txt"));
+    const QString backupManifest = QDir(backupDir).filePath(QStringLiteral("backup.txt"));
+    for (const QString &path : {marker, job, backupManifest}) {
+        QFile file(path);
+        QVERIFY2(file.open(QIODevice::WriteOnly), qPrintable(path));
+        QVERIFY(file.write("x") == 1);
+    }
+
+    QVERIFY(UpdateCache::hasInterruptedUpdate());
+    // 半安装状态下 clearAll 必须整体拒绝，不能只跳过 inprogress.txt。
+    QCOMPARE(UpdateCache::clearAll(), qint64(0));
+    QVERIFY(QFileInfo::exists(marker));
+    QVERIFY(QFileInfo::exists(job));
+    QVERIFY(QFileInfo::exists(backupManifest));
+
+    QVERIFY(QFile::remove(marker));
+    QVERIFY(!UpdateCache::hasInterruptedUpdate());
+    QVERIFY(UpdateCache::clearAll() > 0);
+    QVERIFY(!QFileInfo::exists(job));
+    QVERIFY(!QFileInfo::exists(backupManifest));
 }
 
 QTEST_GUILESS_MAIN(CoreLogicTest)
