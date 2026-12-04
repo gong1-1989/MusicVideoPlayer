@@ -11,7 +11,7 @@
 - 下载队列、暂停续传、退出时保留进度、并发上限与单任务体积上限
 - HLS 下载完成后调用内置 FFmpeg 无损转 MP4
 - 搜索播放缓存：音乐单文件、影视目录，可直接转为下载
-- 深色 / 浅色主题、自定义图标、真实像素字号、全屏自动隐藏控制条
+- 深色 / 浅色 / 蓝色梦幻 / 粉色梦幻主题、自定义图标、真实像素字号、全屏自动隐藏控制条
 
 ## 环境
 
@@ -79,7 +79,7 @@ $env:PATH = 'D:\Qt\6.10.1\mingw_64\bin;' + $env:PATH
 - 播放键默认使用内置矢量图标，鼠标悬停显示文字说明；主题切换时图标按当前强调色重画。
 - 用户自定义图标：把 `prev / play / pause / stop / next / mode-list / mode-single / mode-random / fullscreen / settings / volume` 等同名文件（支持 svg/png/ico/jpg/jpeg/webp/bmp）放到程序目录 `resources/icons/` 即可覆盖内置图标。
 - 也可以用 `resources/ui-icons.json` 精确指定文件，相对路径按 exe 目录解析，例如 `{"play":"resources/icons/custom/play.png","pause":"resources/icons/custom/pause.png"}`。
-- 主题支持用户自定义：`resources/themes/` 下每对 `xxx.json + xxx.qss` 就是一个主题，JSON 写明 id、显示名、QSS 文件名和自绘控件颜色；新增主题重开设置页即可在下拉框里看到，改 `dark.qss`/`light.qss` 可直接覆盖内置主题。字段格式、颜色写法与 QSS 注意点在 `resources/README.md`。
+- 主题支持用户自定义：`resources/themes/` 下每对 `xxx.json + xxx.qss` 就是一个主题，JSON 写明 id、显示名、QSS 文件名和自绘控件颜色；新增主题重开设置页即可在下拉框里看到，改 `dark.qss`/`blue.qss`/`light.qss`/`pink.qss` 可直接覆盖内置主题。字段格式、颜色写法与 QSS 注意点在 `resources/README.md`。
 - 系统设置里的“字体大小”是真实像素字号：10/11/12/13/14/15/16/18/20 px，默认 13 px；配置文件允许 9–20 px。列表、设置页和音乐动感视图会一起调整。
 - 系统设置已改为分页：`基本设置`（外观、窗口）、`播放与布局`（布局、播放与搜索、下载目录、缓存清理、快捷键）、`搜索源管理`、`更新`（检查更新、下载进度、更新说明、缓存清理）、`系统信息`。设置页不再使用双列自适应排版。
 - 全屏窗口拥有自己的窗口级快捷键，和主窗共用同一套用户绑定；全屏时 `Space` 播放/暂停等快捷键仍可用，退出全屏后自动释放。
