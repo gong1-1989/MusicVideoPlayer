@@ -27,6 +27,8 @@ public:
 private:
     void buildUi();
     void reloadLog();
+    void populateLogChoices();
+    void loadLog(const QString &path, bool liveLog);
     void rebuildView();
     void followLog();
     void updateModuleChoices();
@@ -40,11 +42,15 @@ private:
     QJsonObject buildCacheSnapshot() const;
 
     PlaybackController *m_player = nullptr;
+    /// 本次进程正在写入的日志；与下拉框选中的历史日志区分，决定是否跟随。
+    QString m_liveLogPath;
     QString m_logPath;
+    bool m_liveSelected = true;
     qint64 m_offset = 0;
     QStringList m_lines;
 
     QPlainTextEdit *m_view = nullptr;
+    QComboBox *m_logChoice = nullptr;
     QComboBox *m_level = nullptr;
     QComboBox *m_module = nullptr;
     QLineEdit *m_keyword = nullptr;

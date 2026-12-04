@@ -126,6 +126,16 @@ void DiagnosticsDialog::buildUi()
     header->addWidget(closeButton);
     root->addLayout(header);
 
+    m_logChoice = new QComboBox(this);
+    // 日志名较长，用最小内容长度保证下拉框能完整显示“当前”标记而不是省略号。
+    m_logChoice->setMinimumContentsLength(44);
+    m_logChoice->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    auto *logRow = new QHBoxLayout;
+    logRow->setSpacing(8);
+    logRow->addWidget(new QLabel(tr("日志文件"), this));
+    logRow->addWidget(m_logChoice, 1);
+    root->addLayout(logRow);
+
     m_path = new QLabel(this);
     m_path->setWordWrap(true);
     m_path->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -172,6 +182,15 @@ void DiagnosticsDialog::buildUi()
     m_status->setWordWrap(true);
     root->addWidget(m_status);
 
+    connect(m_logChoice, &QComboBox::currentIndexChanged, this, [this] {
+        const QString path = m_logChoice->currentData().toString();
+        if (path.isEmpty())
+            return;
+        const bool live = !m_liveLogPath.isEmpty()
+                          && QFileInfo(path).absoluteFilePath()
+                                 == QFileInfo(m_liveLogPath).absoluteFilePath();
+        loadLog(path, live);
+    });
     connect(m_level, &QComboBox::currentIndexChanged, this,
             [this] { rebuildView(); });
     connect(m_module, &QComboBox::currentIndexChanged, this,
@@ -188,9 +207,60 @@ void DiagnosticsDialog::buildUi()
 
 void DiagnosticsDialog::reloadLog()
 {
-    m_logPath = Logging::currentLogPath();
+    m_liveLogPath = Logging::currentLogPath();
+    populateLogChoices();
+    loadLog(m_liveLogPath, true);
+}
+
+void DiagnosticsDialog::populateLogChoices()
+{
+    const QSignalBlocker blocker(m_logChoice);
+    m_logChoice->clear();
+
+    QStringList paths;
+    if (!m_liveLogPath.isEmpty())
+        paths.append(QFileInfo(m_liveLogPath).absoluteFilePath());
+
+    // 与日志保留策略使用同一目录和文件名范围，只列出本项目的会话日志。
+    if (!m_liveLogPath.isEmpty()) {
+        const QDir dir = QFileInfo(m_liveLogPath).absoluteDir();
+        const QFileInfoList entries = dir.entryInfoList(
+            QStringList() << QStringLiteral("MusicVideoPlayer*.log")
+                          << QStringLiteral("MusicVideoPlayer*.log.*"),
+            QDir::Files | QDir::NoSymLinks, QDir::Time);
+        for (const QFileInfo &entry : entries) {
+            const QString path = entry.absoluteFilePath();
+            if (!paths.contains(path))
+                paths.append(path);
+        }
+    }
+
+    const QString livePath = QFileInfo(m_liveLogPath).absoluteFilePath();
+    for (const QString &path : paths) {
+        const QFileInfo info(path);
+        QString text = info.fileName();
+        if (!livePath.isEmpty() && info.absoluteFilePath() == livePath)
+            text += tr("（当前）");
+        m_logChoice->addItem(text, info.absoluteFilePath());
+        m_logChoice->setItemData(m_logChoice->count() - 1, info.absoluteFilePath(),
+                                 Qt::ToolTipRole);
+    }
+    if (m_logChoice->count() > 0)
+        m_logChoice->setCurrentIndex(0);
+}
+
+void DiagnosticsDialog::loadLog(const QString &path, bool liveLog)
+{
+    m_logPath = path;
+    m_liveSelected = liveLog;
     m_offset = 0;
     m_lines.clear();
+
+    m_follow->setEnabled(liveLog);
+    m_follow->setToolTip(liveLog ? QString()
+                                 : tr("历史日志不会继续写入，已停止自动跟随"));
+    if (!liveLog)
+        m_follow->setChecked(false);
 
     if (m_logPath.isEmpty()) {
         m_path->setText(tr("日志文件尚未打开；当前进程可能未成功获取日志目录。"));
@@ -199,9 +269,12 @@ void DiagnosticsDialog::reloadLog()
         return;
     }
 
-    m_path->setText(tr("当前日志：%1").arg(m_logPath));
-    // 先让日志系统的缓冲落盘，否则面板可能看不到刚写下的最后几条。
-    Logging::flush();
+    m_path->setText(liveLog ? tr("当前日志：%1").arg(m_logPath)
+                            : tr("历史日志：%1").arg(m_logPath));
+    if (liveLog) {
+        // 先让日志系统的缓冲落盘，否则面板可能看不到刚写下的最后几条。
+        Logging::flush();
+    }
 
     QString error;
     if (!LogTail::readTail(m_logPath, kReadChunkBytes, kMaxViewLines, &m_lines, &m_offset,
@@ -266,7 +339,7 @@ void DiagnosticsDialog::rebuildView()
 
 void DiagnosticsDialog::followLog()
 {
-    if (!m_follow->isChecked() || m_logPath.isEmpty())
+    if (!m_liveSelected || !m_follow->isChecked() || m_logPath.isEmpty())
         return;
 
     QStringList newLines;
@@ -315,6 +388,8 @@ void DiagnosticsDialog::updateStatus(const QString &message)
                        .arg(printableBytes(size));
     if (!message.isEmpty())
         text = message + QStringLiteral(" · ") + text;
+    if (!m_liveSelected)
+        text += tr(" · 历史日志（不自动刷新）");
     m_status->setText(text);
 }
 
