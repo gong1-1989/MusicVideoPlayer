@@ -532,9 +532,27 @@ void MusicVisualWidget::renderSilkStageGL()
         }
         return count > 0 ? sum / count : 0.0f;
     };
-    program->setUniformValue("uLow", bandAverage(0, 9));
+    const float lowBand = bandAverage(0, 9);
+    program->setUniformValue("uLow", lowBand);
     program->setUniformValue("uMid", bandAverage(10, 29));
     program->setUniformValue("uHigh", bandAverage(30, kBandCount - 1));
+
+    // TDE 相位：用着色器时钟的帧增量除以周期来累积，不用 t/period 直接除。
+    // 直接除的后果是低频一变、period 一变，相位立刻整段跳走，播放到几分钟后
+    // 一点点低频波动就能让物质流瞬移半条弧；累积则与周期变化无关，永远连续。
+    {
+        const qreal now = m_phase;
+        qreal delta = now - m_tdeClock;
+        if (delta < 0.0 || delta > 1.0)   // 时钟每帧只走 0.055，异常值（重置）直接丢弃
+            delta = 0.0;
+        m_tdeClock = now;
+        m_lowSmooth += (lowBand - m_lowSmooth) * 0.06f;   // ≈ 0.5s 时间常数的低通
+        const float period = 14.0f - 4.0f * qBound(0.0f, m_lowSmooth, 1.0f);
+        m_tdePhase += float(delta) / period;
+        while (m_tdePhase >= 1.0f)
+            m_tdePhase -= 1.0f;
+    }
+    program->setUniformValue("uTdePhase", m_tdePhase);
 
     program->setUniformValue("uOrbCenter",
                              QVector2D(float(W * 0.70), float(H * 0.43)));

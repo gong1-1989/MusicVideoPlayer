@@ -28,6 +28,9 @@ uniform float uEnergy;
 uniform float uLow;
 uniform float uMid;
 uniform float uHigh;
+/// TDE 相位（0–1），由 CPU 逐帧累积。不能用 t/period：低频一变 period 就变，
+/// 相位会瞬间跳走，播放几分钟后一点低频波动就能让物质流瞬移大半条弧。
+uniform float uTdePhase;
 uniform float uLightTheme;
 uniform float uHasCover;
 uniform vec2  uOrbCenter;
@@ -560,16 +563,17 @@ vec4 blackHoleCore(vec2 p)
         pa = max(pa, halo * 0.85);
     }
 
-    // 潮汐瓦解：8～15 秒一次（低频越快周期越短）。物质流从外侧被拉长，
-    // 绕两圈卷下去，最后沉进视界。整段是屏幕近似，靠相位控制出场与消散。
+    // 潮汐瓦解：一个周期一次。相位由 CPU 累积（uTdePhase），不再在这里 t/period。
+    // 低频改控"这条流有多猛"：更粗、更亮、卷得更快，而不是"事件多久来一次"——
+    // 低频能量是连续起伏的，让它决定周期只会让节奏变成噪声。
     {
-        float period = mix(15.0, 8.0, clamp(uLow, 0.0, 1.0));
-        float ph = fract(t / period);
+        float lowK = clamp(uLow, 0.0, 1.0);
+        float ph = uTdePhase;
         float life = smoothstep(0.02, 0.16, ph) * (1.0 - smoothstep(0.72, 0.94, ph));
         float a01 = atan(g.y, g.x) / 6.28318 + 0.5;
-        float aLoc = fract(a01 - ph * 2.0);
+        float aLoc = fract(a01 - ph * (1.6 + 0.8 * lowK));
         float streamR = 1.90 - 1.20 * smoothstep(0.0, 0.55, aLoc);
-        float streamW = 0.085 * (1.0 - 0.50 * smoothstep(0.0, 0.55, aLoc));
+        float streamW = (0.070 + 0.026 * lowK) * (1.0 - 0.50 * smoothstep(0.0, 0.55, aLoc));
         float mask = smoothstep(0.00, 0.05, aLoc) * (1.0 - smoothstep(0.54, 0.68, aLoc));
         float stream = gauss((rad - streamR) / streamW) * mask;
         float clumpS = gauss((rad - streamR) / (streamW * 0.60))
@@ -578,7 +582,7 @@ vec4 blackHoleCore(vec2 p)
         float fraq = fbm(g * 2.4 + vec2(t * 0.18, -t * 0.12));
         float tde = clamp(0.35 + 0.55 * uLow + 0.30 * uEnergy, 0.0, 1.6);
         float sA = (stream * 0.85 + clumpS * 0.55) * (0.35 + 0.75 * fraq) * life * tde;
-        sA = clamp(sA, 0.0, 0.52);
+        sA = clamp(sA, 0.0, 0.38 + 0.16 * lowK);
         sA *= smoothstep(0.50, 0.66, rad);       // 卷到视界边上就被吃掉
         vec3 sCol = mix(uOrbCool, uOrbRim, 0.65);
         pcol = pcol * (1.0 - sA) + sCol * sA;

@@ -110,6 +110,13 @@ private:
     int m_lyricIndex = -1;
     int m_uiFontPx = 13;
     qreal m_phase = 0.0;
+    /// TDE 物质流的相位（0–1）。必须由 CPU 逐帧累积，不能在着色器里写 t/period：
+    /// 低频一变 period 就变，t/period 会瞬间跳一大段，播放越久跳得越狠，物质流会瞬移。
+    float m_tdePhase = 0.0f;
+    /// 上一次累加相位时用的着色器时钟，用来取帧增量。
+    qreal m_tdeClock = 0.0;
+    /// 低频的慢速平滑值：直接拿每帧的带均值去定周期会让周期抖成噪声。
+    float m_lowSmooth = 0.0f;
     /// 唱片/音符顺时针旋转角（度）；只在播放时递增，暂停时冻结在最后一帧。
     qreal m_discRotation = 0.0;
     int m_coverScaledRadius = 0;
