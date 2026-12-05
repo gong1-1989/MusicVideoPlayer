@@ -442,10 +442,15 @@ vec4 blackHoleCore(vec2 p)
     float rSpan = 2.40;               // 内缘到外缘的半径跨度（rs）
     if (uLightTheme > 0.5) {
         // 浅色主题的盘必须比背景"深"才能在白底上读出来；主题色本身是浅蓝/浅粉，
-        // 直接拿去画盘等于没画。压成暗紫红，只留最边缘的一圈亮（uOrbRim）
-        cHot = mix(cHot, vec3(0.38, 0.13, 0.36), 0.72);
-        cMid = mix(cMid, vec3(0.21, 0.06, 0.26), 0.78);
-        cOut = mix(cOut, vec3(0.17, 0.09, 0.30), 0.78);
+        // 直接拿去画盘等于没画。但也不能一律压成紫红——蓝主题的盘是紫红、粉主题
+        // 的盘也是紫红，就等于四套主题共用一颗球。改成从主题自己的深/中/暖三档派生：
+        // 蓝→石油蓝、轻→靛紫、粉→酒红，只保留"整体压深 + 边缘提亮"这个对比关系。
+        vec3 deepT = uOrbDeep;                        // 主题最暗的一档
+        vec3 midT  = mix(uOrbDeep, uOrbCore, 0.55);   // 主题中调
+        vec3 hotT  = mix(midT, uOrbWarm, 0.40);       // 主题暖调，做内缘和热斑
+        cHot = mix(cHot, hotT, 0.78);
+        cMid = mix(cMid, midT, 0.82);
+        cOut = mix(cOut, deepT, 0.82);
         diskGain = 1.42 * (0.92 + 0.26 * clamp(uEnergy, 0.0, 1.0));
     }
 
@@ -585,7 +590,9 @@ vec4 blackHoleCore(vec2 p)
         // 改成"紫墨"：中心近黑紫，靠边缘往玫瑰紫过渡，和白底之间有坡可以走
         vec2 gp = vec2(g.x, g.y / 0.62);
         float gr = length(gp);
-        vec3 ink = mix(vec3(0.045, 0.018, 0.080), vec3(0.185, 0.080, 0.250),
+        // 视界的"墨"同样从主题取：中心是主题最深色压暗 58%，往外过渡到主题深/中之间。
+        // 写死紫墨的话，蓝主题里是一颗紫球，粉主题里是一颗紫球——一眼就看出是贴上去的。
+        vec3 ink = mix(uOrbDeep * 0.42, mix(uOrbDeep, uOrbCore, 0.50),
                        smoothstep(0.55, 1.18, gr));
         pcol = mix(pcol, ink, 0.92 * shadowA);
         // 视界只让出 6% 的透：再透就退成一颗紫葡萄，黑洞的"空"就没了。
