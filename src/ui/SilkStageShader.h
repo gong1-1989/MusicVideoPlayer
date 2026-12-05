@@ -877,16 +877,23 @@ vec4 whaleStage(vec2 p)
     float sn = sin(tilt);
     q = vec2(q.x * cs + q.y * sn, -q.x * sn + q.y * cs);
 
-    // ---- 雾底：两次单层噪声，不复用 fbm，成本压在 12 次 hash 以内 ----
+    // ---- 雾底：三层单层噪声，明暗差必须拉大 ----
+    // 上一版雾只做到 ±20% 的起伏、颜色又贴着鲸体，屏幕上就是一整片均匀蓝，
+    // 鲸完全融进去。这里把雾拆成"大团块 + 中团块 + 细颗粒"，乘出 0.30–1.25 的
+    // 可见亮度差，鲸才有东西可衬。
     vec2 fp = vec2(p.x / H, p.y / H);
     float fogA = noise21(fp * vec2(1.65, 1.10) + vec2(uTime * 0.020, -uTime * 0.026));
     float fogB = noise21(fp * vec2(4.20, 2.80) - vec2(uTime * 0.034, 0.0));
-    float fog = fogA * 0.70 + fogB * 0.30;
-    vec3 fogDark = mix(uHorizon, uOrbDeep, 0.82) * (0.42 + 0.40 * fog);
-    vec3 fogLight = mix(uRibbonC, uHorizon, 0.60) * (0.86 + 0.26 * fog);
+    float fogC = noise21(fp * vec2(0.62, 0.50) + vec2(uTime * 0.010, uTime * 0.006));
+    float fog = fogA * 0.42 + fogB * 0.18 + fogC * 0.40;
+    float cloud = 0.30 + 0.95 * fog;
+    // 深色主题：雾压到很暗的深青，靠鲸的轮廓与背脊灯发亮
+    vec3 fogDark = mix(uOrbDeep, uHorizon, 0.20) * cloud * 0.62;
+    // 浅色主题：雾要亮，但同样要有团块，否则白底上什么都看不见
+    vec3 fogLight = mix(uHorizon, uRibbonC, 0.30) * (0.45 + 0.55 * fog);
     vec3 fogCol = mix(fogDark, fogLight, uLightTheme);
     // 上密下疏：画面上半压暗，才衬得住右边那只鲸
-    fogCol *= 0.78 + 0.30 * smoothstep(0.05, 1.05, fp.y);
+    fogCol *= 0.70 + 0.38 * smoothstep(0.05, 1.05, fp.y);
 
     float halo = gauss(length(vec2(q.x * 0.55, q.y * 1.45)) / 0.46);
 
@@ -894,14 +901,16 @@ vec4 whaleStage(vec2 p)
     float tailWag = 0.012 * uMidAtk * sin(uTime * 2.1);
     float d = whaleSdf(q, tailWag);
     float mask = 1.0 - smoothstep(-0.006, 0.004, d);
-    float rim = gauss(d / 0.011);
+    float rim = gauss(d / 0.010);
     float topEdge = 1.0 - smoothstep(-0.050, 0.035, q.y);
 
-    vec3 bodyDark = mix(uOrbDeep, uOrbCore, 0.26);
-    vec3 bodyLight = mix(uRibbonA, uOrbDeep, 0.66);
+    // 鲸体必须明显暗于雾：上一版 bodyCol 和雾同一个亮度区间，剪影直接消失。
+    // 深色主题走"近乎黑蓝"，浅色主题走"深灰紫"，都与雾拉开一档以上。
+    vec3 bodyDark = mix(uOrbDeep, uOrbCore, 0.10) * 0.34;
+    vec3 bodyLight = mix(uRibbonA, uOrbDeep, 0.78) * 0.62;
     vec3 bodyCol = mix(bodyDark, bodyLight, uLightTheme);
     // 背亮腹暗：远处的鲸只剩一层上明下暗的体块，再亮就成实体贴图了
-    bodyCol *= 0.50 + 0.40 * clamp((0.052 - q.y) / 0.130, 0.0, 1.0);
+    bodyCol *= 0.62 + 0.38 * clamp((0.052 - q.y) / 0.130, 0.0, 1.0);
 
     // 肋骨：只在下腹，几条极淡的横向示意线，安静时几乎看不见
     float ribPhase = fract(q.x * 8.0 + 0.5);
@@ -917,7 +926,7 @@ vec4 whaleStage(vec2 p)
         float t = (float(i) + 0.5) / 14.0;
         float sx = mix(0.300, -0.300, t);
         float sy = -0.056 - 0.010 * sin(t * 3.0);
-        float dd = length(vec2(q.x - sx, (q.y - sy) * 2.3)) / 0.017;
+        float dd = length(vec2(q.x - sx, (q.y - sy) * 2.3)) / 0.020;
         float flick = 0.78 + 0.22 * sin(uTime * 2.2 + float(i) * 2.1);
         // 跑光：一道窄带沿背线推进，越到头部（高频越密）越快，见 uFlowPhase
         float flow = gauss((t - uFlowPhase) / 0.085);
@@ -943,19 +952,27 @@ vec4 whaleStage(vec2 p)
     col += mix(uWave, uOrbCool, 0.35) * (0.010 + 0.050 * uLowAtk);
     col += mix(uOrbCool, uHorizon, 0.45) * halo * (0.040 + 0.080 * uLowAtk);
 
-    col = mix(col, bodyCol, mask * 0.92);
+    // 贴着鲸体的一圈压暗：剪影边缘要先"挖"出一道暗缝，才不会被雾的亮度顶平
+    float darkHalo = gauss((abs(d) - 0.010) / 0.026) * (1.0 - mask);
+    col *= 1.0 - 0.42 * darkHalo;
+
+    col = mix(col, bodyCol, mask * 0.96);
     col += mix(uOrbCool, uWave, 0.30) * rib;
-    col += mix(uOrbCool, vec3(1.0, 1.0, 1.0), 0.30)
-           * spine * 0.42 * (0.55 + 0.45 * uEnergy) * (1.0 + 0.35 * uFlare);
-    vec3 rimCol = mix(uOrbCool, vec3(1.0, 1.0, 1.0), 0.42)
-                  * (0.26 + 0.30 * uLowAtk + 0.24 * uFlare);
-    col += rimCol * rim * (0.34 + 0.46 * topEdge);
+    // 背脊灯是这套画面唯一的"亮点"，必须压得住雾：上一版 0.42 的系数
+    // 在深蓝雾上几乎看不见，这里加到 1.0，并让扫过的那颗更白。
+    col += mix(uOrbCool, vec3(1.0, 1.0, 1.0), 0.55)
+           * spine * 1.05 * (0.62 + 0.38 * uEnergy) * (1.0 + 0.45 * uFlare);
+    vec3 rimCol = mix(uOrbCool, vec3(1.0, 1.0, 1.0), 0.60)
+                  * (0.42 + 0.40 * uLowAtk + 0.35 * uFlare);
+    col += rimCol * rim * (0.40 + 0.55 * topEdge);
 
     vec3 netCol = mix(uRibbonEdge, uOrbCool, 0.45);
-    col += netCol * netLine * band * 0.085;
-    col += netCol * netNode * band * (0.30 * uHighAtk + 0.06);
+    col += netCol * netLine * band * 0.130;
+    col += netCol * netNode * band * (0.45 * uHighAtk + 0.10);
 
-    return vec4(col, 0.94);
+    // 不透明：舞台本就要盖住 QPainter 的底色。上一版 0.94 会让主题底色透上来 6%，
+    // 在亮底主题里等于把整幅雾又提亮一档，剪影更难分辨。
+    return vec4(col, 1.0);
 }
 
 void main()
