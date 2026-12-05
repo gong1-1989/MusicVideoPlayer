@@ -65,6 +65,7 @@ private:
     void cleanupGL();
     void renderSilkStageGL();
     void uploadCoverTexture();
+    void uploadWhaleTexture();
     void updateCaptureState();
     /// 把真实/拟真频谱推进成平滑显示值；底部柱状频谱和丝绸声场共用同一组状态，
     /// 避免两条绘制路径各推一次导致频段跳变。
@@ -140,6 +141,9 @@ private:
     QOpenGLShaderProgram *m_stageProgram = nullptr;
     QOpenGLBuffer *m_stageQuad = nullptr;
     QOpenGLTexture *m_coverTexture = nullptr;
+    /// 远鲸舞台的鲸体贴图（纯黑底侧视图，着色器按亮度取 alpha 叠加）。
+    /// 与封面纹理分开管理：贴图是编译期资源，换曲不需要重传。
+    QOpenGLTexture *m_whaleTexture = nullptr;
     int m_quadPosLoc = -1;
     bool m_glReady = false;
     bool m_coverTextureDirty = true;

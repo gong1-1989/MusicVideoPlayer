@@ -617,6 +617,14 @@ void MusicVisualWidget::renderSilkStageGL()
         program->setUniformValue("uHasCover", 0.0f);
     }
 
+    // 鲸体贴图用 1 号单元，避开封面的 0 号：两者在 whistle 分支里互不相干，
+    // 但共用同一套 sampler 上限，分开绑更不容易被后绑的纹理顶掉。
+    uploadWhaleTexture();
+    if (m_whaleTexture != nullptr) {
+        m_whaleTexture->bind(1);
+        program->setUniformValue("uWhaleTex", 1);
+    }
+
     m_stageQuad->bind();
     program->enableAttributeArray(m_quadPosLoc);
     program->setAttributeBuffer(m_quadPosLoc, GL_FLOAT, 0, 2, 0);
@@ -626,6 +634,8 @@ void MusicVisualWidget::renderSilkStageGL()
 
     if (m_coverTexture != nullptr)
         m_coverTexture->release(0);
+    if (m_whaleTexture != nullptr)
+        m_whaleTexture->release(1);
     program->release();
 }
 
@@ -658,11 +668,40 @@ void MusicVisualWidget::uploadCoverTexture()
     m_coverTexture->setMagnificationFilter(QOpenGLTexture::Linear);
 }
 
+/// @brief 上传远鲸舞台的鲸体贴图（纯黑底侧视图，叠加式采样）。
+/// @note 贴图打成 Qt 资源随程序走，只在首次渲染时建一次纹理；
+///       采样按局部坐标直接映射，所以换曲、改窗口尺寸都不需要重传。
+void MusicVisualWidget::uploadWhaleTexture()
+{
+    if (m_whaleTexture != nullptr)
+        return;
+
+    QImage image(QStringLiteral(":/stage/whale_side.png"));
+    if (image.isNull()) {
+        MVP_LOG_WARNING(lcMusicVisual)
+            << "鲸体贴图缺失：:/stage/whale_side.png，动感视图将只剩雾与网";
+        return;
+    }
+    image = image.convertToFormat(QImage::Format_RGBA8888);
+
+    m_whaleTexture = new QOpenGLTexture(QOpenGLTexture::Target2D);
+    m_whaleTexture->setSize(image.width(), image.height());
+    m_whaleTexture->setFormat(QOpenGLTexture::RGBA8_UNorm);
+    m_whaleTexture->allocateStorage();
+    m_whaleTexture->setData(QOpenGLTexture::RGBA, QOpenGLTexture::UInt8,
+                            image.constBits());
+    m_whaleTexture->setWrapMode(QOpenGLTexture::ClampToEdge);
+    m_whaleTexture->setMinificationFilter(QOpenGLTexture::LinearMipMapLinear);
+    m_whaleTexture->setMagnificationFilter(QOpenGLTexture::Linear);
+    m_whaleTexture->generateMipMaps();
+}
+
 /// @brief 释放 GL 资源；上下文销毁信号和析构都会调用，必须可重入。
 void MusicVisualWidget::cleanupGL()
 {
     m_glReady = false;
-    if (m_stageProgram == nullptr && m_stageQuad == nullptr && m_coverTexture == nullptr)
+    if (m_stageProgram == nullptr && m_stageQuad == nullptr
+        && m_coverTexture == nullptr && m_whaleTexture == nullptr)
         return;
 
     QOpenGLContext *glContext = context();
@@ -672,12 +711,15 @@ void MusicVisualWidget::cleanupGL()
         m_stageProgram = nullptr;
         m_stageQuad = nullptr;
         m_coverTexture = nullptr;
+        m_whaleTexture = nullptr;
         return;
     }
 
     makeCurrent();
     delete m_coverTexture;
     m_coverTexture = nullptr;
+    delete m_whaleTexture;
+    m_whaleTexture = nullptr;
     delete m_stageQuad;
     m_stageQuad = nullptr;
     delete m_stageProgram;

@@ -470,6 +470,14 @@ qt_add_resources(MusicVideoPlayer "app_icons"
     FILES resources/icons/app-icon.png
 )
 
+# 远鲸舞台的鲸体贴图：纯黑底侧视图，着色器按亮度取 alpha 叠加。
+# 贴在编译期嵌入，运行时从 :/stage/whale_side.png 读，避免用户目录被删后画面空掉。
+qt_add_resources(MusicVideoPlayer "app_stage"
+    PREFIX "/stage"
+    BASE "resources/stage"
+    FILES resources/stage/whale_side.png
+)
+
 # 用户外观目录：主题 JSON/QSS、自定义图标、说明文档。
 # 构建后复制到程序目录，开发机上改 QSS 立即生效；安装时随发布包一起落地。
 add_custom_command(TARGET MusicVideoPlayer POST_BUILD
