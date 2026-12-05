@@ -38,6 +38,10 @@ uniform float uMidAtk;
 uniform float uHighAtk;
 /// 高频 attack 累积出的爆闪包络（CPU 侧 0.3s 衰减），代替原来自己按 sin 走的节拍器。
 uniform float uFlare;
+/// 远鲸舞台的跑光相位（0–1）：由 CPU 按 (0.35 + 1.4*uHigh) 的速率逐帧累积。
+/// 只决定"光跑到背脊第几颗"，不参与振幅，所以速度能跟着高频密度自然变化，
+/// 既不需要触发逻辑，也不会像 t/period 那样在低频一变时整段跳走。
+uniform float uFlowPhase;
 uniform float uLightTheme;
 uniform float uHasCover;
 uniform vec2  uOrbCenter;
@@ -827,12 +831,147 @@ vec4 horizonGlow(vec2 p)
     return vec4(tint, gauss(d) * mix(0.14, 0.08, uLightTheme));
 }
 
+/// 椭圆并集用的近似距离：把点缩放到椭圆半径下取长度，
+/// 返回值乘以短半轴就是"离边界大约多少画面高度"。只用来做软边，不需要精确。
+float ellipseDist(vec2 q, vec2 c, vec2 r)
+{
+    vec2 d = (q - c) / r;
+    return (length(d) - 1.0) * min(r.x, r.y);
+}
+
+/// 机械鲸的剪影距离场（局部坐标，单位 = 画面高度，原点在躯干中心）。
+/// 负值在体内。这里只拼轮廓：躯干、头、尾柄、上下尾叶、胸鳍、背鳍。
+/// 之所以不做真实鲸体曲面，是因为实时片元里没有贴图支撑，画得越"立体"
+/// 越像一张贴纸；只留轮廓 + 背脊灯，反而更像远处的活物。
+float whaleSdf(vec2 q, float tailWag)
+{
+    float d = ellipseDist(q, vec2(0.000, 0.000), vec2(0.300, 0.070));
+    d = min(d, ellipseDist(q, vec2(-0.285, -0.008), vec2(0.078, 0.052)));
+    d = min(d, ellipseDist(q, vec2(0.250, 0.010), vec2(0.085, 0.030)));
+    d = min(d, ellipseDist(q, vec2(0.330, 0.040 + tailWag), vec2(0.078, 0.021)));
+    d = min(d, ellipseDist(q, vec2(0.325, -0.030 + tailWag), vec2(0.072, 0.019)));
+    d = min(d, ellipseDist(q, vec2(-0.150, 0.062), vec2(0.090, 0.020)));
+    d = min(d, ellipseDist(q, vec2(0.040, -0.066), vec2(0.046, 0.019)));
+    return d;
+}
+
+/// 远鲸舞台：雾 · 右侧远景机械鲸剪影 · 背脊灯串 · 底缘薄网。
+/// 设计约定（按确认过的效果图）：
+///   1. 鲸只占右侧约三分之一宽，鼻尖朝左；左半边整块留空给歌名与歌词。
+///   2. 鲸只有"轮廓 + 背脊一排灯 + 极淡肋骨示意"三层，不做鲸皮纹理。
+///   3. 底缘薄网只是点缀：透明度封顶 0.20，只压在最下面两成高度。
+///   4. 脉动三条线各管一处，不互相串：低频 → 雾的明暗与轮廓对比；
+///      中频 → 鲸的巡游横移与尾叶摆角；高频 → 背脊灯自尾向头跑 + 网节点爆亮。
+vec4 whaleStage(vec2 p)
+{
+    float H = uRes.y;
+    float W = uRes.x;
+
+    // ---- 鲸的位置：右三分之一，鼻尖略高，整体极缓地巡游 ----
+    vec2 base = vec2(W * 0.755, H * 0.430);
+    base.x += (0.005 + 0.016 * uMidAtk) * H * sin(uTime * 0.55);
+    base.y += 0.004 * H * sin(uTime * 0.31 + 1.2);
+    vec2 q = (p - base) / H;
+    float tilt = -0.050 + 0.018 * uMidAtk * sin(uTime * 1.6);
+    float cs = cos(tilt);
+    float sn = sin(tilt);
+    q = vec2(q.x * cs + q.y * sn, -q.x * sn + q.y * cs);
+
+    // ---- 雾底：两次单层噪声，不复用 fbm，成本压在 12 次 hash 以内 ----
+    vec2 fp = vec2(p.x / H, p.y / H);
+    float fogA = noise21(fp * vec2(1.65, 1.10) + vec2(uTime * 0.020, -uTime * 0.026));
+    float fogB = noise21(fp * vec2(4.20, 2.80) - vec2(uTime * 0.034, 0.0));
+    float fog = fogA * 0.70 + fogB * 0.30;
+    vec3 fogDark = mix(uHorizon, uOrbDeep, 0.82) * (0.42 + 0.40 * fog);
+    vec3 fogLight = mix(uRibbonC, uHorizon, 0.60) * (0.86 + 0.26 * fog);
+    vec3 fogCol = mix(fogDark, fogLight, uLightTheme);
+    // 上密下疏：画面上半压暗，才衬得住右边那只鲸
+    fogCol *= 0.78 + 0.30 * smoothstep(0.05, 1.05, fp.y);
+
+    float halo = gauss(length(vec2(q.x * 0.55, q.y * 1.45)) / 0.46);
+
+    // ---- 鲸体 ----
+    float tailWag = 0.012 * uMidAtk * sin(uTime * 2.1);
+    float d = whaleSdf(q, tailWag);
+    float mask = 1.0 - smoothstep(-0.006, 0.004, d);
+    float rim = gauss(d / 0.011);
+    float topEdge = 1.0 - smoothstep(-0.050, 0.035, q.y);
+
+    vec3 bodyDark = mix(uOrbDeep, uOrbCore, 0.26);
+    vec3 bodyLight = mix(uRibbonA, uOrbDeep, 0.66);
+    vec3 bodyCol = mix(bodyDark, bodyLight, uLightTheme);
+    // 背亮腹暗：远处的鲸只剩一层上明下暗的体块，再亮就成实体贴图了
+    bodyCol *= 0.50 + 0.40 * clamp((0.052 - q.y) / 0.130, 0.0, 1.0);
+
+    // 肋骨：只在下腹，几条极淡的横向示意线，安静时几乎看不见
+    float ribPhase = fract(q.x * 8.0 + 0.5);
+    float ribD = min(ribPhase, 1.0 - ribPhase);
+    float belly = smoothstep(-0.030, 0.030, q.y);
+    float rib = gauss(ribD / 0.045) * mask * belly;
+    rib *= 0.05 + 0.16 * uHighAtk + 0.03 * uEnergy;
+
+    // 背脊灯串：14 颗，自尾（t=0）向头（t=1）排开
+    float spine = 0.0;
+    for (int i = 0; i < 14; i++)
+    {
+        float t = (float(i) + 0.5) / 14.0;
+        float sx = mix(0.300, -0.300, t);
+        float sy = -0.056 - 0.010 * sin(t * 3.0);
+        float dd = length(vec2(q.x - sx, (q.y - sy) * 2.3)) / 0.017;
+        float flick = 0.78 + 0.22 * sin(uTime * 2.2 + float(i) * 2.1);
+        // 跑光：一道窄带沿背线推进，越到头部（高频越密）越快，见 uFlowPhase
+        float flow = gauss((t - uFlowPhase) / 0.085);
+        spine += gauss(dd) * flick * (0.45 + 0.55 * uEnergy + flow * (0.30 + 1.70 * uHighAtk));
+    }
+
+    // ---- 底缘薄网：网格坐标 + 噪声扰动，越靠下越虚 ----
+    float band = smoothstep(0.845 - 0.020 * uLowAtk, 0.995, fp.y);
+    vec2 np = vec2(p.x / H, (p.y / H - 0.70) * 1.70);
+    float warp = noise21(np * vec2(2.20, 1.60) + vec2(uTime * 0.030, 0.0)) - 0.50;
+    vec2 gq = vec2(np.x * 5.60 + warp * 1.10 + 0.030 * sin(uTime * 0.40 + np.x * 4.0) * uLowAtk,
+                   np.y * 3.20 + warp * 0.70);
+    float fx = fract(gq.x);
+    float fy = fract(gq.y);
+    float lx = min(fx, 1.0 - fx) / (0.012 + 0.070 * band);
+    float ly = min(fy, 1.0 - fy) / (0.012 + 0.060 * band);
+    float netLine = gauss(lx) + gauss(ly) * 0.85;
+    float netNode = gauss(lx) * gauss(ly);
+
+    // ---- 合成 ----
+    vec3 col = fogCol;
+    // 低频：整个空间吸一口气——雾亮一点、鲸的轮廓更浮出来一点
+    col += mix(uWave, uOrbCool, 0.35) * (0.010 + 0.050 * uLowAtk);
+    col += mix(uOrbCool, uHorizon, 0.45) * halo * (0.040 + 0.080 * uLowAtk);
+
+    col = mix(col, bodyCol, mask * 0.92);
+    col += mix(uOrbCool, uWave, 0.30) * rib;
+    col += mix(uOrbCool, vec3(1.0, 1.0, 1.0), 0.30)
+           * spine * 0.42 * (0.55 + 0.45 * uEnergy) * (1.0 + 0.35 * uFlare);
+    vec3 rimCol = mix(uOrbCool, vec3(1.0, 1.0, 1.0), 0.42)
+                  * (0.26 + 0.30 * uLowAtk + 0.24 * uFlare);
+    col += rimCol * rim * (0.34 + 0.46 * topEdge);
+
+    vec3 netCol = mix(uRibbonEdge, uOrbCool, 0.45);
+    col += netCol * netLine * band * 0.085;
+    col += netCol * netNode * band * (0.30 * uHighAtk + 0.06);
+
+    return vec4(col, 0.94);
+}
+
 void main()
 {
     vec2 p = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
 
     vec4 col = vec4(0.0);
     col = over(col, horizonGlow(p));
+    // 远鲸舞台（uCore = 3）：雾 + 远处鲸剪影 + 背脊灯 + 底缘薄网。
+    // 与虹膜/光茧/黑洞分支并存，回退只需把 uCore 调回 2。
+    if (uCore > 2.5)
+    {
+        col = over(col, whaleStage(p));
+        gl_FragColor = vec4(clamp(col.rgb, 0.0, 1.0), clamp(col.a, 0.0, 1.0));
+        return;
+    }
     // 黑洞模式下，背景星点也要被同一套透镜方程弯一遍，否则背景是平的、盘是弯的，会绷不住
     if (uCore > 1.5)
         col = over(col, lensedBackdrop(p));

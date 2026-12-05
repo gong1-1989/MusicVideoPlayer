@@ -577,15 +577,25 @@ void MusicVisualWidget::renderSilkStageGL()
         m_tdePhase += float(delta) / period;
         while (m_tdePhase >= 1.0f)
             m_tdePhase -= 1.0f;
+
+        // 背脊跑光相位：与 TDE 同理逐帧累积，但周期由高频密度决定——
+        // 高频越密，光沿背脊跑得越快。这里只用 delta/period，不读时间绝对值，
+        // 所以曲子里高频起伏再大，灯串也不会整段瞬移。
+        const float flowPeriod = 2.60f - 1.55f * qBound(0.0f, highBand, 1.0f);
+        m_flowPhase += float(delta) / flowPeriod;
+        while (m_flowPhase >= 1.0f)
+            m_flowPhase -= 1.0f;
     }
     program->setUniformValue("uTdePhase", m_tdePhase);
+    program->setUniformValue("uFlowPhase", m_flowPhase);
 
     program->setUniformValue("uOrbCenter",
                              QVector2D(float(W * 0.70), float(H * 0.43)));
     program->setUniformValue("uOrbRadius", float(qMin(W, H) * 0.137));
-    // 核心选择：0 = 机械虹膜，1 = 光茧，2 = 黑洞（真引力透镜）。
-    // 不设置的话 uniform 保持 0，永远只会画虹膜，黑洞分支进不去。
-    program->setUniformValue("uCore", 2.0f);
+    // 核心选择：0 = 机械虹膜，1 = 光茧，2 = 黑洞（真引力透镜），3 = 远鲸舞台。
+    // 不设置的话 uniform 保持 0，永远只会画虹膜，后两个分支进不去。
+    // 本轮按确认的效果图切到 3：右侧远景鲸为主、左侧留白、底缘薄网点缀。
+    program->setUniformValue("uCore", 3.0f);
 
     program->setUniformValue("uOrbDeep", toVec3(pal.orbDeep));
     program->setUniformValue("uOrbCore", toVec3(pal.orbCore));
