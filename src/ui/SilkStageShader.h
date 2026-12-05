@@ -422,9 +422,15 @@ vec4 blackHoleCore(vec2 p)
     // 低频不再只当"亮度旋钮"：它控形变——整体呼吸（整个坐标缩放 2%）与盘倾角微摆。
     // 时间尺度是秒级，和"呼吸"的直觉对得上，也不会跟高频闪一起抽。
     float lowK = clamp(uLow, 0.0, 1.0);
-    vec2 g = (p - uOrbCenter) / (uOrbRadius * (1.0 + 0.020 * lowK + 0.012 * uLowAtk));
-    float rad = length(g);
     float t = uTime;
+    // 镜头呼吸：中心漂移 ±0.4%，频率 0.09Hz。静态画面里没有任何位移时，
+    // 2D 着色器画出来的东西永远像一张贴图；一点点视差位移就能把"在空间里"读出来。
+    // 幅度必须小到肉眼几乎不察觉，只留"这东西在动"的潜意识。
+    vec2 g = (p - uOrbCenter - vec2(0.0040, 0.0032) * sin(t * 0.090)) / (uOrbRadius * (1.0 + 0.020 * lowK + 0.012 * uLowAtk));
+    float rad = length(g);
+    // 全场统一光向（左上）。盘、云、TDE 流全部按这一盏灯打光，
+    // 各亮各的就会读成"几张图叠在一起"，统一之后才像一个物体。
+    vec2 Ldir = normalize(vec2(-0.58, -0.81));
 
     // 盘色全部从主题色系派生，四套主题各自一版：内缘白热、中段主题暖、外缘沉入深色
     vec3 cHot = mix(uOrbRim, vec3(1.0, 0.93, 0.99), 0.32);
@@ -459,9 +465,9 @@ vec4 blackHoleCore(vec2 p)
                                       //   2.598 * 0.230 ≈ 0.60，正好对上原来那颗黑圆的尺寸）
     vec2 T = g / S;
     float D = 15.0;
-    // 仰角随低频微摆（±0.018 ≈ ±1°）：能量厚的段落能感觉盘面被"抬了一下"，
-    // 幅度必须小，否则透镜几何变化过大会读成镜头在抖。
-    float sinE = 0.420 + 0.020 * (lowK - 0.5);
+    // 仰角 = 低频微摆（±1°）+ 镜头呼吸（±1.5°，0.12Hz）。
+    // 抬升永远只取正：视角往下掉时会看见盘底，黑洞的"帽子"会重新长出来。
+    float sinE = 0.420 + 0.020 * (lowK - 0.5) + 0.026 * sin(t * 0.120);
     float cosE = sqrt(1.0 - sinE * sinE);
     vec3 cam = vec3(0.0, D * sinE, D * cosE);
     vec3 fwd = normalize(-cam);
@@ -505,15 +511,26 @@ vec4 blackHoleCore(vec2 p)
                 float hr = length(hit.xz);
                 if (hr > rIn && hr < 5.10) { float u = clamp((hr - rIn) / rSpan, 0.0, 1.0);
                     float hot = 1.0 - u;
-                    vec3 cc = mix(mix(cHot, cMid, smoothstep(0.0, 0.55, u)),
-                                  cOut, smoothstep(0.42, 1.0, u));
+                    vec3 cc = mix(mix(cHot, cMid, smoothstep(0.0, 0.55, u)), cOut, smoothstep(0.42, 1.0, u));
                     // 引力红移：越贴视界越暗，最内缘不能是最亮的。
                     // 只压最内 10%：之前压到 30%，内缘暗成一圈，等于又给黑球镶了道缝
                     cc *= mix(0.72, 1.0, smoothstep(0.01, 0.10, u));
+                    // 浅色主题：外盘要往浅色洗。不洗的话外侧那几圈暗条纹叠在白底上
+                    // 就是几块"墨渍"，整幅画显脏（深色主题不需要，暗底上看不出来）
+                    cc = mix(cc, mix(uOrbCool, vec3(0.98, 0.99, 1.0), 0.55),
+                             uLightTheme * smoothstep(0.35, 0.95, u) * 0.55);
                     // 多普勒束流：朝向观者的一侧亮，黑洞照片里最抢眼的不对称
                     vec3 vorb = normalize(vec3(-hit.z, 0.0, hit.x));
                     float cosv = dot(normalize(vel), vorb);
                     float beam = clamp(1.0 - 0.80 * cosv, 0.30, 2.60);
+                    // 厚盘的两面：视线自上而下穿过看到的上表面略亮，自下而上看到的下表面略暗。
+                    // 只做一次穿面的积分，靠这一层亮度差读"盘有上下两面"，成本 2 条指令。
+                    float downRay = step(pos.y, pPrev.y);
+                    float surf = 0.90 + 0.20 * downRay;
+                    // 统一光向：迎光（左上）的一侧亮，背光一侧暗，和云、TDE 用同一盏灯。
+                    // 浅色主题下盘色是深蓝，压太狠会在浅底上留墨点，所以把动态范围收窄
+                    float ldot = 0.5 + 0.5 * dot(normalize(hit.xz + vec2(0.0001, 0.0001)), Ldir);
+                    float litD = mix(0.62 + 0.38 * ldot, 0.86 + 0.14 * ldot, uLightTheme);
                     // 温度剖面：越靠内缘越热。留 0.42 的底，否则外盘会被压成一条暗红带，
                     // 贴着视界下方横过去，看着像画错了
                     float prof = clamp(0.42 + 0.58 * pow(rIn / hr, 1.5), 0.0, 1.0)
@@ -537,7 +554,7 @@ vec4 blackHoleCore(vec2 p)
                     float streak = 0.58 + (0.34 + 0.10 * uMidAtk)
                                 * sin(hr * 7.2 + t * (1.2 + 2.6 * midK) + wob * 9.0);
                     float clump = 0.60 + (0.44 + 0.44 * midK) * dens;
-                    vec3 emit = cc * beam * prof * (0.50 + 0.50 * streak) * clump * diskGain;
+                    vec3 emit = cc * beam * prof * (0.50 + 0.50 * streak) * clump * diskGain * surf * litD;
                     // 远半侧压暗：盘面在黑洞背后的那半圈会被引力弯到视界上方，
                     // 和近侧一样亮时，整幅画就成了"黑球 + 一圈完整的帽檐"。
                     // 压掉远侧近一半，上方的弧退成虚影，主体只剩近侧那条实带。
@@ -626,44 +643,57 @@ vec4 blackHoleCore(vec2 p)
         pa = max(pa, halo * 0.85);
     }
 
-    // 外层吸积云（解析近似）：约 4.2~15 rs 的宽幅云带。
-    // 为什么不用积分：这个尺度上光线偏折已经很小，逐像素测地线纯属浪费帧，
-    // 而"吸积云体量至少翻一倍"靠积分也扩不到那么远（碰撞参数 8 rs 就截断了）。
-    // 云带用与盘同一个 0.52 扁率、同一套开普勒角速度，和内部积分盘接得上。
+    // 外层吸积云：拆成远/近两层，纵深靠三件事——尺度、速度、洗色。
+    // 远层：粗噪声（视觉上等于虚焦）、转得慢（视差）、半径大、往背景色里洗（大气透视）；
+    // 近层：细噪声、按开普勒转、半径收在盘缘外，对比和饱和都更足。
+    // 两层仍然只用两次 fbm，多一层就多两次噪声，HD4000 上直接掉帧。
     {
         vec2 oe = vec2(g.x, g.y / 0.52);
         float ors = length(oe) / S;       // 换回 rs 单位
-        if (ors > 4.10 && ors < 15.5) {
-            float keep = smoothstep(4.10, 5.50, ors) * (1.0 - smoothstep(11.5, 15.5, ors));
-            float okep = pow(clamp(3.2 / max(ors, 3.0), 0.35, 1.6), 1.5);
-            float oang = -t * okep * (0.55 + 0.35 * clamp(uMid, 0.0, 1.0));
-            float oC = cos(oang), oS = sin(oang);
-            vec2 oq = vec2(oe.x * oC - oe.y * oS, oe.x * oS + oe.y * oC);
-            float oA = fbm(oq * 1.35 + vec2(1.70, -2.40));
-            float oB = fbm(oq * 3.10 + vec2(-t * 0.06, t * 0.09));
+        if (ors > 4.10 && ors < 18.0) {
             float na = atan(oe.y, oe.x);
-            // 半径先被噪声扭一下，否则 sin(ors) 会画出一圈圈水波纹，像等高线不像云
-            float orsW = ors + (oA - 0.5) * 1.30 + (oB - 0.5) * 0.55;
-            // 两条收得很松的旋臂；相位写 +t 就是往里卷（不是往外甩）
-            float spiral = 0.5 + 0.5 * sin(2.0 * na + 1.90 * orsW + t * 0.30);
-            float odens = 0.55 * oA + 0.45 * oB;
-            // 一侧偏亮（多普勒式的方向感），别做成左右完全对称的一坨
-            float oside = 0.74 + 0.34 * cos(na - 0.55);
-            // 边缘压制：投影上方/下方（|sin(na)| 大）几乎不画。
-            // 不压就会形成一个罩在黑球上的闭合椭圆环，整幅画就变成"戴帽子"。
-            // 侧向浓、上下淡，这才是接近侧视的扁盘投影该有的密度分布。
+            float midK = clamp(uMid, 0.0, 1.0);
+            float okep = pow(clamp(3.2 / max(ors, 3.0), 0.35, 1.6), 1.5);
+            float oang = -t * okep * (0.55 + 0.35 * midK);
+            // 统一光向：和盘共用左上那一盏灯，别让云自己亮一套。
+            // 浅色主题收窄明暗动态范围，否则云会白底上留下一块块灰斑
+            float ldot = 0.5 + 0.5 * dot(normalize(oe + vec2(0.0001, 0.0001)), Ldir);
+            float lit = mix(0.50 + 0.50 * ldot, 0.74 + 0.26 * ldot, uLightTheme);
+            // 边缘压制：投影上方/下方几乎不画，破掉罩在黑球上的闭合穹顶（"帽子"）
             float flatten = 1.0 - 0.78 * pow(abs(sin(na)), 1.30);
-            // 云要"块状"：噪声权重必须压过旋臂项，否则 sin 就画成一圈圈辐条
-            float oa = keep * (0.26 + 0.74 * odens) * (0.30 + 0.42 * spiral) * oside * flatten * 0.72
-                     * (0.80 + 0.40 * clamp(uEnergy, 0.0, 1.0)) * (1.0 - shadowA)
-                     // 浅色主题：云在白底上几乎看不见，整幅画只剩中间一个球；
-                     // 抬亮云带让黑洞落进一个看得清的漩涡里，而不是悬在空白上
-                     * mix(1.0, 1.55, uLightTheme);
-            // 靠里的一端被加热，别整片云一个色，否则读成"水纹"不是"吸积"
-            vec3 ocol = mix(mix(cOut, cMid, 0.30 + 0.55 * spiral), uOrbCool, 0.16);
-            ocol = mix(ocol, cHot, smoothstep(7.20, 4.60, ors) * 0.38);
-            pcol = pcol * (1.0 - oa) + ocol * oa;
-            pa = pa * (1.0 - oa) + oa;
+            // 大气透视的目标色：远层往这里洗，浅色主题洗向白，深色主题洗向深空
+            vec3 bgTint = mix(uOrbDeep * 0.55, vec3(0.94, 0.96, 1.0), uLightTheme);
+            float energyK = 0.80 + 0.40 * clamp(uEnergy, 0.0, 1.0);
+            float lightK = mix(1.0, 1.55, uLightTheme);
+
+            // ---- 远层 ----
+            float farAng = oang * 0.45;                  // 比近层慢一半以上 → 转起来就有前后错位
+            float fc = cos(farAng), fs = sin(farAng);
+            vec2 fq = vec2(oe.x * fc - oe.y * fs, oe.x * fs + oe.y * fc);
+            float oA = fbm(fq * 0.85 + vec2(1.70, -2.40));
+            float farKeep = smoothstep(5.20, 7.20, ors) * (1.0 - smoothstep(12.5, 18.0, ors));
+            float farA = farKeep * (0.35 + 0.65 * oA) * flatten * lit * 0.42
+                       * energyK * lightK * (1.0 - shadowA);
+            // 浅色主题下远层必须"洗得更白"：深色远层叠在白底上就是一块灰泥斑
+            vec3 farCol = mix(mix(cOut, uOrbCool, 0.45), bgTint, mix(0.55, 0.88, uLightTheme));
+            pcol = pcol * (1.0 - farA) + farCol * farA;
+            pa = pa * (1.0 - farA) + farA;
+
+            // ---- 近层 ----
+            float nc = cos(oang), ns = sin(oang);
+            vec2 nq = vec2(oe.x * nc - oe.y * ns, oe.x * ns + oe.y * nc);
+            float oB = fbm(nq * 2.85 + vec2(-t * 0.06, t * 0.09));
+            float nearKeep = smoothstep(4.10, 5.40, ors) * (1.0 - smoothstep(8.60, 11.5, ors));
+            // 半径先被噪声扭一下，否则 sin(ors) 会画出一圈圈等高线
+            float nearW = ors + (oB - 0.5) * 1.10;
+            // 旋臂相位写 +t：往里卷，不是往外甩
+            float spiral = 0.5 + 0.5 * sin(2.0 * na + 1.90 * nearW + t * 0.62);
+            float nearA = nearKeep * (0.30 + 0.70 * oB) * (0.28 + 0.46 * spiral) * flatten * lit * 0.70
+                        * energyK * lightK * (1.0 - shadowA);
+            vec3 nearCol = mix(mix(cOut, cMid, 0.30 + 0.55 * spiral), uOrbCool, 0.18);
+            nearCol = mix(nearCol, cHot, smoothstep(7.20, 4.60, ors) * 0.38);
+            pcol = pcol * (1.0 - nearA) + nearCol * nearA;
+            pa = pa * (1.0 - nearA) + nearA;
         }
     }
 
@@ -696,10 +726,15 @@ vec4 blackHoleCore(vec2 p)
         // 潮汐拉伸：外段被拉成宽带，进盘后越掉越细；但内端不能细成一根 1px 的线，
         // 否则末段直接消失，"被吞"那一下读不出来——留 0.028 的下限当"头部"
         float w = (0.135 + 0.035 * lowT) * (1.0 - 0.62 * join) * pow(1.0 - uu, 0.75) + 0.028;
-        // 两端软收，中段为实；inArc 之外的方位一律不画
-        float mask = inArc * smoothstep(0.0, dA * 0.10, dth) * smoothstep(dA, dA * 0.84, dth);
+        // 两端软收，中段为实；inArc 之外的方位一律不画。
+        // 外端（刚被撕出来的那一段）必须收得足够长：收得太急，它就成了一个被两条
+        // 径向直线切出来的小方块，飘在黑球上方，读成贴图错误而不是物质流
+        float mask = inArc * smoothstep(0.0, dA * 0.16, dth) * smoothstep(dA * 0.96, dA * 0.50, dth);
+        // 外圈柔光要单独收得更早：它比核宽 3 倍，用同一个角向窗口会在外端残留一块
+        // 被两条"直线"（角向边界在杆径上就是射线）切出来的楔形亮片，看着像一道划痕
+        float maskSoft = inArc * smoothstep(0.0, dA * 0.26, dth) * smoothstep(dA * 0.86, dA * 0.28, dth);
         float stream = gauss((rq - sr) / w) * mask
-                     + 0.32 * gauss((rq - sr) / (w * 3.0)) * mask;   // 细核 + 外圈柔光
+                     + 0.32 * gauss((rq - sr) / (w * 3.0)) * maskSoft;   // 细核 + 外圈柔光
         // 亮结沿流往里走：相位写 +ph 时，波峰对应的 run 随时间减小，物质在"往下掉"
         float wave = pow(0.5 + 0.5 * sin(6.28318 * (run * 2.2 + ph * 3.4)), 3.0);
         // 落底那一下：亮结 + 被视界吃掉——"被吞"就靠亮结撞上黑面。
@@ -720,6 +755,21 @@ vec4 blackHoleCore(vec2 p)
         vec3 sCol = mix(uOrbCool, vec3(0.55, 1.0, 0.98), 0.55);
         pcol = pcol * (1.0 - sA) + sCol * sA;
         pa = max(pa, sA);
+
+        // 远侧续段：同一条流绕到黑洞背后的那半圈。
+        // 只画很淡的一段、且更宽更虚——它的作用不是"再画一条"，是让观者读出来
+        // "这条物质流是绕着视界转过去的"，而不是贴在盘面上滑的一段亮线。
+        float dthFar = mod(aq - (aHead + 0.5) + 0.5, 1.0) - 0.5;
+        // 两头都用 smoothstep，别用 step：角向窗口的边界是两条穿过黑洞的直线，
+        // 硬切会在这个位置上留下一条笔直的楔形亮边（像一道划痕）
+        float farMask = smoothstep(0.0, dA * 0.30, dthFar) * smoothstep(dA * 0.88, dA * 0.52, dthFar);
+        float sFar = (gauss((rq - sr * 1.06) / (w * 2.10))
+                    + 0.30 * gauss((rq - sr * 1.06) / (w * 4.60))) * farMask;
+        sFar = sFar * 0.26 * (0.55 + 0.45 * wave) * life * tde;
+        sFar *= (1.0 - shadowA * 0.55);         // 背后那半圈本来就该被球挡掉一截
+        vec3 fCol = mix(uOrbCool, cMid, 0.45);
+        pcol = pcol * (1.0 - sFar) + fCol * sFar;
+        pa = max(pa, sFar);
     }
 
     if (pa < 0.004 && dot(pcol, pcol) < 0.0002)
@@ -816,3 +866,8 @@ void main()
 )";
 
 #endif // SILKSTAGESHADER_H
+
+
+
+
+
