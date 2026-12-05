@@ -441,11 +441,11 @@ vec4 blackHoleCore(vec2 p)
     float rIn = 2.70 - 0.10 * clamp(uMid, 0.0, 1.0);
     float rSpan = 2.40;               // 内缘到外缘的半径跨度（rs）
     if (uLightTheme > 0.5) {
-        cHot = mix(cHot, vec3(0.62, 0.24, 0.42), 0.55);
-        cMid = mix(cMid, vec3(0.44, 0.10, 0.28), 0.60);
-        cOut = mix(cOut, vec3(0.26, 0.06, 0.20), 0.62);
-        // 浅色主题下背景接近纯白，盘按 1.05 的增益会被背景吃掉，只剩一枚淡环；
-        // 抬到 1.42 才能在白底上立住，形成真正的"深色漩涡 + 白热边"
+        // 浅色主题的盘必须比背景"深"才能在白底上读出来；主题色本身是浅蓝/浅粉，
+        // 直接拿去画盘等于没画。压成暗紫红，只留最边缘的一圈亮（uOrbRim）
+        cHot = mix(cHot, vec3(0.38, 0.13, 0.36), 0.72);
+        cMid = mix(cMid, vec3(0.21, 0.06, 0.26), 0.78);
+        cOut = mix(cOut, vec3(0.17, 0.09, 0.30), 0.78);
         diskGain = 1.42 * (0.92 + 0.26 * clamp(uEnergy, 0.0, 1.0));
     }
 
@@ -580,12 +580,29 @@ vec4 blackHoleCore(vec2 p)
         pa = 1.0 - trans;
     }
 
-    // 浅色主题在核心后面垫一小片深空，否则白底上的黑球像贴纸
+    if (uLightTheme > 0.5) {
+        // 浅色主题下纯黑视界 = 在白纸上挖了个洞，太生硬；
+        // 改成"紫墨"：中心近黑紫，靠边缘往玫瑰紫过渡，和白底之间有坡可以走
+        vec2 gp = vec2(g.x, g.y / 0.62);
+        float gr = length(gp);
+        vec3 ink = mix(vec3(0.045, 0.018, 0.080), vec3(0.185, 0.080, 0.250),
+                       smoothstep(0.55, 1.18, gr));
+        pcol = mix(pcol, ink, 0.92 * shadowA);
+        // 视界只让出 6% 的透：再透就退成一颗紫葡萄，黑洞的"空"就没了。
+        // 靠外围那圈紫雾去做过渡，而不是靠稀释本体
+        pa = mix(pa, 0.94, shadowA);
+    }
+
+    // 浅色主题在核心后面垫一小片深空，否则白底上的黑球像贴纸。
+    // 颜色必须是"紫雾"而不是近黑：近黑垫底在白底上就是一块脏印子。
     if (uLightTheme > 0.5) {
         vec2 gp = vec2(g.x, g.y / 0.62);
-        float pool = gauss(length(gp) / 1.30);
-        pcol += vec3(0.055, 0.018, 0.085) * pool;
-        pa = max(pa, pool * 0.62);
+        // 必须乘 (1-shadowA)：不遮的话这层紫雾会直接盖在视界上，
+        // 黑球被糊成一颗紫葡萄（上一版就是这么翻的）
+        float pool = gauss(length(gp) / 2.10) * (1.0 - shadowA);
+        // 雾的颜色跟着主题走：写死紫色的话，粉色主题上就是一块紫斑
+        pcol += mix(cMid, uOrbCool, 0.30) * 1.35 * pool;
+        pa = max(pa, pool * 0.34);
     }
 
     // 极淡外辉：把盘缘的硬边吃掉，也让核心与背景之间有过渡。
@@ -630,7 +647,10 @@ vec4 blackHoleCore(vec2 p)
             float flatten = 1.0 - 0.78 * pow(abs(sin(na)), 1.30);
             // 云要"块状"：噪声权重必须压过旋臂项，否则 sin 就画成一圈圈辐条
             float oa = keep * (0.26 + 0.74 * odens) * (0.30 + 0.42 * spiral) * oside * flatten * 0.72
-                     * (0.80 + 0.40 * clamp(uEnergy, 0.0, 1.0)) * (1.0 - shadowA);
+                     * (0.80 + 0.40 * clamp(uEnergy, 0.0, 1.0)) * (1.0 - shadowA)
+                     // 浅色主题：云在白底上几乎看不见，整幅画只剩中间一个球；
+                     // 抬亮云带让黑洞落进一个看得清的漩涡里，而不是悬在空白上
+                     * mix(1.0, 1.55, uLightTheme);
             // 靠里的一端被加热，别整片云一个色，否则读成"水纹"不是"吸积"
             vec3 ocol = mix(mix(cOut, cMid, 0.30 + 0.55 * spiral), uOrbCool, 0.16);
             ocol = mix(ocol, cHot, smoothstep(7.20, 4.60, ors) * 0.38);
