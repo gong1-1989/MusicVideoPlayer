@@ -439,12 +439,14 @@ vec4 blackHoleCore(vec2 p)
     // 内缘必须贴着视界：视界在 rs=2.60 左右成像，所以内缘只能落在 2.60~2.70，
     // 之前 3.00 会在黑球外面留一道背景色的缝，看着像盘浮在半空
     float rIn = 2.70 - 0.10 * clamp(uMid, 0.0, 1.0);
-    float rSpan = 4.60;               // 内缘到外缘的半径跨度（rs）
+    float rSpan = 2.40;               // 内缘到外缘的半径跨度（rs）
     if (uLightTheme > 0.5) {
         cHot = mix(cHot, vec3(0.62, 0.24, 0.42), 0.55);
         cMid = mix(cMid, vec3(0.44, 0.10, 0.28), 0.60);
         cOut = mix(cOut, vec3(0.26, 0.06, 0.20), 0.62);
-        diskGain = 1.05 * (0.92 + 0.26 * clamp(uEnergy, 0.0, 1.0));
+        // 浅色主题下背景接近纯白，盘按 1.05 的增益会被背景吃掉，只剩一枚淡环；
+        // 抬到 1.42 才能在白底上立住，形成真正的"深色漩涡 + 白热边"
+        diskGain = 1.42 * (0.92 + 0.26 * clamp(uEnergy, 0.0, 1.0));
     }
 
     float S = 0.230;                  // rs → 舞台单位：视界的像直径约占画面高度 12%
@@ -454,7 +456,7 @@ vec4 blackHoleCore(vec2 p)
     float D = 15.0;
     // 仰角随低频微摆（±0.018 ≈ ±1°）：能量厚的段落能感觉盘面被"抬了一下"，
     // 幅度必须小，否则透镜几何变化过大会读成镜头在抖。
-    float sinE = 0.160 + 0.018 * (lowK - 0.5);
+    float sinE = 0.420 + 0.020 * (lowK - 0.5);
     float cosE = sqrt(1.0 - sinE * sinE);
     vec3 cam = vec3(0.0, D * sinE, D * cosE);
     vec3 fwd = normalize(-cam);
@@ -496,7 +498,7 @@ vec4 blackHoleCore(vec2 p)
                 float s = pPrev.y / (pPrev.y - pos.y);
                 vec3 hit = mix(pPrev, pos, s);
                 float hr = length(hit.xz);
-                if (hr > rIn && hr < 7.40) { float u = clamp((hr - rIn) / rSpan, 0.0, 1.0);
+                if (hr > rIn && hr < 5.10) { float u = clamp((hr - rIn) / rSpan, 0.0, 1.0);
                     float hot = 1.0 - u;
                     vec3 cc = mix(mix(cHot, cMid, smoothstep(0.0, 0.55, u)),
                                   cOut, smoothstep(0.42, 1.0, u));
@@ -506,11 +508,11 @@ vec4 blackHoleCore(vec2 p)
                     // 多普勒束流：朝向观者的一侧亮，黑洞照片里最抢眼的不对称
                     vec3 vorb = normalize(vec3(-hit.z, 0.0, hit.x));
                     float cosv = dot(normalize(vel), vorb);
-                    float beam = clamp(1.0 - 0.55 * cosv, 0.42, 2.10);
+                    float beam = clamp(1.0 - 0.80 * cosv, 0.30, 2.60);
                     // 温度剖面：越靠内缘越热。留 0.42 的底，否则外盘会被压成一条暗红带，
                     // 贴着视界下方横过去，看着像画错了
                     float prof = clamp(0.42 + 0.58 * pow(rIn / hr, 1.5), 0.0, 1.0)
-                               * (1.0 - smoothstep(6.30, 7.30, hr));
+                               * (1.0 - smoothstep(4.55, 5.05, hr));
                     // 开普勒差动旋转：盘面图案按 r^-1.5 的角速度转，内圈快、外圈慢。
                     // 之前是全盘同速平移，气团永远不会被剪开，所以看起来像死的唱片纹。
                     // 差动之后同一团气会被拉成顺行旋臂，盘面自己就"活"了。
@@ -531,6 +533,10 @@ vec4 blackHoleCore(vec2 p)
                                 * sin(hr * 7.2 + t * (1.2 + 2.6 * midK) + wob * 9.0);
                     float clump = 0.60 + (0.44 + 0.44 * midK) * dens;
                     vec3 emit = cc * beam * prof * (0.50 + 0.50 * streak) * clump * diskGain;
+                    // 远半侧压暗：盘面在黑洞背后的那半圈会被引力弯到视界上方，
+                    // 和近侧一样亮时，整幅画就成了"黑球 + 一圈完整的帽檐"。
+                    // 压掉远侧近一半，上方的弧退成虚影，主体只剩近侧那条实带。
+                    emit *= (1.0 - 0.52 * smoothstep(0.0, 2.20, -hit.z));
 
                     // 高频 → 吸积云爆发：三团热斑，角速度同样按开普勒（内圈快），
                     // 形状沿角向拉长——被剪切的气团不是一个圆点。
@@ -618,8 +624,12 @@ vec4 blackHoleCore(vec2 p)
             float odens = 0.55 * oA + 0.45 * oB;
             // 一侧偏亮（多普勒式的方向感），别做成左右完全对称的一坨
             float oside = 0.74 + 0.34 * cos(na - 0.55);
+            // 边缘压制：投影上方/下方（|sin(na)| 大）几乎不画。
+            // 不压就会形成一个罩在黑球上的闭合椭圆环，整幅画就变成"戴帽子"。
+            // 侧向浓、上下淡，这才是接近侧视的扁盘投影该有的密度分布。
+            float flatten = 1.0 - 0.78 * pow(abs(sin(na)), 1.30);
             // 云要"块状"：噪声权重必须压过旋臂项，否则 sin 就画成一圈圈辐条
-            float oa = keep * (0.26 + 0.74 * odens) * (0.30 + 0.42 * spiral) * oside * 0.55
+            float oa = keep * (0.26 + 0.74 * odens) * (0.30 + 0.42 * spiral) * oside * flatten * 0.72
                      * (0.80 + 0.40 * clamp(uEnergy, 0.0, 1.0)) * (1.0 - shadowA);
             // 靠里的一端被加热，别整片云一个色，否则读成"水纹"不是"吸积"
             vec3 ocol = mix(mix(cOut, cMid, 0.30 + 0.55 * spiral), uOrbCool, 0.16);
