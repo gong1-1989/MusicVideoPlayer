@@ -969,9 +969,12 @@ vec4 whaleStage(vec2 p)
     float fogB = noise21(fp * vec2(0.95, 0.70) - vec2(drift * 1.3, drift * 0.5));
     float fogC = noise21(fp * vec2(3.20, 2.20) + vec2(0.0, drift * 1.1));
     float fogD = noise21(fp * vec2(7.60, 5.40) - vec2(drift * 0.8, 0.0));
-    float fog = fogA * 0.34 + fogB * 0.30 + fogC * 0.22 + fogD * 0.14;
+    // 重排四层权重：原来 fogA 占 0.34（波长近 0.3H），屏幕上就是几团大块柔光。
+    // 基准图的雾是"整体均匀 + 细密絮纹"，所以把权重挪给中高频的 C/D，fogA 只留作大轮廓。
+    float fog = fogA * 0.26 + fogB * 0.26 + fogC * 0.26 + fogD * 0.22;
     // 噪声动态范围只有 0.3–0.7，直接调制亮度就是一片平雾，先做对比拉伸
-    fog = clamp(0.50 + (fog - 0.50) * 2.25, 0.0, 1.0);
+    // 拉伸倍数从 2.25 降到 1.70：拉太狠会把低频噪声放大成大块的明暗斑，像打了光斑。
+    fog = clamp(0.50 + (fog - 0.50) * 1.70, 0.0, 1.0);
     // 深色主题：orbCore→horizon 的亮青灰，再拉一点 orbCool 的青，
     // 否则纯蓝一片像渐变海报，基准图是偏青的雾。
     // 浅色主题（blue/light/pink 在应用里都算浅色）必须反过来走"地平线色→近白"，
@@ -998,18 +1001,24 @@ vec4 whaleStage(vec2 p)
     float yFall = 1.0 - 0.06 * smoothstep(0.25, 1.05, fp.y);
     // 横向霞带：把噪声往 y 方向拉长，才像一层层飘的雾，而不是圆团
     float mistBand = noise21(vec2(ax * 1.10, fp.y * 4.20) + vec2(uTime * 0.012, 0.0));
+    // 霞带之上再补两层高频"丝絮"：现有 fogA/fogB 的频率太低（波长近 0.3H），
+    // 屏幕上读出来是几团柔光斑，基准图的雾是层叠的雾片，边缘有细密的絮。
+    // 这两层都沿 y 压扁（x 频率高、y 频率低），才会出现横向拉丝的质感。
+    float wispA = noise21(vec2(ax * 6.40 + drift * 2.6, fp.y * 1.60 - drift * 1.1));
+    float wispB = noise21(vec2(ax * 3.10 - drift * 1.9, fp.y * 0.95 + drift * 0.7));
+    float haze = 1.0 + 0.075 * (wispA - 0.50) + 0.055 * (wispB - 0.50);
     // 噪声只给 ±15% 的起伏：基准图的雾在纵向几乎一样亮，
     // 起伏给大了（原来 0.74–1.30）整幅就被噪声切成一块亮一块暗。
     // 但完全没有中频反差又只剩一块渐变，所以单独把中高频两层（fogC/fogD）
     // 以带通方式叠回来 —— 基准图的雾能看出"云有边"就是靠这一层。
-    // 幅度只给 ±0.20：上一版给到 ±0.45，屏幕上成了几块奶油色的光斑。
-    float cloudEdge = 1.0 + 0.32 * (fogC - 0.50) + 0.16 * (fogD - 0.50);
+    // 幅度只给 ±0.12：±0.32 时屏幕上成了几块奶油色的光斑，基准图的雾只有很淡的层次。
+    float cloudEdge = 1.0 + 0.14 * (fogC - 0.50) + 0.08 * (fogD - 0.50);
     // 雾本身必须跟着低频动：之前只有最后那一下整幅增益（0.10*uEnergy），
     // 静音 0.81 到强拍 0.95 的雾看起来一模一样，"脉动"根本读不出来。
     // 这里直接让低频推动雾的亮度，0.70↔1.45 的 2 倍区间才像整片雾在呼吸。
     float fogPulse = 0.72 + 0.45 * uLowAtk + 0.35 * uEnergy;
     float fogLum = fogPulse * xFall * yFall * (0.82 + 0.32 * fog)
-                   * (0.80 + 0.32 * mistBand) * cloudEdge;
+                   * (0.80 + 0.32 * mistBand) * cloudEdge * haze;
     fogCol *= mix(fogLum, 1.0, uLightTheme);
     fogCol *= 1.0 - mix(0.30, 0.10, uLightTheme) * gauss(length(vec2(ax - 1.05, fp.y - 0.15)) / 0.62);
     fogCol *= 1.0 - mix(0.18, 0.08, uLightTheme) * gauss(length(vec2(ax - 0.55, fp.y - 1.12)) / 0.55);
@@ -1071,6 +1080,8 @@ vec4 whaleStage(vec2 p)
     // 起带高度随 x 抬升：基准图的网在左下最高（到 0.70H），往右一路沉下去直到看不出。
     // 用常数起带会在整幅底下铺出一条等高的边，跟基准图那种"只有左下角有网"完全不符。
     float band = smoothstep(0.700 + 0.260 * ax - 0.030 * uLowAtk, 1.030, fp.y);
+    // 再把带的上沿用噪声啃几口：光靠 smoothstep 收口，屏幕上会留下一条水平的起带线。
+    band *= 0.55 + 0.45 * noise21(vec2(p.x / H * 3.4, 5.7));
     vec2 np = vec2(p.x / H, (p.y / H - 0.66) * 1.35);
     float warpA = noise21(np * vec2(1.90, 1.60) + vec2(uTime * 0.025, 0.0)) - 0.50;
     float warpB = noise21(np * vec2(4.60, 3.40) - vec2(0.0, uTime * 0.020)) - 0.50;
@@ -1078,23 +1089,24 @@ vec4 whaleStage(vec2 p)
     // np.x 按 H 归一，底带里横向有 2.3 个单位、纵向只有 0.32 个，
     // 所以纵向频率必须比横向高得多，否则一整条带里只有两排格子，看着像水面波纹。
     // 频率本身再随 x 缓慢变化，格距就不等宽 —— 等宽网格一眼就看出是程序生成的。
-    float xRate = 11.0 + 5.0 * (noise21(vec2(ax * 0.85, 1.30)) - 0.50);
-    vec2 gq = vec2(np.x * xRate + warp + 0.060 * sin(uTime * 0.40 + np.x * 6.0) * uLowAtk,
-                   np.y * 18.00 + warpA * 1.4 + warpB * 0.7);
+    // 基准图量出来格约 0.07–0.09H（屏幕上 50–70px），上一版放大到 0.13H 反而成了大三角。
+    float xRate = 10.0 + 3.6 * (noise21(vec2(ax * 0.85, 1.30)) - 0.50);
+    vec2 gq = vec2(np.x * xRate + warp * 1.15 + 0.060 * sin(uTime * 0.40 + np.x * 6.0) * uLowAtk,
+                   np.y * 20.00 + warpA * 1.6 + warpB * 0.8);
     float fx = fract(gq.x);
     float fy = fract(gq.y);
-    float lx = min(fx, 1.0 - fx) / (0.008 + 0.035 * band);
-    float ly = min(fy, 1.0 - fy) / (0.008 + 0.035 * band);
+    float lx = min(fx, 1.0 - fx) / (0.007 + 0.026 * band);
+    float ly = min(fy, 1.0 - fy) / (0.007 + 0.026 * band);
     // 第三族斜线：三族线交叉才成三角网，否则永远是方格 —— 基准图底缘是张三角网
     float fz = fract(gq.x + gq.y);
-    float lz = min(fz, 1.0 - fz) / (0.008 + 0.035 * band);
+    float lz = min(fz, 1.0 - fz) / (0.007 + 0.026 * band);
     float netLine = gauss(lx) + gauss(ly) + gauss(lz) * 0.80;
     float netNode = (gauss(lx) * gauss(ly) + gauss(lx) * gauss(lz) + gauss(ly) * gauss(lz));
     // 线有长有短、节点有亮有暗：全部同亮度的话，网格会读成一张规整的纱。
     // 用 smoothstep 把噪声削成"成簇出现"的斑块 —— 基准图的网是一堆一堆的三角，
     // 间距不均、中间大片空着，而不是一整张均匀的渔网。
     float netMask = smoothstep(0.18, 0.72, noise21(vec2(gq.x * 0.16, gq.y * 0.22) + 7.0)) + 0.22;
-    netMask *= smoothstep(0.95, 0.58, ax);
+    netMask *= smoothstep(1.02, 0.62, ax);
 
     // ---- 合成 ----
     vec3 col = fogCol;
@@ -1110,15 +1122,14 @@ vec4 whaleStage(vec2 p)
     // 雾纱压在鲸身上：基准图里鲸的后半身、背线和尾鳍都被一层横向雾吃掉，
     // 这是"半透明活物"与"贴纸"的区别。噪声按 y 拉长，纱才是一条条飘的，不是一团团。
     float veilN = noise21(vec2(qw.x * 1.30, qw.y * 4.60) + vec2(uTime * 0.020, 0.0));
-    float veil = smoothstep(0.34, 0.86, veilN) * (0.28 + 0.48 * smoothstep(-0.010, 0.060, q.y));
-    col = mix(col, mix(fogCol, fogCol * 1.22, 0.5), veil * mask * 0.55);
+    float veil = smoothstep(0.34, 0.86, veilN) * (0.28 + 0.48 * smoothstep(-0.010, 0.060, q.y));    col = mix(col, mix(fogCol, fogCol * 1.22, 0.5), veil * mask * 0.55);
     // 跑光叠在鲸背上：高频才有，静音时几乎不可见；贴图里的灯点做底，这里只补"跑"
     col += mix(uOrbCool, vec3(1.0, 1.0, 1.0), 0.62)
            * flow * mask * (0.26 + 1.10 * uHighAtk) * (0.55 + 0.45 * uEnergy);
 
     vec3 netCol = mix(uRibbonEdge, uOrbCool, 0.55);
-    col += netCol * netLine * band * band * (0.075 + 0.050 * uEnergy) * netMask;
-    col += netCol * netNode * band * band * (0.22 * uHighAtk + 0.14 + 0.10 * uFlare) * netMask;
+    col += netCol * netLine * band * band * (0.100 + 0.055 * uEnergy) * netMask;
+    col += netCol * netNode * band * band * (0.26 * uHighAtk + 0.18 + 0.12 * uFlare) * netMask;
 
     // 不透明：舞台本就要盖住 QPainter 的底色。上一版 0.94 会让主题底色透上来 6%，
     // 在亮底主题里等于把整幅雾又提亮一档，剪影更难分辨。
