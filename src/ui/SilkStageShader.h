@@ -590,10 +590,11 @@ vec4 blackHoleCore(vec2 p)
         // 改成"紫墨"：中心近黑紫，靠边缘往玫瑰紫过渡，和白底之间有坡可以走
         vec2 gp = vec2(g.x, g.y / 0.62);
         float gr = length(gp);
-        // 视界的"墨"同样从主题取：中心是主题最深色压暗 58%，往外过渡到主题深/中之间。
-        // 写死紫墨的话，蓝主题里是一颗紫球，粉主题里是一颗紫球——一眼就看出是贴上去的。
-        vec3 ink = mix(uOrbDeep * 0.42, mix(uOrbDeep, uOrbCore, 0.50),
-                       smoothstep(0.55, 1.18, gr));
+        // 视界本体直接染成主题色：中心 uOrbDeep 压到 0.78（保留"深"），
+        // 往外过渡到 mix(deep, core, 0.80)。之前写到 0.42/0.50 的暗色，
+        // 蓝主题里还是一条近黑的洞，用户要的是"洞本身也带主题色"
+        vec3 ink = mix(uOrbDeep * 0.78, mix(uOrbDeep, uOrbCore, 0.80),
+                       smoothstep(0.30, 1.15, gr));
         pcol = mix(pcol, ink, 0.92 * shadowA);
         // 视界只让出 6% 的透：再透就退成一颗紫葡萄，黑洞的"空"就没了。
         // 靠外围那圈紫雾去做过渡，而不是靠稀释本体
