@@ -839,19 +839,96 @@ float ellipseDist(vec2 q, vec2 c, vec2 r)
     return (length(d) - 1.0) * min(r.x, r.y);
 }
 
-/// 机械鲸的剪影距离场（局部坐标，单位 = 画面高度，原点在躯干中心）。
-/// 负值在体内。这里只拼轮廓：躯干、头、尾柄、上下尾叶、胸鳍、背鳍。
-/// 之所以不做真实鲸体曲面，是因为实时片元里没有贴图支撑，画得越"立体"
-/// 越像一张贴纸；只留轮廓 + 背脊灯，反而更像远处的活物。
+/// 把局部坐标按角度转一下，用来摆尾叶与胸鳍。
+vec2 rot2(vec2 v, float a)
+{
+    float c = cos(a);
+    float s = sin(a);
+    return vec2(v.x * c + v.y * s, -v.x * s + v.y * c);
+}
+
+/// 点到线段的最短距离
+float segDist(vec2 p, vec2 a, vec2 b)
+{
+    vec2 pa = p - a;
+    vec2 ba = b - a;
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-5), 0.0, 1.0);
+    return length(pa - ba * h);
+}
+
+/// 射线法：这条边是否跨过 p 所在水平线且在 p 右侧
+float edgeCross(vec2 p, vec2 a, vec2 b)
+{
+    if ((a.y <= p.y && b.y > p.y) || (b.y <= p.y && a.y > p.y))
+    {
+        float xi = a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y);
+        if (p.x < xi)
+            return 1.0;
+    }
+    return 0.0;
+}
+
+/// 机械鲸剪影：直接按基准图描下来的 21 点外轮廓做多边形距离场
+/// （单位 = 画面高度，原点在躯干中心，鼻尖朝左、尾叶朝右）。
+/// 前六七版都是"椭圆并集 / 剖面公式"，屏幕上始终是"长条 + 鼓包"：
+/// 轮廓不描准，后面再怎么打光都不像鲸，所以这一版改成显式多边形。
 float whaleSdf(vec2 q, float tailWag)
 {
-    float d = ellipseDist(q, vec2(0.000, 0.000), vec2(0.300, 0.070));
-    d = min(d, ellipseDist(q, vec2(-0.285, -0.008), vec2(0.078, 0.052)));
-    d = min(d, ellipseDist(q, vec2(0.250, 0.010), vec2(0.085, 0.030)));
-    d = min(d, ellipseDist(q, vec2(0.330, 0.040 + tailWag), vec2(0.078, 0.021)));
-    d = min(d, ellipseDist(q, vec2(0.325, -0.030 + tailWag), vec2(0.072, 0.019)));
-    d = min(d, ellipseDist(q, vec2(-0.150, 0.062), vec2(0.090, 0.020)));
-    d = min(d, ellipseDist(q, vec2(0.040, -0.066), vec2(0.046, 0.019)));
+    vec2 a0 = vec2(-0.315, -0.018);   // 吻端
+    vec2 a1 = vec2(-0.275, -0.045);
+    vec2 a2 = vec2(-0.243, -0.063);
+    vec2 a3 = vec2(-0.174, -0.072);   // 头顶，背线起
+    vec2 a4 = vec2(-0.105, -0.075);
+    vec2 a5 = vec2(-0.063, -0.091);   // 背鳍峰
+    vec2 a6 = vec2(-0.025, -0.067);
+    vec2 a7 = vec2(0.056, -0.055);
+    vec2 a8 = vec2(0.137, -0.034);
+    vec2 a9 = vec2(0.194, -0.005);    // 尾柄
+    vec2 a10 = vec2(0.279, -0.026 + tailWag);  // 上尾叶
+    vec2 a11 = vec2(0.316, -0.007 + tailWag);
+    vec2 a12 = vec2(0.286, 0.013 + tailWag);   // 尾叶缺口
+    vec2 a13 = vec2(0.274, 0.029 + tailWag);   // 下尾叶
+    vec2 a14 = vec2(0.217, 0.016 + tailWag);
+    vec2 a15 = vec2(0.137, 0.038);
+    vec2 a16 = vec2(0.045, 0.064);
+    vec2 a17 = vec2(-0.059, 0.075);   // 腹最深
+    vec2 a18 = vec2(-0.162, 0.070);
+    vec2 a19 = vec2(-0.231, 0.052);
+    vec2 a20 = vec2(-0.289, 0.020);
+
+    float d = segDist(q, a0, a1);
+    d = min(d, segDist(q, a1, a2));
+    d = min(d, segDist(q, a2, a3));
+    d = min(d, segDist(q, a3, a4));
+    d = min(d, segDist(q, a4, a5));
+    d = min(d, segDist(q, a5, a6));
+    d = min(d, segDist(q, a6, a7));
+    d = min(d, segDist(q, a7, a8));
+    d = min(d, segDist(q, a8, a9));
+    d = min(d, segDist(q, a9, a10));
+    d = min(d, segDist(q, a10, a11));
+    d = min(d, segDist(q, a11, a12));
+    d = min(d, segDist(q, a12, a13));
+    d = min(d, segDist(q, a13, a14));
+    d = min(d, segDist(q, a14, a15));
+    d = min(d, segDist(q, a15, a16));
+    d = min(d, segDist(q, a16, a17));
+    d = min(d, segDist(q, a17, a18));
+    d = min(d, segDist(q, a18, a19));
+    d = min(d, segDist(q, a19, a20));
+    d = min(d, segDist(q, a20, a0));
+
+    float wn = edgeCross(q, a0, a1) + edgeCross(q, a1, a2) + edgeCross(q, a2, a3)
+             + edgeCross(q, a3, a4) + edgeCross(q, a4, a5) + edgeCross(q, a5, a6)
+             + edgeCross(q, a6, a7) + edgeCross(q, a7, a8) + edgeCross(q, a8, a9)
+             + edgeCross(q, a9, a10) + edgeCross(q, a10, a11) + edgeCross(q, a11, a12)
+             + edgeCross(q, a12, a13) + edgeCross(q, a13, a14) + edgeCross(q, a14, a15)
+             + edgeCross(q, a15, a16) + edgeCross(q, a16, a17) + edgeCross(q, a17, a18)
+             + edgeCross(q, a18, a19) + edgeCross(q, a19, a20) + edgeCross(q, a20, a0);
+    d = (mod(wn, 2.0) > 0.5) ? -d : d;
+
+    // 胸鳍：基准图里是一根细长、向后下方伸出的鳍，必须贴住腹面，不能悬空
+    d = min(d, ellipseDist(rot2(q - vec2(0.126, 0.038), 0.60), vec2(0.0, 0.0), vec2(0.048, 0.009)));
     return d;
 }
 
@@ -867,84 +944,112 @@ vec4 whaleStage(vec2 p)
     float H = uRes.y;
     float W = uRes.x;
 
-    // ---- 鲸的位置：右三分之一，鼻尖略高，整体极缓地巡游 ----
-    vec2 base = vec2(W * 0.755, H * 0.430);
+    // ---- 鲸的位置：右三分之一，鼻尖朝左，整体极缓地巡游 ----
+    // 轮廓是照基准图 1:1 描的，体长约 0.63H，即画面宽度的三成左右。
+    vec2 base = vec2(W * 0.762, H * 0.470);
     base.x += (0.005 + 0.016 * uMidAtk) * H * sin(uTime * 0.55);
     base.y += 0.004 * H * sin(uTime * 0.31 + 1.2);
     vec2 q = (p - base) / H;
-    float tilt = -0.050 + 0.018 * uMidAtk * sin(uTime * 1.6);
+    float tilt = -0.012 + 0.016 * uMidAtk * sin(uTime * 1.6);
     float cs = cos(tilt);
     float sn = sin(tilt);
     q = vec2(q.x * cs + q.y * sn, -q.x * sn + q.y * cs);
 
-    // ---- 雾底：三层单层噪声，明暗差必须拉大 ----
-    // 上一版雾只做到 ±20% 的起伏、颜色又贴着鲸体，屏幕上就是一整片均匀蓝，
-    // 鲸完全融进去。这里把雾拆成"大团块 + 中团块 + 细颗粒"，乘出 0.30–1.25 的
-    // 可见亮度差，鲸才有东西可衬。
+    // ---- 雾底：基准图的关键是"雾比鲸亮"，方向必须反过来 ----
+    // 之前两版都按深空思路把雾压成深蓝、把鲸压成近黑，屏幕上就是一块挖孔。
+    // 这里雾走 orbCore→horizon 的亮青灰，鲸走中间调，靠"雾亮、鲸暗、
+    // 鲸背一道弧面反光"来分前后，这才是那张基准图的光比。
     vec2 fp = vec2(p.x / H, p.y / H);
-    float fogA = noise21(fp * vec2(1.65, 1.10) + vec2(uTime * 0.020, -uTime * 0.026));
-    float fogB = noise21(fp * vec2(4.20, 2.80) - vec2(uTime * 0.034, 0.0));
-    float fogC = noise21(fp * vec2(0.62, 0.50) + vec2(uTime * 0.010, uTime * 0.006));
-    float fog = fogA * 0.42 + fogB * 0.18 + fogC * 0.40;
-    float cloud = 0.30 + 0.95 * fog;
-    // 深色主题：雾压到很暗的深青，靠鲸的轮廓与背脊灯发亮
-    vec3 fogDark = mix(uOrbDeep, uHorizon, 0.20) * cloud * 0.62;
-    // 浅色主题：雾要亮，但同样要有团块，否则白底上什么都看不见
-    vec3 fogLight = mix(uHorizon, uRibbonC, 0.30) * (0.45 + 0.55 * fog);
-    vec3 fogCol = mix(fogDark, fogLight, uLightTheme);
-    // 上密下疏：画面上半压暗，才衬得住右边那只鲸
-    fogCol *= 0.70 + 0.38 * smoothstep(0.05, 1.05, fp.y);
+    float drift = uTime * 0.020;
+    float fogA = noise21(fp * vec2(0.38, 2.30) + vec2(drift, -drift * 0.4));
+    float fogB = noise21(fp * vec2(0.95, 0.70) - vec2(drift * 1.3, drift * 0.5));
+    float fogC = noise21(fp * vec2(3.20, 2.20) + vec2(0.0, drift * 1.1));
+    float fogD = noise21(fp * vec2(7.60, 5.40) - vec2(drift * 0.8, 0.0));
+    float fog = fogA * 0.34 + fogB * 0.30 + fogC * 0.22 + fogD * 0.14;
+    // 噪声动态范围只有 0.3–0.7，直接调制亮度就是一片平雾，先做对比拉伸
+    fog = clamp(0.50 + (fog - 0.50) * 1.90, 0.0, 1.0);
+    // 深色主题：orbCore→horizon 的亮青灰；浅色主题（blue/light/pink 在应用里都算浅色）
+    // 必须反过来走"地平线色→近白"，否则整个舞台会压成一块深紫，浅色主题直接报废。
+    vec3 fogDarkC = mix(uOrbCore, uHorizon, 0.55) * (0.40 + 0.58 * fog);
+    vec3 fogLightC = mix(uHorizon, uRibbonEdge, 0.76) * (0.82 + 0.18 * fog);
+    vec3 fogCol = mix(fogDarkC, fogLightC, uLightTheme);
+    // 上暗下亮：雾从底部透上来；右上角压一块更厚的暗雾压出对角
+    float vgA = 0.55 + 0.66 * smoothstep(-0.10, 0.98, fp.y);
+    float vgB = 0.94 + 0.10 * smoothstep(-0.10, 0.98, fp.y);
+    fogCol *= mix(vgA, vgB, uLightTheme);
+    fogCol *= 1.0 - mix(0.26, 0.10, uLightTheme) * gauss(length(vec2(fp.x - 1.02, fp.y + 0.02)) / 0.62);
+    fogCol *= 1.0 - mix(0.20, 0.08, uLightTheme) * gauss(length(vec2(fp.x + 0.02, fp.y - 1.04)) / 0.55);
 
     float halo = gauss(length(vec2(q.x * 0.55, q.y * 1.45)) / 0.46);
 
     // ---- 鲸体 ----
     float tailWag = 0.012 * uMidAtk * sin(uTime * 2.1);
     float d = whaleSdf(q, tailWag);
-    float mask = 1.0 - smoothstep(-0.006, 0.004, d);
-    float rim = gauss(d / 0.010);
-    float topEdge = 1.0 - smoothstep(-0.050, 0.035, q.y);
+    // 边缘只留 5px 的软过渡：基准图里的鲸是有明确边的实体，
+    // 上一版 0.03 的模糊边 + 暗光环，屏幕上是一团糊影。
+    float mask = 1.0 - smoothstep(-0.001, 0.002, d);
+    float rim = gauss(d / 0.006);
+    float topEdge = 1.0 - smoothstep(-0.030, 0.010, q.y);
 
-    // 鲸体必须明显暗于雾：上一版 bodyCol 和雾同一个亮度区间，剪影直接消失。
-    // 深色主题走"近乎黑蓝"，浅色主题走"深灰紫"，都与雾拉开一档以上。
-    vec3 bodyDark = mix(uOrbDeep, uOrbCore, 0.10) * 0.34;
-    vec3 bodyLight = mix(uRibbonA, uOrbDeep, 0.78) * 0.62;
-    vec3 bodyCol = mix(bodyDark, bodyLight, uLightTheme);
-    // 背亮腹暗：远处的鲸只剩一层上明下暗的体块，再亮就成实体贴图了
-    bodyCol *= 0.62 + 0.38 * clamp((0.052 - q.y) / 0.130, 0.0, 1.0);
+    // 鲸体不再是纯黑挖孔：基准图里鲸是"深青灰 + 背上一道弧面反光"，
+    // 用中间调才看得出是有厚度的东西，而不是被剪掉的一块。
+    vec3 bodyCol = mix(mix(uOrbCore, uOrbDeep, 0.60),
+                       mix(uRibbonA, uOrbDeep, 0.52), uLightTheme) * 0.58;
+    // ---- 圆柱式明暗：把"横截面是一个圆"这件事算进颜色里 ----
+    // 只用一层平面剪影，无论如何都读成贴纸；按 (q.y - 体轴)/半厚 求出一个
+    // 假法线的纵向分量 ny，再用 nz = sqrt(1-ny²) 判断"离轮廓有多近"，
+    // 就能做出背亮、腹暗、两侧边缘压深的体积感，成本只有两次 sqrt。
+    float ny = clamp((q.y - 0.000) / 0.076, -1.0, 1.0);
+    float nz = sqrt(max(0.0, 1.0 - ny * ny));
+    float lit = clamp(0.52 - 0.48 * ny, 0.0, 1.0);
+    bodyCol *= 0.55 + 0.62 * lit;
+    // 边缘压深：矢量场的 nz 越小越接近轮廓
+    bodyCol *= 0.55 + 0.45 * gauss(nz / 0.30);
+    // 背线下方的一道镜面高光，靠 ny 定位
+    float spec = gauss((ny + 0.42) / 0.20);
+    bodyCol += mix(uOrbCool, uHorizon, 0.70) * spec * (0.18 + 0.30 * uLowAtk);
+    // 鼻端那一小块高光，是基准图里"这里有个头"的第一眼依据
+    float noseHi = gauss(length(vec2(q.x + 0.300, q.y + 0.010)) / 0.040);
+    bodyCol += mix(uOrbRim, uHorizon, 0.50) * noseHi * 0.16;
+    // 外壳靠轮廓那一圈，让雾压进来一半：否则鲸永远像贴上去的一张剪纸
+    float innerFog = smoothstep(0.000, 0.034, -d);
+    bodyCol = mix(mix(bodyCol, fogCol, 0.50), bodyCol, innerFog);
 
-    // 肋骨：只在下腹，几条极淡的横向示意线，安静时几乎看不见
-    float ribPhase = fract(q.x * 8.0 + 0.5);
-    float ribD = min(ribPhase, 1.0 - ribPhase);
-    float belly = smoothstep(-0.030, 0.030, q.y);
-    float rib = gauss(ribD / 0.045) * mask * belly;
-    rib *= 0.05 + 0.16 * uHighAtk + 0.03 * uEnergy;
+    // 肋骨已去掉：上一版在下腹排了 8 条横线，屏幕上看着像一排牙/条文，
+    // 远景的鲸本来就不该看清肋骨，留着反而破坏"远处一个活物"的观感。
 
-    // 背脊灯串：14 颗，自尾（t=0）向头（t=1）排开
+    // 背脊灯串：12 颗，自尾（t=0）向头（t=1）排开，靠头一侧更密更亮
     float spine = 0.0;
-    for (int i = 0; i < 14; i++)
+    for (int i = 0; i < 12; i++)
     {
-        float t = (float(i) + 0.5) / 14.0;
-        float sx = mix(0.300, -0.300, t);
-        float sy = -0.056 - 0.010 * sin(t * 3.0);
-        float dd = length(vec2(q.x - sx, (q.y - sy) * 2.3)) / 0.020;
-        float flick = 0.78 + 0.22 * sin(uTime * 2.2 + float(i) * 2.1);
-        // 跑光：一道窄带沿背线推进，越到头部（高频越密）越快，见 uFlowPhase
-        float flow = gauss((t - uFlowPhase) / 0.085);
-        spine += gauss(dd) * flick * (0.45 + 0.55 * uEnergy + flow * (0.30 + 1.70 * uHighAtk));
+        float t = (float(i) + 0.5) / 12.0;
+        float sx = mix(0.190, -0.280, t);
+        // 背线随轮廓走：压在轮廓内侧一点，不能浮到鲸背外面
+        float sy = -0.052 + (sx + 0.315) * 0.055;
+        float dd = length(vec2(q.x - sx, (q.y - sy) * 2.4)) / (0.016 + 0.006 * t);
+        float flick = 0.82 + 0.18 * sin(uTime * 2.2 + float(i) * 2.1);
+        // 跑光：一道窄带沿背线推进，见 uFlowPhase
+        float flow = gauss((t - uFlowPhase) / 0.080);
+        spine += gauss(dd) * flick * (0.55 + 0.45 * uEnergy + flow * (0.30 + 1.45 * uHighAtk));
     }
 
-    // ---- 底缘薄网：网格坐标 + 噪声扰动，越靠下越虚 ----
-    float band = smoothstep(0.845 - 0.020 * uLowAtk, 0.995, fp.y);
-    vec2 np = vec2(p.x / H, (p.y / H - 0.70) * 1.70);
-    float warp = noise21(np * vec2(2.20, 1.60) + vec2(uTime * 0.030, 0.0)) - 0.50;
-    vec2 gq = vec2(np.x * 5.60 + warp * 1.10 + 0.030 * sin(uTime * 0.40 + np.x * 4.0) * uLowAtk,
-                   np.y * 3.20 + warp * 0.70);
+    // ---- 底缘薄网：三角网格 + 轻微扰动，越靠下越虚 ----
+    // 前一版格子 0.22H 见方又拉得极长，屏幕上像一排竖的草；
+    // 现在格距约 0.07H，三族线交叉成三角网，只有底边一条，不做满幅铺开。
+    float band = smoothstep(0.760 - 0.020 * uLowAtk, 0.995, fp.y);
+    vec2 np = vec2(p.x / H, (p.y / H - 0.66) * 1.35);
+    float warp = noise21(np * vec2(3.30, 2.40) + vec2(uTime * 0.030, 0.0)) - 0.50;
+    vec2 gq = vec2(np.x * 14.00 + warp * 0.55 + 0.030 * sin(uTime * 0.40 + np.x * 6.0) * uLowAtk,
+                   np.y * 11.60 + warp * 0.40);
     float fx = fract(gq.x);
     float fy = fract(gq.y);
-    float lx = min(fx, 1.0 - fx) / (0.012 + 0.070 * band);
-    float ly = min(fy, 1.0 - fy) / (0.012 + 0.060 * band);
-    float netLine = gauss(lx) + gauss(ly) * 0.85;
-    float netNode = gauss(lx) * gauss(ly);
+    float lx = min(fx, 1.0 - fx) / (0.010 + 0.075 * band);
+    float ly = min(fy, 1.0 - fy) / (0.010 + 0.075 * band);
+    // 第三族斜线：三族线交叉才成三角网，否则永远是方格 —— 基准图底缘是张三角网
+    float fz = fract(gq.x + gq.y);
+    float lz = min(fz, 1.0 - fz) / (0.010 + 0.075 * band);
+    float netLine = gauss(lx) + gauss(ly) + gauss(lz) * 0.80;
+    float netNode = (gauss(lx) * gauss(ly) + gauss(lx) * gauss(lz) + gauss(ly) * gauss(lz));
 
     // ---- 合成 ----
     vec3 col = fogCol;
@@ -952,23 +1057,34 @@ vec4 whaleStage(vec2 p)
     col += mix(uWave, uOrbCool, 0.35) * (0.010 + 0.050 * uLowAtk);
     col += mix(uOrbCool, uHorizon, 0.45) * halo * (0.040 + 0.080 * uLowAtk);
 
-    // 贴着鲸体的一圈压暗：剪影边缘要先"挖"出一道暗缝，才不会被雾的亮度顶平
-    float darkHalo = gauss((abs(d) - 0.010) / 0.026) * (1.0 - mask);
-    col *= 1.0 - 0.42 * darkHalo;
+    // 贴着鲸体的一圈压暗：只压很淡的一层，作用是让鲸从雾里"退"出来。
+    // 上一版压到 0.42 又铺得很宽，等于给鲸描了一圈黑边，看着就是个糊影。
+    float darkHalo = gauss((abs(d) - 0.004) / 0.014) * (1.0 - mask);
+    col *= 1.0 - 0.16 * darkHalo;
 
     col = mix(col, bodyCol, mask * 0.96);
-    col += mix(uOrbCool, uWave, 0.30) * rib;
-    // 背脊灯是这套画面唯一的"亮点"，必须压得住雾：上一版 0.42 的系数
-    // 在深蓝雾上几乎看不见，这里加到 1.0，并让扫过的那颗更白。
-    col += mix(uOrbCool, vec3(1.0, 1.0, 1.0), 0.55)
-           * spine * 1.05 * (0.62 + 0.38 * uEnergy) * (1.0 + 0.45 * uFlare);
-    vec3 rimCol = mix(uOrbCool, vec3(1.0, 1.0, 1.0), 0.60)
-                  * (0.42 + 0.40 * uLowAtk + 0.35 * uFlare);
-    col += rimCol * rim * (0.40 + 0.55 * topEdge);
+    // 肋弧：沿体轴等距的极淡竖弧，只在高频上来时才显形。
+    // 基准图里这些细弧是"机械结构"的唯一证据，不能没有，也不能太亮。
+    float ribF = fract((q.x + 0.320) * 26.0);
+    float ribLine = gauss(min(ribF, 1.0 - ribF) / 0.30);
+    float ribZone = smoothstep(-0.02, 0.06, q.y) * (1.0 - smoothstep(0.14, 0.30, q.x));
+    col += mix(uOrbCool, uOrbRim, 0.40) * ribLine * ribZone * mask
+           * (0.015 + 0.060 * uHighAtk + 0.010 * uEnergy);
+    // 眼：一个小亮点，是"这是活物"最便宜也最有效的信号
+    float eyeD = length(vec2(q.x + 0.292, q.y + 0.026)) / 0.011;
+    col += mix(uOrbCool, vec3(1.0, 1.0, 1.0), 0.75) * gauss(eyeD) * (0.55 + 0.35 * uEnergy);
+    // 背脊灯是这套画面唯一的"亮点"，必须压得住雾
+    col += mix(uOrbCool, vec3(1.0, 1.0, 1.0), 0.50)
+           * spine * 0.95 * (0.62 + 0.38 * uEnergy) * (1.0 + 0.40 * uFlare);
+    // 轮廓光只留背线那一侧极淡的一层，其余边缘一律不描：
+    // 只要沿整条轮廓描边，屏幕上就必然读成"发光线框"。
+    vec3 rimCol = mix(uOrbCool, vec3(1.0, 1.0, 1.0), 0.22)
+                  * (0.10 + 0.16 * uLowAtk + 0.10 * uFlare);
+    col += rimCol * rim * topEdge * 0.55;
 
-    vec3 netCol = mix(uRibbonEdge, uOrbCool, 0.45);
-    col += netCol * netLine * band * 0.130;
-    col += netCol * netNode * band * (0.45 * uHighAtk + 0.10);
+    vec3 netCol = mix(uRibbonEdge, uOrbCool, 0.55);
+    col += netCol * netLine * band * 0.055;
+    col += netCol * netNode * band * (0.26 * uHighAtk + 0.05);
 
     // 不透明：舞台本就要盖住 QPainter 的底色。上一版 0.94 会让主题底色透上来 6%，
     // 在亮底主题里等于把整幅雾又提亮一档，剪影更难分辨。
