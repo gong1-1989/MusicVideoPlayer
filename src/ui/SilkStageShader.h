@@ -1041,20 +1041,23 @@ vec4 whaleStage(vec2 p)
     float inside = step(0.0, wuv.x) * step(wuv.x, 1.0) * step(0.0, wuv.y) * step(wuv.y, 1.0);
     vec3 tex = texture2D(uWhaleTex, clamp(wuv, vec2(0.002), vec2(0.998))).rgb;
     float tlum = max(max(tex.r, tex.g), tex.b);
-    // 黑底 → alpha：贴图整体偏暗，阈值放在 0.02–0.065，软过渡防止边缘锯齿
-    float mask = smoothstep(0.020, 0.065, tlum) * inside;
+    // 黑底 → alpha：贴图整体偏暗，阈值放在 0.04–0.10，软过渡防止边缘锯齿
+    // （阈值太低会把轮廓外那圈压暗的黑底一起混进来，鲸周围就出现一圈脏边）
+    float mask = smoothstep(0.040, 0.100, tlum) * inside;
 
-    // 贴图原色偏暗。基准图里鲸是"半透明银灰"，只比雾暗一档，
-    // 所以曝光抬到 1.62，再做一次轻量的高光收敛（1/(1+0.3C)），
-    // 否则头部镜面反光会直接顶到纯白，鲸就成了一块发光的板子。
-    vec3 tint = mix(vec3(1.0), mix(uOrbCool, uOrbCore, 0.55) * 1.65, 0.42 * uLightTheme);
-    vec3 bodyCol = tex * 1.85 * tint;
-    bodyCol = bodyCol / (1.0 + 0.30 * bodyCol);
-    // 贴图的暗部是纯黑（生成时压了底），直接贴上去鲸就成了剪影；
-    // 基准图的鲸是银灰的，暗面也被雾里的散射光托起来了，所以先做一次 gamma<1 提中间调，
-    // 再补一点雾色的填充光，让腹部和鳍面不至于死黑。
-    bodyCol = pow(max(bodyCol, vec3(0.0)), vec3(0.86));
-    bodyCol += fogCol * (0.10 + 0.10 * smoothstep(0.005, 0.090, tlum));
+    // 贴图换成了半透明玻璃鲸之后，原来"贴图原色 × 曝光"的思路就不对了：
+    // 玻璃鲸本身是透光的介质，它的颜色应该是"穿过鲸看到的雾"，而不是贴图上的像素。
+    // 直接乘系数会带来两个毛病——比雾亮（成了白鲸），以及轮廓外一圈黑边
+    // （贴图黑底在软阈值处被混进雾里）。所以改成用贴图亮度当遮蔽度，
+    // 把雾色压暗/提亮：暗处 = 雾 × 0.52（有厚度感但不死黑），亮处 = 雾 × 1.30 再补青。
+    // 但注意不能用 smoothstep 把亮度压成 0/1：玻璃鲸的看点在"壳线与肋骨"的层次，
+    // 一压就成了一块平的淡蓝剪影。所以这里保留线性关系，暗壳→雾的 0.30，高光→雾的 1.20。
+    float tl = tlum;
+    // 浅色主题下鲸要染一点主题色（否则浅底上的玻璃鲸几乎没有存在感）
+    vec3 tint = mix(vec3(1.0), mix(uOrbCool, uOrbCore, 0.55) * 1.15, 0.45 * uLightTheme);
+    vec3 bodyCol = fogCol * (0.40 + 1.02 * tl);
+    bodyCol += vec3(0.022, 0.058, 0.068) * smoothstep(0.42, 0.88, tl) * 1.9 * tint;
+
     // 脉动：整体亮度跟着能量与高频瞬态走，这是"鲸在呼吸"的底噪。
     // 系数要比"看起来合理"更夸张：实机是 30fps 逐帧变化，静态截图上看不出 1.3 倍的差距，
     // 但连续播放时这一档差距正好被眼睛读成一次起伏。
@@ -1072,6 +1075,13 @@ vec4 whaleStage(vec2 p)
     float sy = -0.070 + (qw.x + 0.315) * 0.140;
     float pos = mix(0.300, -0.320, uFlowPhase);
     float flow = gauss((qw.x - pos) / 0.055) * gauss((qw.y - sy) / 0.022);
+    // 贴图缩到 1128px 宽再被雾纱压过之后，背上那排灯点几乎读不出来了，
+    // 而"鲸脊一排青灯"是这张基准图最容易辨认的特征，所以这里用 cos^14 在背线上
+    // 补一排等距的硬点光，只叠亮度、不动几何。高频来时它们一起爆亮。
+    float dotPh = (qw.x + 0.315) * 12.06;
+    float dotRow = pow(max(cos(dotPh * 3.14159), 0.0), 14.0);
+    float spineDots = dotRow * gauss((qw.y - sy) / 0.016) * mask
+                      * smoothstep(-0.30, -0.24, qw.x);
 
     // ---- 底缘薄网：不规则三角网，越靠下越实、往上化进雾里 ----
     // 基准图的底缘不是方格纸，是"星座连线"：格子有巴掌大、线有长有短、节点更亮。
@@ -1122,7 +1132,10 @@ vec4 whaleStage(vec2 p)
     // 雾纱压在鲸身上：基准图里鲸的后半身、背线和尾鳍都被一层横向雾吃掉，
     // 这是"半透明活物"与"贴纸"的区别。噪声按 y 拉长，纱才是一条条飘的，不是一团团。
     float veilN = noise21(vec2(qw.x * 1.30, qw.y * 4.60) + vec2(uTime * 0.020, 0.0));
-    float veil = smoothstep(0.34, 0.86, veilN) * (0.28 + 0.48 * smoothstep(-0.010, 0.060, q.y));    col = mix(col, mix(fogCol, fogCol * 1.22, 0.5), veil * mask * 0.55);
+    float veil = smoothstep(0.34, 0.86, veilN) * (0.28 + 0.48 * smoothstep(-0.010, 0.060, q.y));
+    col = mix(col, mix(fogCol, fogCol * 1.22, 0.5), veil * mask * 0.55);
+    // 背线灯点：底噪常亮一点点，高频/峰值时整排一起亮
+    col += vec3(0.10, 0.46, 0.50) * spineDots * (0.20 + 0.75 * uHighAtk + 0.30 * uFlare);
     // 跑光叠在鲸背上：高频才有，静音时几乎不可见；贴图里的灯点做底，这里只补"跑"
     col += mix(uOrbCool, vec3(1.0, 1.0, 1.0), 0.62)
            * flow * mask * (0.26 + 1.10 * uHighAtk) * (0.55 + 0.45 * uEnergy);
