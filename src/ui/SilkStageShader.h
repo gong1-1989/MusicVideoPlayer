@@ -947,9 +947,10 @@ vec4 whaleStage(vec2 p)
     float H = uRes.y;
     float W = uRes.x;
 
-    // ---- 鲸的位置：右三分之一，鼻尖朝左，整体极缓地巡游 ----
-    // 轮廓是照基准图 1:1 描的，体长约 0.63H，即画面宽度的三成左右。
-    vec2 base = vec2(W * 0.762, H * 0.470);
+    // ---- 鲸的位置：画面偏右三分之一，鼻尖朝左，整体极缓地巡游 ----
+    // 基准图量出来的位置是鲸心 0.65W、鲸宽约 0.49H；上一版按 0.762W/0.63H 画，
+    // 又大又靠右，和基准图一比就是"贴上去的另一只鲸"。
+    vec2 base = vec2(W * 0.712, H * 0.365);
     base.x += (0.005 + 0.016 * uMidAtk) * H * sin(uTime * 0.55);
     base.y += 0.004 * H * sin(uTime * 0.31 + 1.2);
     vec2 q = (p - base) / H;
@@ -986,60 +987,100 @@ vec4 whaleStage(vec2 p)
     }
     // 光从左上方斜下来：左上最亮、右下压深。上一版是"底部整体提亮"，
     // 四角一样亮，屏幕上就是一张蓝渐变海报，没有"雾里有光柱"的感觉。
-    float keyLight = gauss(length(vec2(fp.x - 0.16, fp.y - 0.10)) / 1.05);
-    float fogLum = (0.28 + 0.98 * keyLight) * (0.72 + 0.62 * fog);
+    // 与基准图逐格比对过：雾的亮度主要随 x 递减（172/169/156/132/97/73），
+    // y 只是让底边略暗。所以横向用一条 smoothstep 斜坡，而不是一块高斯光斑
+    // —— 高斯光斑只亮一角，屏幕中间会塌下去，看着像打了聚光灯的渐变。
+    // 与基准图逐格比对：亮度在 x≈0.35 之前是平台，之后才开始掉，到右缘只剩 0.42。
+    // 注意 fp.x 是按 H 归一的（0..2.28），横向的斜坡必须用 ax = p.x/W，
+    // 否则整条 0.30–0.95 的过渡被压进左边 42% 的画幅里，右侧就成一片平雾。
+    float ax = p.x / W;
+    float xFall = 1.0 - 0.58 * smoothstep(0.30, 0.95, ax);
+    float yFall = 1.0 - 0.06 * smoothstep(0.25, 1.05, fp.y);
+    // 横向霞带：把噪声往 y 方向拉长，才像一层层飘的雾，而不是圆团
+    float mistBand = noise21(vec2(ax * 1.10, fp.y * 4.20) + vec2(uTime * 0.012, 0.0));
+    // 噪声只给 ±15% 的起伏：基准图的雾在纵向几乎一样亮，
+    // 起伏给大了（原来 0.74–1.30）整幅就被噪声切成一块亮一块暗。
+    // 但完全没有中频反差又只剩一块渐变，所以单独把中高频两层（fogC/fogD）
+    // 以带通方式叠回来 —— 基准图的雾能看出"云有边"就是靠这一层。
+    // 幅度只给 ±0.20：上一版给到 ±0.45，屏幕上成了几块奶油色的光斑。
+    float cloudEdge = 1.0 + 0.32 * (fogC - 0.50) + 0.16 * (fogD - 0.50);
+    // 雾本身必须跟着低频动：之前只有最后那一下整幅增益（0.10*uEnergy），
+    // 静音 0.81 到强拍 0.95 的雾看起来一模一样，"脉动"根本读不出来。
+    // 这里直接让低频推动雾的亮度，0.70↔1.45 的 2 倍区间才像整片雾在呼吸。
+    float fogPulse = 0.72 + 0.45 * uLowAtk + 0.35 * uEnergy;
+    float fogLum = fogPulse * xFall * yFall * (0.82 + 0.32 * fog)
+                   * (0.80 + 0.32 * mistBand) * cloudEdge;
     fogCol *= mix(fogLum, 1.0, uLightTheme);
-    fogCol *= 1.0 - mix(0.34, 0.10, uLightTheme) * gauss(length(vec2(fp.x - 1.05, fp.y - 0.15)) / 0.60);
-    fogCol *= 1.0 - mix(0.22, 0.08, uLightTheme) * gauss(length(vec2(fp.x - 0.55, fp.y - 1.10)) / 0.55);
+    fogCol *= 1.0 - mix(0.30, 0.10, uLightTheme) * gauss(length(vec2(ax - 1.05, fp.y - 0.15)) / 0.62);
+    fogCol *= 1.0 - mix(0.18, 0.08, uLightTheme) * gauss(length(vec2(ax - 0.55, fp.y - 1.12)) / 0.55);
 
     float halo = gauss(length(vec2(q.x * 0.55, q.y * 1.45)) / 0.46);
 
     // ---- 鲸体：改为贴图 ----
     // 纯片元里画不出金属鲸（试过椭圆并集、剖面公式、多边形轮廓，都只能是"剪影"），
     // 所以鲸体改由一张纯黑底的侧视贴图承担：亮部即鲸体，黑底即透明。
-    // 贴图窗口 = 轮廓包围盒（宽 0.631H，宽高比 3.982），按 q 的局部坐标直接映射，
-    // 所以位置、倾斜、收缩仍由上面的 base/tilt 控制，贴图只负责表面。
+    // 贴图窗口 = 轮廓包围盒（宽 0.631H，宽高比 3.982）。基准图量出来鲸宽 0.49H，
+    // 上一版按 0.63H 画大了两成多，所以这里用 wScale 把局部坐标放大 1/0.82，
+    // 鲸就缩到 0.52H，位置也从 0.762W 挪到 0.65W（基准图鲸心在 0.65W）。
+    // 叠图复核：上一版缩到 0.52H 后反而比基准图小三成 —— 基准图鲸宽约 0.69H（0.30 屏宽），
+    // 所以 wScale 回到 1.09；鲸心同步从 0.65W/0.47H 移到 0.712W/0.365H（基准图鲸偏上偏右）。
+    float wScale = 1.090;
+    vec2 qw = q / wScale;
     vec2 wmin = vec2(-0.3155, -0.0795);
     vec2 wsz  = vec2(0.6310, 0.1585);
-    vec2 wuv  = (q - wmin) / wsz;
+    vec2 wuv  = (qw - wmin) / wsz;
     float inside = step(0.0, wuv.x) * step(wuv.x, 1.0) * step(0.0, wuv.y) * step(wuv.y, 1.0);
     vec3 tex = texture2D(uWhaleTex, clamp(wuv, vec2(0.002), vec2(0.998))).rgb;
     float tlum = max(max(tex.r, tex.g), tex.b);
-    // 黑底 → alpha：贴图整体偏暗，阈值放在 0.02–0.06，软过渡防止边缘锯齿
+    // 黑底 → alpha：贴图整体偏暗，阈值放在 0.02–0.065，软过渡防止边缘锯齿
     float mask = smoothstep(0.020, 0.065, tlum) * inside;
 
-    // 贴图原色偏暗，但直接 2.3 倍曝光会把头部的镜面反光推到纯白，
-    // 鲸就成了一块发光的板子；收到 1.55 并整体压 0.86，让鲸仍比雾暗一档。
+    // 贴图原色偏暗。基准图里鲸是"半透明银灰"，只比雾暗一档，
+    // 所以曝光抬到 1.62，再做一次轻量的高光收敛（1/(1+0.3C)），
+    // 否则头部镜面反光会直接顶到纯白，鲸就成了一块发光的板子。
     vec3 tint = mix(vec3(1.0), mix(uOrbCool, uOrbCore, 0.55) * 1.65, 0.42 * uLightTheme);
-    vec3 bodyCol = tex * 1.55 * 0.86 * tint;
+    vec3 bodyCol = tex * 1.85 * tint;
+    bodyCol = bodyCol / (1.0 + 0.30 * bodyCol);
+    // 贴图的暗部是纯黑（生成时压了底），直接贴上去鲸就成了剪影；
+    // 基准图的鲸是银灰的，暗面也被雾里的散射光托起来了，所以先做一次 gamma<1 提中间调，
+    // 再补一点雾色的填充光，让腹部和鳍面不至于死黑。
+    bodyCol = pow(max(bodyCol, vec3(0.0)), vec3(0.86));
+    bodyCol += fogCol * (0.10 + 0.10 * smoothstep(0.005, 0.090, tlum));
     // 脉动：整体亮度跟着能量与高频瞬态走，这是"鲸在呼吸"的底噪。
     // 系数要比"看起来合理"更夸张：实机是 30fps 逐帧变化，静态截图上看不出 1.3 倍的差距，
     // 但连续播放时这一档差距正好被眼睛读成一次起伏。
     bodyCol *= 0.70 + 0.45 * uEnergy + 0.55 * uHighAtk + 0.45 * uFlare;
     // 外壳边缘让雾压进来一点，鲸才坐进雾里而不是浮在上面；
-    // 腹部再额外沉进雾里一档：基准图里鲸的下半身是被雾吃掉的，只留背线与舱窗。
+    // 腹部与尾段再额外沉进雾里：基准图里鲸的下半身、背鳍后面全被雾吃掉，
+    // 只剩头、舱窗和一排灯。不这么做，贴图上的高对比会读成"一张硬贴纸"。
     float innerFog = smoothstep(0.020, 0.110, tlum);
     bodyCol = mix(mix(bodyCol, fogCol, 0.38), bodyCol, innerFog);
-    bodyCol = mix(bodyCol, fogCol, smoothstep(0.018, 0.075, q.y) * 0.32);
+    float bellyMix = smoothstep(-0.004, 0.062, qw.y) * 0.42
+                     + smoothstep(0.090, 0.280, qw.x) * 0.26;
+    bodyCol = mix(bodyCol, fogCol, min(0.62, bellyMix));
 
     // 跑光：贴图自带一排灯点，这里只叠一道沿背线推进的窄亮带
-    float sy = -0.070 + (q.x + 0.315) * 0.140;
+    float sy = -0.070 + (qw.x + 0.315) * 0.140;
     float pos = mix(0.300, -0.320, uFlowPhase);
-    float flow = gauss((q.x - pos) / 0.055) * gauss((q.y - sy) / 0.022);
+    float flow = gauss((qw.x - pos) / 0.055) * gauss((qw.y - sy) / 0.022);
 
     // ---- 底缘薄网：不规则三角网，越靠下越实、往上化进雾里 ----
     // 基准图的底缘不是方格纸，是"星座连线"：格子有巴掌大、线有长有短、节点更亮。
     // 所以频率降到约 0.05H 一格，再用两层低频噪声把格子揉歪，
     // 三族线交叉成三角，最后用 band² 收口，避免出现一条横贯整幅的直边。
-    float band = smoothstep(0.760 - 0.030 * uLowAtk, 1.020, fp.y);
+    // 起带高度随 x 抬升：基准图的网在左下最高（到 0.70H），往右一路沉下去直到看不出。
+    // 用常数起带会在整幅底下铺出一条等高的边，跟基准图那种"只有左下角有网"完全不符。
+    float band = smoothstep(0.700 + 0.260 * ax - 0.030 * uLowAtk, 1.030, fp.y);
     vec2 np = vec2(p.x / H, (p.y / H - 0.66) * 1.35);
     float warpA = noise21(np * vec2(1.90, 1.60) + vec2(uTime * 0.025, 0.0)) - 0.50;
     float warpB = noise21(np * vec2(4.60, 3.40) - vec2(0.0, uTime * 0.020)) - 0.50;
-    float warp = warpA * 3.2 + warpB * 1.2;
+    float warp = warpA * 1.6 + warpB * 0.8;
     // np.x 按 H 归一，底带里横向有 2.3 个单位、纵向只有 0.32 个，
     // 所以纵向频率必须比横向高得多，否则一整条带里只有两排格子，看着像水面波纹。
-    vec2 gq = vec2(np.x * 13.00 + warp + 0.060 * sin(uTime * 0.40 + np.x * 6.0) * uLowAtk,
-                   np.y * 22.00 + warpA * 2.4 + warpB * 1.0);
+    // 频率本身再随 x 缓慢变化，格距就不等宽 —— 等宽网格一眼就看出是程序生成的。
+    float xRate = 11.0 + 5.0 * (noise21(vec2(ax * 0.85, 1.30)) - 0.50);
+    vec2 gq = vec2(np.x * xRate + warp + 0.060 * sin(uTime * 0.40 + np.x * 6.0) * uLowAtk,
+                   np.y * 18.00 + warpA * 1.4 + warpB * 0.7);
     float fx = fract(gq.x);
     float fy = fract(gq.y);
     float lx = min(fx, 1.0 - fx) / (0.008 + 0.035 * band);
@@ -1049,6 +1090,11 @@ vec4 whaleStage(vec2 p)
     float lz = min(fz, 1.0 - fz) / (0.008 + 0.035 * band);
     float netLine = gauss(lx) + gauss(ly) + gauss(lz) * 0.80;
     float netNode = (gauss(lx) * gauss(ly) + gauss(lx) * gauss(lz) + gauss(ly) * gauss(lz));
+    // 线有长有短、节点有亮有暗：全部同亮度的话，网格会读成一张规整的纱。
+    // 用 smoothstep 把噪声削成"成簇出现"的斑块 —— 基准图的网是一堆一堆的三角，
+    // 间距不均、中间大片空着，而不是一整张均匀的渔网。
+    float netMask = smoothstep(0.18, 0.72, noise21(vec2(gq.x * 0.16, gq.y * 0.22) + 7.0)) + 0.22;
+    netMask *= smoothstep(0.95, 0.58, ax);
 
     // ---- 合成 ----
     vec3 col = fogCol;
@@ -1060,14 +1106,19 @@ vec4 whaleStage(vec2 p)
     col += mix(uOrbCool, uHorizon, 0.45) * halo
            * (0.040 + 0.080 * uLowAtk + 0.10 * uEnergy + 0.22 * uFlare);
 
-    col = mix(col, bodyCol, mask);
+    col = mix(col, bodyCol, mask * 0.92);
+    // 雾纱压在鲸身上：基准图里鲸的后半身、背线和尾鳍都被一层横向雾吃掉，
+    // 这是"半透明活物"与"贴纸"的区别。噪声按 y 拉长，纱才是一条条飘的，不是一团团。
+    float veilN = noise21(vec2(qw.x * 1.30, qw.y * 4.60) + vec2(uTime * 0.020, 0.0));
+    float veil = smoothstep(0.34, 0.86, veilN) * (0.28 + 0.48 * smoothstep(-0.010, 0.060, q.y));
+    col = mix(col, mix(fogCol, fogCol * 1.22, 0.5), veil * mask * 0.55);
     // 跑光叠在鲸背上：高频才有，静音时几乎不可见；贴图里的灯点做底，这里只补"跑"
     col += mix(uOrbCool, vec3(1.0, 1.0, 1.0), 0.62)
            * flow * mask * (0.26 + 1.10 * uHighAtk) * (0.55 + 0.45 * uEnergy);
 
     vec3 netCol = mix(uRibbonEdge, uOrbCool, 0.55);
-    col += netCol * netLine * band * band * (0.026 + 0.030 * uEnergy);
-    col += netCol * netNode * band * band * (0.10 * uHighAtk + 0.02 + 0.05 * uFlare);
+    col += netCol * netLine * band * band * (0.075 + 0.050 * uEnergy) * netMask;
+    col += netCol * netNode * band * band * (0.22 * uHighAtk + 0.14 + 0.10 * uFlare) * netMask;
 
     // 不透明：舞台本就要盖住 QPainter 的底色。上一版 0.94 会让主题底色透上来 6%，
     // 在亮底主题里等于把整幅雾又提亮一档，剪影更难分辨。
