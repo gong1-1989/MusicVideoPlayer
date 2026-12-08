@@ -1079,6 +1079,7 @@ private slots:
     void streamProxyResumesTruncatedCache();
     void streamProxyResumesTruncatedPartialCache();
     void streamProxyWritesCompleteDiskCache();
+    void streamProxyReleaseCacheFileKeepsData();
     void streamProxyResumesDiskCacheFromPartialFile();
     void mediaCacheLayoutForMusicAndVideo();
     void hlsCompleteCacheRecognition();
@@ -3977,6 +3978,86 @@ void CoreLogicTest::streamProxyWritesCompleteDiskCache()
         QCOMPARE(body, upstream.body);
         QCOMPARE(upstream.requestCount, requestsAfterDownload);
     }
+}
+
+void CoreLogicTest::streamProxyReleaseCacheFileKeepsData()
+{
+    // 缓存中心“手动释放”入口：只应放开句柄与条目，磁盘正文必须保留，
+    // 否则用户一清句柄就得重下整段。
+    QTemporaryDir dataDir;
+    QVERIFY(dataDir.isValid());
+    const QByteArray oldDataDir = qgetenv("MVP_DATA_DIR");
+    const bool hadDataDir = qEnvironmentVariableIsSet("MVP_DATA_DIR");
+    struct EnvGuard
+    {
+        QByteArray oldValue;
+        bool had = false;
+        ~EnvGuard()
+        {
+            if (had)
+                qputenv("MVP_DATA_DIR", oldValue);
+            else
+                qunsetenv("MVP_DATA_DIR");
+        }
+    } guard{oldDataDir, hadDataDir};
+    qputenv("MVP_DATA_DIR", dataDir.path().toUtf8());
+
+    RangeSupportingServer upstream;
+    upstream.body = proxyTestBody(1000);
+    QVERIFY(upstream.listen(QHostAddress::LocalHost));
+
+    const QString upstreamUrl =
+        QStringLiteral("http://127.0.0.1:%1/audio/release-cache.mp3").arg(upstream.serverPort());
+    MediaItem item;
+    item.type = MediaType::Music;
+    item.title = QStringLiteral("释放句柄测试");
+    item.url = upstreamUrl;
+    item.online = true;
+    QVERIFY(MediaCache::isCacheable(item));
+    const QString cachePath = MediaCache::filePathForItem(item);
+    QVERIFY(!cachePath.isEmpty());
+
+    auto fetchAll = [](const QUrl &local, QByteArray *head, QByteArray *body) {
+        QTcpSocket socket;
+        socket.connectToHost(local.host(), quint16(local.port()));
+        if (!socket.waitForConnected(3000))
+            return false;
+        socket.write("GET " + local.path().toUtf8() + " HTTP/1.1\r\n"
+                     "Host: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        socket.flush();
+        return readProxyResponse(&socket, head, body);
+    };
+
+    StreamProxy proxy;
+    QVERIFY(proxy.start());
+    const QUrl local =
+        proxy.proxyUrlFor(QUrl(upstreamUrl), {}, cachePath, MediaCache::cacheIdentity(item));
+    QVERIFY(local.isValid());
+
+    QByteArray head;
+    QByteArray body;
+    QVERIFY(fetchAll(local, &head, &body));
+    QVERIFY2(head.startsWith("HTTP/1.1 200"), head.constData());
+    QCOMPARE(body, upstream.body);
+    QTRY_COMPARE_WITH_TIMEOUT(MediaCache::fileSize(cachePath), qint64(1000), 3000);
+    QCOMPARE(proxy.cacheStats().entries, 1);
+    QVERIFY(proxy.cacheStats().bytes > 0);
+
+    const int requestsBeforeRelease = upstream.requestCount;
+    proxy.releaseCacheFile(cachePath);
+    QCOMPARE(proxy.cacheStats().entries, 0);
+    QCOMPARE(proxy.cacheStats().bytes, qint64(0));
+    // 正文留在磁盘，旁车元数据仍然有效。
+    QCOMPARE(MediaCache::fileSize(cachePath), qint64(1000));
+    MediaCache::State state;
+    QVERIFY(MediaCache::readState(cachePath, &state));
+    QVERIFY(state.complete);
+
+    // 再播同一地址：重新打开文件命中，不再回源。
+    QVERIFY(fetchAll(local, &head, &body));
+    QVERIFY2(head.startsWith("HTTP/1.1 200"), head.constData());
+    QCOMPARE(body, upstream.body);
+    QCOMPARE(upstream.requestCount, requestsBeforeRelease);
 }
 
 void CoreLogicTest::streamProxyResumesDiskCacheFromPartialFile()
