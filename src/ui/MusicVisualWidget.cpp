@@ -917,6 +917,37 @@ void MusicVisualWidget::drawTrackInfo(QPainter &painter, const QRectF &rect, int
                      Qt::AlignRight | Qt::AlignVCenter,
                      metaMetrics.elidedText(metaParts.join(QStringLiteral("   ·   ")),
                                             Qt::ElideRight, int(blockWidth)));
+
+    // 右栏脊线：歌名右端外侧 4px 竖向色带，把标题块的右边界钉住，
+    // 让右侧文字不再“浮”在空场里。只覆盖歌名高度、不延伸到歌词区，
+    // 否则会读成滚动条。色路取主题里的虹彩三点，与主光和弧同一套语言。
+    const StagePalette &spinePal = paletteAt(m_visualTheme);
+    const qreal spineW = compact ? 3.0 : 4.0;
+    const qreal spineX = right + (compact ? 10.0 : 14.0);
+    // 起止紧贴字形块：跳过字体上方的空白行高，不让色带尾巴压到元信息行。
+    const qreal spineTop = titleTop + titlePx * 0.10;
+    const qreal spineH = titlePx * 1.06;
+    QLinearGradient spine(spineX, spineTop, spineX, spineTop + spineH);
+    if (m_lightTheme) {
+        spine.setColorAt(0.00, withAlpha(QColor(56, 118, 188), 210));
+        spine.setColorAt(0.55, withAlpha(QColor(108, 84, 178), 155));
+        spine.setColorAt(1.00, withAlpha(QColor(184, 96, 152), 85));
+    } else {
+        spine.setColorAt(0.00, withAlpha(spinePal.arcA, 210));
+        spine.setColorAt(0.55, withAlpha(spinePal.arcB, 150));
+        spine.setColorAt(1.00, withAlpha(spinePal.arcC, 60));
+    }
+    // 纯填充不描边：4px 上加描边或圆角会糊成 2px，失去刻度感。
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(spine);
+    painter.drawRect(QRectF(spineX, spineTop, spineW, spineH));
+
+    // 双线脊：主带左侧 1px 极淡同色线，和光核那三道细环同语言。
+    painter.setBrush(Qt::NoBrush);
+    painter.setPen(QPen(withAlpha(m_lightTheme ? QColor(120, 140, 200) : spinePal.arcA, 40),
+                        1.0));
+    painter.drawLine(QPointF(spineX - 3.0, spineTop),
+                     QPointF(spineX - 3.0, spineTop + spineH));
 }
 
 /// @brief 绘制右侧右对齐的歌词块，当前行换成冰蓝并加下划线。
