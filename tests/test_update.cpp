@@ -4,6 +4,7 @@
 #include "net/HttpClient.h"
 #include "update/UpdateDownloader.h"
 #include "update/UpdateManifest.h"
+#include "update/UpdateService.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -119,6 +120,11 @@ private slots:
     void downloaderVerifiesCompletedPartBeforeReady();
     void downloaderDropsCorruptedPartAndFails();
     void downloaderRejectsInsecureSource();
+    /// 更新检查服务的入口清洗、信任根与错误聚合（真实抓取另有集成路径）。
+    void updateServiceRejectsMissingSources();
+    void updateServiceRequiresHttpsManifest();
+    void updateServiceDeduplicatesCandidates();
+    void updateServiceReportsMissingHttpClient();
 };
 
 void UpdateManifestTest::validManifestParses()
@@ -374,6 +380,82 @@ void UpdateManifestTest::downloaderRejectsInsecureSource()
     // 但文件必须不存在——调用方只能看 success 标志，不能拿路径就当包已就绪。
     QVERIFY(downloader.localPath().endsWith(QStringLiteral("update/1.2.3/package.zip")));
     QVERIFY(!QFileInfo::exists(downloader.localPath()));
+}
+
+/// @brief 没有配置更新源时同步收口，只发一次失败，不进入异步链路。
+void UpdateManifestTest::updateServiceRejectsMissingSources()
+{
+    HttpClient http;
+    UpdateService service(&http);
+    QSignalSpy finished(&service, &UpdateService::checkFinished);
+
+    service.check(QStringList(), QStringLiteral("1.2.3"));
+    QCOMPARE(finished.count(), 1);
+    QCOMPARE(finished.at(0).at(0).toBool(), false);
+    QCOMPARE(finished.at(0).at(1).toBool(), false);
+    QVERIFY(finished.at(0).at(3).toString().contains(QStringLiteral("没有配置更新源")));
+
+    // 只有空白串同样视为“没有更新源”，且不能发出第二个终态。
+    service.check(QStringList{QStringLiteral("   "), QStringLiteral("")},
+                  QStringLiteral("1.2.3"));
+    QCOMPARE(finished.count(), 2);
+    QVERIFY(finished.at(1).at(3).toString().contains(QStringLiteral("没有配置更新源")));
+}
+
+/// @brief 清单地址是信任根：明文 HTTP 必须在发请求前就被拒绝。
+void UpdateManifestTest::updateServiceRequiresHttpsManifest()
+{
+    HttpClient http;
+    UpdateService service(&http);
+    QSignalSpy finished(&service, &UpdateService::checkFinished);
+
+    service.check(QStringList{QStringLiteral("http://127.0.0.1:9/latest.json"),
+                              QStringLiteral("ftp://cdn.example.com/latest.json")},
+                  QStringLiteral("1.2.3"));
+
+    QCOMPARE(finished.count(), 1);
+    QCOMPARE(finished.at(0).at(0).toBool(), false);
+    QCOMPARE(finished.at(0).at(1).toBool(), false);
+    const QString error = finished.at(0).at(3).toString();
+    // 两个候选都要在错误链里出现，且都说明原因，不能只报最后一个。
+    QVERIFY(error.contains(QStringLiteral("127.0.0.1")));
+    QVERIFY(error.contains(QStringLiteral("cdn.example.com")));
+    QVERIFY(error.contains(QStringLiteral("必须是 HTTPS")));
+}
+
+/// @brief 重复候选先去重：同一个地址只应产生一条错误，不重复请求。
+/// @note 两个候选都用明文地址，拒绝发生在上游访问之前，因此本用例完全离线。
+void UpdateManifestTest::updateServiceDeduplicatesCandidates()
+{
+    HttpClient http;
+    UpdateService service(&http);
+    QSignalSpy finished(&service, &UpdateService::checkFinished);
+
+    const QString duplicated = QStringLiteral("http://dup.example.com/latest.json");
+    const QString other = QStringLiteral("http://other.example.com/latest.json");
+    service.check(QStringList{duplicated, other, QStringLiteral("  ") + duplicated},
+                  QStringLiteral("1.2.3"));
+
+    QCOMPARE(finished.count(), 1);
+    const QString error = finished.at(0).at(3).toString();
+    // 去重后每个地址只出现一次错误；重复候选不会让错误链变长。
+    QCOMPARE(error.count(QStringLiteral("dup.example.com")), 1);
+    QCOMPARE(error.count(QStringLiteral("other.example.com")), 1);
+}
+
+/// @brief 未注入 HTTP 客户端时必须明确报错，不能空指针崩溃。
+void UpdateManifestTest::updateServiceReportsMissingHttpClient()
+{
+    UpdateService service(nullptr);
+    QSignalSpy finished(&service, &UpdateService::checkFinished);
+
+    service.check(QStringList{QStringLiteral("https://example.com/latest.json")},
+                  QStringLiteral("1.2.3"));
+
+    QCOMPARE(finished.count(), 1);
+    QCOMPARE(finished.at(0).at(0).toBool(), false);
+    QCOMPARE(finished.at(0).at(3).toString(),
+             QStringLiteral("HTTP 客户端未初始化"));
 }
 
 QTEST_GUILESS_MAIN(UpdateManifestTest)

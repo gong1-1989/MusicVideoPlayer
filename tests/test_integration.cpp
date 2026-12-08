@@ -290,6 +290,8 @@ private slots:
     void hlsCacheCoordinatorPlaybackPreemptsDownload();
     void hlsCacheCoordinatorRunsNextAfterFailure();
     void hlsCacheCoordinatorShutdownDropsPending();
+    /// 构建器拒绝（非 HLS 地址）必须回 requestRejected，且不卡住后续请求。
+    void hlsCacheCoordinatorRejectsUncacheableRequest();
     void audioSpectrumAnalyzerEmitsLevelsAndIdleSilence();
     void hlsCacheBuilderMergesSingleFileAudio();
     void hlsCacheBuilderKeepsTrackPathsDistinct();
@@ -305,6 +307,8 @@ private slots:
     void streamProxyPreservesEncodedSegmentQuery();
     void streamProxyServesFirstSegmentOfLongPlaylist();
     void streamProxyDeduplicatesConcurrentHlsSegments();
+    /// 播放器中途断开连接不能拖垮代理，也不能留下不可用的半条缓存。
+    void streamProxySurvivesClientDisconnect();
     void streamProxyRetriesAfterFailedSegmentCache();
     void streamProxyRetriesOnlyFailedRange();
     void streamProxyReleaseCacheFileClosesEntry();
@@ -3635,6 +3639,55 @@ void IntegrationTest::hlsCacheCoordinatorShutdownDropsPending()
     QCOMPARE(queuedStarts, 0);
 }
 
+/// @brief 回归：构建器无法启动（直链 MP4 不是 HLS）时必须回 requestRejected，
+///        不能只发 requestStarted 后静默卡住，也不能堵住后面的排队请求。
+void IntegrationTest::hlsCacheCoordinatorRejectsUncacheableRequest()
+{
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    server.handler = [](const LocalHttpServer::Request &, QTcpSocket *socket) {
+        // 请求不该真正发出：拒绝发生在上游访问之前。
+        LocalHttpServer::respond(socket, 200, QByteArrayLiteral("plain"), "video/mp4");
+    };
+
+    HttpClient http;
+    HlsCacheCoordinator coordinator(&http);
+    QStringList started;
+    QStringList rejected;
+    QObject::connect(&coordinator, &HlsCacheCoordinator::requestStarted, &coordinator,
+                     [&started](const QString &requestId, const MediaItem &) {
+                         started.append(requestId);
+                     });
+    QObject::connect(&coordinator, &HlsCacheCoordinator::requestRejected, &coordinator,
+                     [&rejected](const QString &requestId, const MediaItem &,
+                                 const QString &) { rejected.append(requestId); });
+
+    auto makeItem = [&server](const QString &name) {
+        MediaItem item;
+        item.type = MediaType::Video;
+        item.title = name;
+        item.online = true;
+        // 直链 MP4 走 StreamProxy 整段落盘，不该再进 HLS 缓存构建器。
+        item.url = server.url(QStringLiteral("/direct/") + name + QStringLiteral(".mp4"));
+        return item;
+    };
+    const MediaItem first = makeItem(QStringLiteral("直链甲"));
+    const MediaItem second = makeItem(QStringLiteral("直链乙"));
+
+    QVERIFY(coordinator.requestDownload(QStringLiteral("dl-direct-a"), first, first.url, {}));
+    QVERIFY(coordinator.requestDownload(QStringLiteral("dl-direct-b"), second, second.url, {}));
+
+    QTRY_VERIFY_WITH_TIMEOUT(rejected.contains(QStringLiteral("dl-direct-a")), 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(rejected.contains(QStringLiteral("dl-direct-b")), 3000);
+    // 拒绝不是“启动成功”：不能给下载列表发 requestStarted 假进度。
+    QVERIFY(started.isEmpty());
+    QVERIFY(!coordinator.isActive(QStringLiteral("dl-direct-a")));
+    QVERIFY(!coordinator.isActive(QStringLiteral("dl-direct-b")));
+    // 拒绝发生在上游之前：本地服务一次请求都不该收到。
+    QCOMPARE(server.requests.size(), 0);
+    coordinator.shutdown();
+}
+
 /// @brief 回归：频谱分析必须从播放器 PCM 提取能量，播放器缺失时拒绝采集，
 ///        无新数据 150ms 后衰减为静音，停止采集后不再发帧。
 void IntegrationTest::audioSpectrumAnalyzerEmitsLevelsAndIdleSilence()
@@ -4630,6 +4683,52 @@ void IntegrationTest::streamProxyDeduplicatesConcurrentHlsSegments()
 
     one->deleteLater();
     two->deleteLater();
+    proxy.shutdown();
+}
+
+/// @brief 回归：播放器中途强制断开（拖动/停止会直接 abort 连接）后，
+///        代理必须继续监听，且同一地址再次请求能拿到完整正文。
+void IntegrationTest::streamProxySurvivesClientDisconnect()
+{
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    const QByteArray payload(96 * 1024, 'k');
+    server.handler = [payload](const LocalHttpServer::Request &, QTcpSocket *socket) {
+        LocalHttpServer::respond(socket, 200, payload, "video/mp4");
+    };
+
+    StreamProxy proxy;
+    QVERIFY(proxy.start());
+    const QUrl proxied = proxy.proxyUrlFor(server.url(QStringLiteral("/abort/body.mp4")));
+    QVERIFY(proxied.isValid());
+
+    // 手工 socket：只读到第一段正文就 abort，模拟播放器停止时的连接终止。
+    QTcpSocket raw;
+    raw.connectToHost(proxied.host(), static_cast<quint16>(proxied.port()));
+    QVERIFY(raw.waitForConnected(3000));
+    const QByteArray request = "GET " + proxied.path(QUrl::FullyEncoded).toUtf8()
+                               + (proxied.query().isEmpty()
+                                      ? QByteArray()
+                                      : QByteArray("?") + proxied.query(QUrl::FullyEncoded).toUtf8())
+                               + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    raw.write(request);
+    QTRY_VERIFY_WITH_TIMEOUT(raw.bytesAvailable() > 0, 3000);
+    raw.read(128);
+    raw.abort();
+
+    // 代理线程要处理断开事件；期间不能崩，也不能停止监听。
+    QTest::qWait(150);
+    QVERIFY(proxy.isListening());
+
+    // 断开后同一地址再请求：正文必须完整，证明半条缓存被正确丢弃/续写。
+    HttpClient client;
+    QNetworkReply *reply = client.get(proxied);
+    QVERIFY(reply != nullptr);
+    QSignalSpy finished(reply, &QNetworkReply::finished);
+    QTRY_VERIFY_WITH_TIMEOUT(finished.count() > 0, 5000);
+    QVERIFY(HttpClient::isHttpSuccess(reply));
+    QCOMPARE(reply->readAll(), payload);
+    reply->deleteLater();
     proxy.shutdown();
 }
 
