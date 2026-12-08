@@ -36,6 +36,8 @@
 #include "ui/ThemeManager.h"
 #include "ui/UiIcons.h"
 #include "ui/VideoTreeView.h"
+#include "ui/VideoStage.h"
+#include "ui/VideoSurface.h"
 #include "update/UpdateSession.h"
 
 #include <QApplication>
@@ -183,6 +185,37 @@ int distinctColors(const QImage &image)
     return colors.size();
 }
 
+/// 与 MusicVisualWidget::drawDisc() 保持同一套几何：圆心 (0.26w, 0.42h)、
+/// 半径 0.235×短边；只取圆盘内侧 80% 区域，避开外圈光晕。
+QRect discInnerRect(const QImage &frame)
+{
+    if (frame.isNull())
+        return QRect();
+    const qreal w = frame.width();
+    const qreal h = frame.height();
+    const qreal radius = qMin(w, h) * 0.235 * 0.8;
+    const QPointF center(w * 0.260, h * 0.420);
+    return QRect(qRound(center.x() - radius), qRound(center.y() - radius),
+                 qRound(radius * 2), qRound(radius * 2));
+}
+
+/// 画一张两色拼接的封面，旋转时像素才会真正变化（纯色转起来看不出来）。
+QPixmap makeCoverPixmap(const QString &path)
+{
+    QImage image(240, 240, QImage::Format_RGB32);
+    image.fill(QColor(QStringLiteral("#1b2a6b")));
+    QPainter painter(&image);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(QStringLiteral("#ff8ab5")));
+    painter.drawRect(QRect(0, 0, 120, 240));
+    painter.setBrush(QColor(QStringLiteral("#6fe6ff")));
+    painter.drawRect(QRect(120, 0, 120, 120));
+    painter.end();
+    if (!image.save(path))
+        return QPixmap();
+    return QPixmap(path);
+}
+
 } // namespace
 
 class UiLogicTest : public QObject
@@ -233,6 +266,12 @@ private slots:
     /// 动感视图是唯一没有渲染回归的一层：它必须真的按频谱与主题画出不同的像素。
     void musicVisualWidgetPaintsFrameThatFollowsSpectrum();
     void musicVisualWidgetLightThemeStaysReadable();
+    /// 封面、歌词高亮与唱片旋转这三条也没有回归。
+    void musicVisualWidgetDrawsCoverOnDisc();
+    void musicVisualWidgetDiscRotationFreezesWhenPaused();
+    void musicVisualWidgetLyricHighlightChangesFrame();
+    /// 视频层（VideoStage + VideoSurface）圆角裁剪与描边。
+    void videoStageClipsSurfaceToRoundedCorners();
 };
 
 void UiLogicTest::lyricsClearCancelsPendingRequest()
@@ -2391,6 +2430,165 @@ void UiLogicTest::musicVisualWidgetLightThemeStaysReadable()
     QVERIFY2(lightRatio > 0.05, qPrintable(QString::number(double(lightRatio))));
     QVERIFY2(distinctColors(lightCoolFrame) > 16,
              qPrintable(QString::number(distinctColors(lightCoolFrame))));
+}
+
+/// @brief 本地封面必须真的画进圆盘，且不是用纯色块糊掉整张图。
+void UiLogicTest::musicVisualWidgetDrawsCoverOnDisc()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString coverPath = dir.filePath(QStringLiteral("cover.png"));
+    QVERIFY(!makeCoverPixmap(coverPath).isNull());
+
+    MusicVisualWidget widget;
+    widget.resize(700, 420);
+    widget.setVisualTheme(0);
+    widget.setLightTheme(false);
+    widget.setPlaying(false);
+
+    MediaItem item;
+    item.type = MediaType::Music;
+    item.title = QStringLiteral("有封面的曲目");
+    item.artist = QStringLiteral("测试歌手");
+    item.durationMs = 180000;
+    item.online = false;
+    item.posterUrl = QUrl::fromLocalFile(coverPath);
+
+    // 先不给封面取一张基准帧；再给封面，圆盘区域必须出现可辨差异。
+    widget.setTrack(MediaItem{});
+    const QImage plainFrame = widget.grab().toImage();
+
+    widget.setTrack(item);
+    const QImage coverFrame = widget.grab().toImage();
+
+    QVERIFY(!plainFrame.isNull());
+    QVERIFY(!coverFrame.isNull());
+    const QRect disc = discInnerRect(coverFrame);
+    QVERIFY(disc.isValid());
+    const qreal ratio = changedPixelRatio(plainFrame.copy(disc), coverFrame.copy(disc));
+    QVERIFY2(ratio > 0.5, qPrintable(QString::number(double(ratio))));
+    // 拼接封面的两段颜色都要出现，证明是按比例缩放后贴进去的，
+    // 而不是把主色铺满圆盘。
+    QVERIFY2(distinctColors(coverFrame.copy(disc)) > 8,
+             qPrintable(QString::number(distinctColors(coverFrame.copy(disc)))));
+}
+
+/// @brief 播放中唱片必须转，暂停后必须立刻冻结。
+/// @note 暂停不停定时器会让“暂停”看起来还在转，这与用户预期相反；
+///       这里用圆盘内侧像素比对锁住两个方向。
+void UiLogicTest::musicVisualWidgetDiscRotationFreezesWhenPaused()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString coverPath = dir.filePath(QStringLiteral("cover.png"));
+    QVERIFY(!makeCoverPixmap(coverPath).isNull());
+
+    MusicVisualWidget widget;
+    widget.resize(700, 420);
+    widget.setVisualTheme(0);
+    widget.setLightTheme(false);
+    widget.setUiFontPx(13);
+
+    MediaItem item;
+    item.type = MediaType::Music;
+    item.title = QStringLiteral("旋转测试曲目");
+    item.artist = QStringLiteral("测试歌手");
+    item.durationMs = 240000;
+    item.online = false;
+    item.posterUrl = QUrl::fromLocalFile(coverPath);
+    widget.setTrack(item);
+
+    widget.setPlaying(true);
+    widget.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&widget));
+    QTest::qWait(150);
+    const QImage firstPlaying = widget.grab().toImage();
+    QTest::qWait(180);
+    const QImage secondPlaying = widget.grab().toImage();
+
+    const QRect disc = discInnerRect(secondPlaying);
+    QVERIFY(disc.isValid());
+    const qreal moving = changedPixelRatio(firstPlaying.copy(disc), secondPlaying.copy(disc));
+    QVERIFY2(moving > 0.02, qPrintable(QString::number(double(moving))));
+
+    // 暂停后定时器停止：背景与唱片都必须定格，两帧应当逐像素一致。
+    widget.setPlaying(false);
+    QTest::qWait(120);
+    const QImage firstPaused = widget.grab().toImage();
+    QTest::qWait(180);
+    const QImage secondPaused = widget.grab().toImage();
+    const qreal frozen = changedPixelRatio(firstPaused, secondPaused);
+    QVERIFY2(frozen < 0.002, qPrintable(QString::number(double(frozen))));
+}
+
+/// @brief 切到下一句歌词时画面必须变化，且清空歌词不会崩溃。
+void UiLogicTest::musicVisualWidgetLyricHighlightChangesFrame()
+{
+    MusicVisualWidget widget;
+    widget.resize(700, 420);
+    widget.setVisualTheme(0);
+    widget.setLightTheme(false);
+    widget.setPlaying(false);
+    widget.setLyrics(QStringList{QStringLiteral("第一句"), QStringLiteral("第二句"),
+                                 QStringLiteral("第三句"), QStringLiteral("第四句")});
+
+    widget.setLyricIndex(0);
+    const QImage firstLine = widget.grab().toImage();
+    widget.setLyricIndex(2);
+    const QImage thirdLine = widget.grab().toImage();
+
+    QVERIFY(!firstLine.isNull());
+    QVERIFY(!thirdLine.isNull());
+    const qreal ratio = changedPixelRatio(firstLine, thirdLine);
+    QVERIFY2(ratio > 0.005, qPrintable(QString::number(double(ratio))));
+
+    // 清空歌词与 -1 高亮都必须安全，且画面回到无歌词形态。
+    widget.clearLyrics();
+    widget.setLyricIndex(-1);
+    const QImage clearedFrame = widget.grab().toImage();
+    QVERIFY(!clearedFrame.isNull());
+    QVERIFY(changedPixelRatio(clearedFrame, firstLine) > 0.005);
+}
+
+/// @brief 视频舞台的圆角必须真的裁掉四角（否则视频会顶破圆角外框）。
+/// @note VideoStage 只画外圈描边，圆角裁剪靠把半径同步给 VideoSurface；
+///       这里用“圆角 0 与 16 的角落像素”对比锁定这条联动。
+void UiLogicTest::videoStageClipsSurfaceToRoundedCorners()
+{
+    QWidget host;
+    host.resize(700, 420);
+    host.setAutoFillBackground(true);
+    host.setPalette(QPalette(Qt::white));
+
+    VideoStage stage(&host);
+    stage.setGeometry(20, 20, 640, 360);
+    // VideoStage 构造时不自建视频面（由主界面按需挂载），测试手动挂一个。
+    VideoSurface *surface = new VideoSurface(&stage);
+    surface->setGeometry(1, 1, 638, 358);
+    surface->show();
+
+    stage.setCornerRadius(0);
+    const QImage squareFrame = stage.grab().toImage();
+    stage.setCornerRadius(16);
+    const QImage roundedFrame = stage.grab().toImage();
+
+    QVERIFY(!squareFrame.isNull());
+    QVERIFY(!roundedFrame.isNull());
+
+    // 只比较左上角 20×20：直角时这里是视频面的黑底，圆角后应被裁掉。
+    const QRect corner(0, 0, 20, 20);
+    const qreal ratio = changedPixelRatio(squareFrame.copy(corner), roundedFrame.copy(corner));
+    QVERIFY2(ratio > 0.10, qPrintable(QString::number(double(ratio))));
+
+    // 圆角后角落必须是舞台底色（白），而不是视频黑底。
+    const QColor cornerColor = roundedFrame.pixelColor(2, 2);
+    QVERIFY2(cornerColor.lightness() > 200,
+             qPrintable(QString::number(cornerColor.lightness())));
+
+    // 直角时同一位置是黑底，说明差异来自真实的裁剪而非重绘抖动。
+    const QColor squareCorner = squareFrame.pixelColor(2, 2);
+    QVERIFY2(squareCorner.lightness() < 60,
+             qPrintable(QString::number(squareCorner.lightness())));
 }
 
 QTEST_MAIN(UiLogicTest)
