@@ -147,7 +147,7 @@ private slots:
     void dreamThemesAreRegistered();
     void listSelectionTextColorMatchesThemeSurface();
     /// 长标题在列表里放不下时，当前行必须真的横向滚动。
-    void marqueeScrollsOverlongRowWithoutFocus();
+    void marqueeScrollsOverlongCurrentRow();
     void externalThemeFilesAreIgnored();
     void customIconFileOverridesBuiltin();
     void comboPopupUsesDarkPaletteInsteadOfSystemWhite();
@@ -735,7 +735,7 @@ void UiLogicTest::listSelectionTextColorMatchesThemeSurface()
         qApp->setStyleSheet(QString());
 }
 
-void UiLogicTest::marqueeScrollsOverlongRowWithoutFocus()
+void UiLogicTest::marqueeScrollsOverlongCurrentRow()
 {
     // 跑马灯此前只靠用户肉眼验收：文字放不下但委托不推进时，界面只是
     // 安静地变成省略号。这里直接造一个窄列表，抓两帧比较，文字横向移动
@@ -751,6 +751,10 @@ void UiLogicTest::marqueeScrollsOverlongRowWithoutFocus()
     QStandardItemModel model;
     model.appendRow(new QStandardItem(
         QStringLiteral("这是一个非常非常长的歌曲名称用来验证跑马灯横向滚动而不是省略号截断")));
+    // 第二行同样超长，但既不是当前行也不会被悬停：它必须保持静止，
+    // 这条断言锁住“只滚当前行 + 悬停行”，防止又退回整列一起晃。
+    model.appendRow(new QStandardItem(
+        QStringLiteral("第二条同样很长的歌曲名称用来确认非当前行不会跟着一起滚动")));
     view.setModel(&model);
 
     MarqueeDelegate delegate(&view);
@@ -758,7 +762,8 @@ void UiLogicTest::marqueeScrollsOverlongRowWithoutFocus()
     view.show();
     QTest::qWait(60);
 
-    // 不设当前行、不做任何鼠标悬停：跑马灯必须自己滚，这正是本轮修复点。
+    // 规则是“只滚当前行与悬停行”：把当前行设到这条超长标题上，模拟正在播放。
+    view.setCurrentIndex(model.index(0, 0));
     QTest::qWait(120);
     const QImage before = view.viewport()->grab().toImage();
     QVERIFY(!before.isNull());
@@ -783,6 +788,24 @@ void UiLogicTest::marqueeScrollsOverlongRowWithoutFocus()
     QVERIFY2(changedPixels > 200,
              qPrintable(QStringLiteral("跑马灯没有推进，变化像素只有 %1")
                             .arg(changedPixels)));
+
+    // 非当前行的超长标题不能动：只比较第二行自己的矩形范围。
+    const QRect idleRect = view.visualRect(model.index(1, 0));
+    QVERIFY(idleRect.isValid());
+    int idleChanged = 0;
+    for (int y = idleRect.top(); y <= idleRect.bottom(); ++y) {
+        const QRgb *rowA = reinterpret_cast<const QRgb *>(before.constScanLine(y));
+        const QRgb *rowB = reinterpret_cast<const QRgb *>(after.constScanLine(y));
+        for (int x = idleRect.left(); x <= idleRect.right(); ++x) {
+            const int delta = qAbs(qRed(rowA[x]) - qRed(rowB[x]))
+                            + qAbs(qGreen(rowA[x]) - qGreen(rowB[x]))
+                            + qAbs(qBlue(rowA[x]) - qBlue(rowB[x]));
+            if (delta > 24)
+                ++idleChanged;
+        }
+    }
+    QVERIFY2(idleChanged <= 8,
+             qPrintable(QStringLiteral("非当前行也在滚，变化像素 %1").arg(idleChanged)));
     qApp->setStyleSheet(QString());
 }
 

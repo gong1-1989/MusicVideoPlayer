@@ -8,9 +8,13 @@
 #include <QEvent>
 #include <QFontMetrics>
 #include <QModelIndex>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QStyle>
 #include <QStyleOptionViewItem>
+#include <QVector>
+
+#include <utility>
 
 /// @brief 计算一行文字的可用矩形，必须与 paint 使用同一套 QSS/样式选项。
 /// @note 音乐 QListView 与影视 QTreeView 的 item padding 不同；之前 advance
@@ -58,17 +62,25 @@ MarqueeDelegate::MarqueeDelegate(QAbstractItemView *view)
     m_timer.start();
 
     m_view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_view->setMouseTracking(true);
+    m_view->viewport()->setMouseTracking(true);
     m_view->viewport()->installEventFilter(this);
 }
 
-/// @brief 列表隐藏时停表，重新可见时重启，避免后台空转。
+/// @brief 跟踪悬停行，并在列表隐藏时停表、重新可见时重启。
 /// @note 增补 Paint 自愈：浮层侧栏把 viewport 重新挂到顶层窗口时，个别平台
 ///       组合下收不到 Show 事件，定时器会一直停着，表现为“跑马灯突然没了”。
 ///       只要 viewport 还在画、控件可见，就补一次启动。
 bool MarqueeDelegate::eventFilter(QObject *object, QEvent *event)
 {
     if (object == m_view->viewport()) {
-        if (event->type() == QEvent::Hide || event->type() == QEvent::HideToParent) {
+        if (event->type() == QEvent::MouseMove) {
+            m_hoveredIndex = m_view->indexAt(static_cast<QMouseEvent *>(event)
+                                                 ->position()
+                                                 .toPoint());
+        } else if (event->type() == QEvent::Leave) {
+            m_hoveredIndex = QPersistentModelIndex();
+        } else if (event->type() == QEvent::Hide || event->type() == QEvent::HideToParent) {
             m_timer.stop();
         } else if (event->type() == QEvent::Show || event->type() == QEvent::ShowToParent
                    || event->type() == QEvent::Paint) {
@@ -79,9 +91,10 @@ bool MarqueeDelegate::eventFilter(QObject *object, QEvent *event)
     return QStyledItemDelegate::eventFilter(object, event);
 }
 
-/// @brief 绘制列表行；文本放不下就横向滚动，与悬停、当前行无关。
-/// @note 未滚动的情况完全交给基类/QSS，保证选中色与主题一致；
-///       滚动时背景仍由样式绘制，文字按相位横向偏移并双份拼接实现无缝循环。
+/// @brief 绘制列表行；只有当前行或悬停行且文本超宽时才走跑马灯。
+/// @note 当前行由 PlaylistController::selectSourceRow 在每次切歌时同步到
+///       正在播放的条目（含自动下一首），因此“当前行”就是“正在播放的行”。
+///       未滚动时完全交给基类/QSS，保证选中色与主题一致。
 void MarqueeDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option,
                             const QModelIndex &index) const
 {
@@ -95,15 +108,15 @@ void MarqueeDelegate::paint(QPainter *painter, const QStyleOptionViewItem &optio
     const QFontMetrics metrics(opt.font);
     const QRect textRect = textRectFor(index);
     const int textWidth = metrics.horizontalAdvance(text);
+    const bool scrollRow =
+        index == m_view->currentIndex() || index == m_hoveredIndex;
 
-    if (textRect.isEmpty() || text.isEmpty() || textWidth <= textRect.width()) {
-        // 放得下就整行走主题默认绘制，选中态颜色完全跟 QSS 一致
+    if (textRect.isEmpty() || text.isEmpty() || !scrollRow
+        || textWidth <= textRect.width()) {
+        // 放得下或不该滚，就整行走主题默认绘制，选中态颜色完全跟 QSS 一致
         QStyledItemDelegate::paint(painter, option, index);
         return;
     }
-    // 有超宽行才需要推进相位；advance 读这个标志，避免“全是短标题”的列表
-    // 每 40ms 白跑一次全量重绘。
-    m_overflowTick = true;
 
     // 背景、悬停/选中态交给主题去画，文字留空后自己按横向偏移画
     opt.text.clear();
@@ -126,10 +139,7 @@ void MarqueeDelegate::paint(QPainter *painter, const QStyleOptionViewItem &optio
     // 两段首尾相接，滚到末尾时无缝接回开头
     const int gap = 36;
     const int period = textWidth + gap;
-    // 每行按自身行号错开相位：否则一屏里所有超宽行会像整块一起平移，
-    // 看起来是页面在晃而不是文字在跑。
-    const int seed = index.row() + (index.parent().isValid() ? index.parent().row() * 7 : 0);
-    const int offset = (m_phase + seed * 11) % period;
+    const int offset = m_phase % period;
     painter->drawText(QRect(textRect.x() - offset, textRect.y(), textWidth, textRect.height()),
                       Qt::AlignVCenter | Qt::AlignLeft, text);
     painter->drawText(
@@ -138,22 +148,50 @@ void MarqueeDelegate::paint(QPainter *painter, const QStyleOptionViewItem &optio
     painter->restore();
 }
 
-/// @brief 推进滚动相位并重绘列表可视区。
-/// @note 相位只在上一帧确实存在超宽行时推进；超过 100000 归零，避免整数无限增长。
+/// @brief 推进滚动相位并只重绘当前行与悬停行。
+/// @note 两行都放得下时只做两次宽度判断，不推进、不重绘；
+///       相位超过 100000 归零，避免整数无限增长。
 void MarqueeDelegate::advance()
 {
     if (m_view == nullptr || !m_view->isVisible())
         return;
-    if (!m_overflowTick)
+
+    // 当前行和悬停行可能不是同一行；两行都要推进，否则悬停别的行时
+    // 当前播放的长标题会停住，反之亦然。
+    QVector<QModelIndex> rows;
+    const QModelIndex current = m_view->currentIndex();
+    if (current.isValid())
+        rows.append(current);
+    if (m_hoveredIndex.isValid()) {
+        const QModelIndex hovered(m_hoveredIndex);
+        if (hovered.isValid() && hovered != current)
+            rows.append(hovered);
+    }
+    if (rows.isEmpty())
         return;
 
-    // 消费标志：下一帧重绘时若已经没有超宽行（例如拉宽窗口），就自然停下
-    m_overflowTick = false;
+    const QFontMetrics metrics(m_view->font());
+    bool needsScroll = false;
+    for (const QModelIndex &index : std::as_const(rows)) {
+        const QRect textRect = textRectFor(index);
+        if (textRect.isEmpty())
+            continue;
+        if (metrics.horizontalAdvance(index.data(Qt::DisplayRole).toString())
+            > textRect.width()) {
+            needsScroll = true;
+            break;
+        }
+    }
+    // 两行都放得下就不用动，省掉无意义的重绘
+    if (!needsScroll)
+        return;
 
     m_phase += 2;
     if (m_phase > 100000)
         m_phase = 0;
-    // 超宽行可能不止一行，且不再受“当前行/悬停行”限制，直接重绘可视区；
-    // 数量级只有一屏的行数，40ms 一次的开销远低于逐行查找再 update。
-    m_view->viewport()->update();
+    for (const QModelIndex &index : std::as_const(rows)) {
+        const QRect rect = m_view->visualRect(index);
+        if (rect.isValid())
+            m_view->viewport()->update(rect);
+    }
 }
