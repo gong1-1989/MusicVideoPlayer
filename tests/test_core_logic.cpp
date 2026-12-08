@@ -48,6 +48,7 @@
 #include "util/SecretStore.h"
 #include "util/TimeFormat.h"
 #include "util/TransferRate.h"
+#include "util/ZipWriter.h"
 
 #include <QDateTime>
 #include <QCryptographicHash>
@@ -1000,6 +1001,7 @@ private slots:
     void downloadRateLimiterHonorsBurstAndRefills();
     void downloadJobMigratesLegacySchedule();
     void spectrumMathMapsToneToBand();
+    void zipWriterBuildsStoredArchiveAndRejectsBadEntries();
     void lrcParseWithOffsetAndMultipleTimestamps();
     void lrcIndexAt();
     void mediaItemJsonRoundTrip();
@@ -1249,6 +1251,123 @@ void CoreLogicTest::spectrumMathMapsToneToBand()
     for (float level : sanitized)
         QVERIFY(std::isfinite(level));
     QVERIFY(sanitized.at(peakBand) > 0.8f);
+}
+
+void CoreLogicTest::zipWriterBuildsStoredArchiveAndRejectsBadEntries()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+
+    const QString diskSource = temp.filePath(QStringLiteral("dump.txt"));
+    QByteArray diskBody(70000, 'd');
+    QFile disk(diskSource);
+    QVERIFY(disk.open(QIODevice::WriteOnly));
+    QCOMPARE(disk.write(diskBody), qint64(diskBody.size()));
+    disk.close();
+
+    const QByteArray logBody = QByteArrayLiteral("line one\nline two\n");
+    const QByteArray unicodeBody = QByteArrayLiteral("unicode payload");
+    const QString unicodeName = QStringLiteral("诊断/中文.txt");
+    const QString target = temp.filePath(QStringLiteral("diagnostics.zip"));
+
+    ZipWriter writer(target);
+    QVERIFY(writer.addData(QStringLiteral("logs/app.log"), logBody));
+    QVERIFY(writer.addData(unicodeName, unicodeBody));
+    QVERIFY(writer.addFile(QStringLiteral("dumps/heap.txt"), diskSource));
+    QVERIFY(writer.close());
+    QCOMPARE(writer.errorString(), QString());
+    QVERIFY(QFileInfo::exists(target));
+    // 原子写入：关闭后不能残留临时文件。
+    QVERIFY(!QFileInfo::exists(target + QStringLiteral(".part")));
+    // 关闭后再写必须被拒绝，不能静默往已发布包里追加。
+    QVERIFY(!writer.addData(QStringLiteral("after/close.txt"),
+                            QByteArrayLiteral("late")));
+    QVERIFY(writer.errorString().contains(QStringLiteral("已经关闭")));
+
+    // 独立解析归档结构，不依赖 ZipWriter 自己的假设：中央目录 → 每条
+    // 本地头 → 存储正文 → 数据描述符，CRC 在测试里另算一遍。
+    QFile archive(target);
+    QVERIFY(archive.open(QIODevice::ReadOnly));
+    const QByteArray bytes = archive.readAll();
+    const auto read16 = [&bytes](int offset) {
+        return quint16(quint8(bytes.at(offset))
+                       | (quint16(quint8(bytes.at(offset + 1))) << 8));
+    };
+    const auto read32 = [&bytes, &read16](int offset) {
+        return quint32(read16(offset)) | (quint32(read16(offset + 2)) << 16);
+    };
+    const auto crc32 = [](const QByteArray &data) {
+        quint32 crc = 0xFFFFFFFFu;
+        for (const char byte : data) {
+            crc ^= static_cast<quint32>(static_cast<quint8>(byte));
+            for (int bit = 0; bit < 8; ++bit)
+                crc = (crc & 1u) ? (0xEDB88320u ^ (crc >> 1)) : (crc >> 1);
+        }
+        return crc ^ 0xFFFFFFFFu;
+    };
+
+    int endOffset = -1;
+    for (int i = bytes.size() - 22; i >= 0; --i) {
+        if (read32(i) == 0x06054b50u) {
+            endOffset = i;
+            break;
+        }
+    }
+    QVERIFY(endOffset >= 0);
+    const int entryCount = read16(endOffset + 10);
+    QCOMPARE(entryCount, 3);
+    const quint32 centralSize = read32(endOffset + 12);
+    const quint32 centralOffset = read32(endOffset + 16);
+
+    QHash<QString, QByteArray> contents;
+    int cursor = int(centralOffset);
+    for (int i = 0; i < entryCount; ++i) {
+        QCOMPARE(read32(cursor), quint32(0x02014b50u));
+        const quint32 crc = read32(cursor + 16);
+        const quint32 size = read32(cursor + 24);
+        const quint16 nameLength = read16(cursor + 28);
+        const quint16 extraLength = read16(cursor + 30);
+        const quint16 commentLength = read16(cursor + 32);
+        const quint32 localOffset = read32(cursor + 42);
+        const QByteArray name = bytes.mid(cursor + 46, nameLength);
+
+        const int localNameLength = read16(int(localOffset) + 26);
+        const int localExtraLength = read16(int(localOffset) + 28);
+        const int dataStart = int(localOffset) + 30 + localNameLength + localExtraLength;
+        const QByteArray payload = bytes.mid(dataStart, int(size));
+        QCOMPARE(quint32(crc32(payload)), crc);
+        // 正文后必须紧跟同尺寸的数据描述符。
+        QCOMPARE(read32(dataStart + int(size)), quint32(0x08074b50u));
+
+        contents.insert(QString::fromUtf8(name), payload);
+        cursor += 46 + nameLength + extraLength + commentLength;
+    }
+    QCOMPARE(cursor, int(centralOffset) + int(centralSize));
+
+    QCOMPARE(contents.size(), 3);
+    QCOMPARE(contents.value(QStringLiteral("logs/app.log")), logBody);
+    QCOMPARE(contents.value(unicodeName), unicodeBody);
+    QCOMPARE(contents.value(QStringLiteral("dumps/heap.txt")), diskBody);
+
+    // 路径穿越/绝对路径/盘符都必须被拒绝，且不产生任何归档文件。
+    const QString badTarget = temp.filePath(QStringLiteral("bad.zip"));
+    {
+        ZipWriter bad(badTarget);
+        QVERIFY(!bad.addData(QStringLiteral("../escape.txt"), QByteArrayLiteral("x")));
+        QVERIFY(bad.errorString().contains(QStringLiteral("非法")));
+        QVERIFY(!bad.addData(QStringLiteral("C:/windows/evil.txt"),
+                             QByteArrayLiteral("x")));
+    }
+    QVERIFY(!QFileInfo::exists(badTarget));
+
+    const QString missingTarget = temp.filePath(QStringLiteral("missing.zip"));
+    {
+        ZipWriter missing(missingTarget);
+        QVERIFY(!missing.addFile(QStringLiteral("gone.txt"),
+                                 temp.filePath(QStringLiteral("does-not-exist.txt"))));
+        QVERIFY(!missing.errorString().isEmpty());
+    }
+    QVERIFY(!QFileInfo::exists(missingTarget));
 }
 
 void CoreLogicTest::lrcParseWithOffsetAndMultipleTimestamps()

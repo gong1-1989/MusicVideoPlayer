@@ -1,6 +1,8 @@
 /// @file test_integration.cpp
 /// @brief 跨模块集成测试：本地 HTTP 服务、HLS 播放列表改写、流代理、下载、
 ///        缓存、歌词与搜索源的真实交互（不依赖外网，除非用例显式联网）。
+#include "audio/AudioSpectrumAnalyzer.h"
+#include "audio/SpectrumMath.h"
 #include "cache/HlsCacheBuilder.h"
 #include "cache/HlsCacheCoordinator.h"
 #include "cache/HlsCacheManifest.h"
@@ -28,6 +30,8 @@
 #include "stream/StreamProxy.h"
 #include "util/HeaderPolicy.h"
 
+#include <QAudioBuffer>
+#include <QAudioFormat>
 #include <QDir>
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -39,6 +43,7 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QLoggingCategory>
+#include <QMediaPlayer>
 #include <QNetworkReply>
 #include <QProcess>
 #include <QSaveFile>
@@ -285,6 +290,7 @@ private slots:
     void hlsCacheCoordinatorPlaybackPreemptsDownload();
     void hlsCacheCoordinatorRunsNextAfterFailure();
     void hlsCacheCoordinatorShutdownDropsPending();
+    void audioSpectrumAnalyzerEmitsLevelsAndIdleSilence();
     void hlsCacheBuilderMergesSingleFileAudio();
     void hlsCacheBuilderKeepsTrackPathsDistinct();
     void mediaCacheRemovesHashedFallback();
@@ -3627,6 +3633,94 @@ void IntegrationTest::hlsCacheCoordinatorShutdownDropsPending()
     // 关闭后不能再有排队任务被拉起。
     QTest::qWait(300);
     QCOMPARE(queuedStarts, 0);
+}
+
+/// @brief 回归：频谱分析必须从播放器 PCM 提取能量，播放器缺失时拒绝采集，
+///        无新数据 150ms 后衰减为静音，停止采集后不再发帧。
+void IntegrationTest::audioSpectrumAnalyzerEmitsLevelsAndIdleSilence()
+{
+    // 播放器先于分析器构造：分析器析构会解绑播放器的音频缓冲输出，
+    // 反过来销毁顺序会让 m_player 悬空。
+    QMediaPlayer player;
+    AudioSpectrumAnalyzer analyzer;
+
+    int unavailableCount = 0;
+    QVector<QVector<float>> received;
+    QObject::connect(&analyzer, &AudioSpectrumAnalyzer::unavailable, &analyzer,
+                     [&unavailableCount](const QString &) { ++unavailableCount; });
+    QObject::connect(&analyzer, &AudioSpectrumAnalyzer::levelsChanged, &analyzer,
+                     [&received](const QVector<float> &levels) { received.append(levels); });
+
+    // 未绑定播放器：开始采集必须拒绝并发出一次 unavailable，界面继续拟真动画。
+    analyzer.startCapture();
+    QVERIFY(!analyzer.isCapturing());
+    QCOMPARE(unavailableCount, 1);
+
+    analyzer.attachPlayer(&player);
+    analyzer.startCapture();
+    QVERIFY(analyzer.isCapturing());
+
+    QAudioFormat format;
+    format.setSampleRate(48000);
+    format.setChannelCount(2);
+    format.setSampleFormat(QAudioFormat::Int16);
+    QVERIFY(format.isValid());
+
+    auto makeTone = [&format](double hz, int frames) {
+        QByteArray pcm(frames * format.bytesPerFrame(), Qt::Uninitialized);
+        qint16 *samples = reinterpret_cast<qint16 *>(pcm.data());
+        for (int i = 0; i < frames; ++i) {
+            const double value =
+                0.5
+                * std::sin(2.0 * 3.14159265358979323846 * hz * i
+                           / double(format.sampleRate()));
+            const qint16 pcmValue = qint16(qBound(-32767.0, value * 32767.0, 32767.0));
+            samples[i * 2] = pcmValue;
+            samples[i * 2 + 1] = pcmValue;
+        }
+        return QAudioBuffer(pcm, format);
+    };
+
+    const auto feed = [&analyzer](const QAudioBuffer &buffer) {
+        return QMetaObject::invokeMethod(&analyzer, "onAudioBuffer", Qt::DirectConnection,
+                                         Q_ARG(QAudioBuffer, buffer));
+    };
+
+    // 33ms 节流：第一窗只进缓存不出帧，第二窗才分析。
+    QVERIFY(feed(makeTone(440.0, SpectrumMath::kFftSize)));
+    QCOMPARE(received.size(), 0);
+    QTest::qWait(40);
+    QVERIFY(feed(makeTone(440.0, SpectrumMath::kFftSize)));
+    QCOMPARE(received.size(), 1);
+    QCOMPARE(received.last().size(), SpectrumMath::kBandCount);
+
+    int peakBand = 0;
+    for (int i = 1; i < received.last().size(); ++i) {
+        if (received.last().at(i) > received.last().at(peakBand))
+            peakBand = i;
+    }
+    // 440Hz 落在第 18 段附近；起音平滑 0.45 后仍有明显能量。
+    QVERIFY(qAbs(peakBand - 18) <= 3);
+    const float loudPeak = received.last().at(peakBand);
+    QVERIFY(loudPeak > 0.25f);
+
+    // 不再喂数据：150ms 后空闲计时器持续送零，平滑衰减必须把能量压下去。
+    QTest::qWait(500);
+    QVERIFY(received.size() > 1);
+    float idlePeak = 0.0f;
+    for (float level : received.last())
+        idlePeak = qMax(idlePeak, level);
+    QVERIFY2(idlePeak < loudPeak * 0.5f,
+             qPrintable(QStringLiteral("静音衰减后仍有 %1，起始峰值 %2")
+                            .arg(idlePeak)
+                            .arg(loudPeak)));
+
+    // 停止采集后空闲计时器必须停掉，不能再发帧。
+    analyzer.stopCapture();
+    QVERIFY(!analyzer.isCapturing());
+    const int framesAtStop = received.size();
+    QTest::qWait(200);
+    QCOMPARE(received.size(), framesAtStop);
 }
 
 void IntegrationTest::hlsCacheBuilderKeepsTrackPathsDistinct()
