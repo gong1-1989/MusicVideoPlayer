@@ -23,7 +23,6 @@
 #include "net/MediaPageResolver.h"
 #include "net/SourceConfig.h"
 #include "net/SourcePackage.h"
-#include "providers/MediaProvider.h"
 #include "net/SourceProbe.h"
 #include "net/SourceRegistry.h"
 #include "net/SearchCoordinator.h"
@@ -991,35 +990,6 @@ public:
 
 } // namespace
 
-/// 仅用于验证注册表契约的元数据 Provider，不发起任何网络请求。
-class FakeMetadataProvider : public MetadataProvider
-{
-public:
-    QString id() const override { return QStringLiteral("fake.metadata"); }
-    QString displayName() const override { return QStringLiteral("测试元数据"); }
-    bool supports(MediaType) const override { return true; }
-    void fetchMetadata(const MediaMetadataRequest &,
-                       Callback callback) override
-    {
-        if (callback)
-            callback(true, MediaMetadataResult(), QString());
-    }
-};
-
-/// 仅用于验证注册表契约的字幕 Provider。
-class FakeSubtitleProvider : public SubtitleProvider
-{
-public:
-    QString id() const override { return QStringLiteral("fake.subtitle"); }
-    QString displayName() const override { return QStringLiteral("测试字幕"); }
-    bool supports(MediaType) const override { return true; }
-    void findSubtitles(const MediaMetadataRequest &, Callback callback) override
-    {
-        if (callback)
-            callback(true, QVector<SubtitleTrack>(), QString());
-    }
-};
-
 class CoreLogicTest : public QObject
 {
     Q_OBJECT
@@ -1063,7 +1033,6 @@ private slots:
     void sourcePackageRoundTripStripsSecrets();
     void sourcePackageMergeKeepsBuiltinAndDisablesExternal();
     void sourcePackageRejectsUnknownFormat();
-    void providerRegistryRegistersAndRejectsDuplicates();
     void sourceProbeVideoPathsAreSearchable();
     void sourceProbeMusicPathsAreSearchable();
     void sourceProbeLiveVideoSearch();
@@ -5885,31 +5854,6 @@ void CoreLogicTest::sourcePackageRejectsUnknownFormat()
     QString error;
     QVERIFY(!parseSourcePackage(json, &package, &error));
     QVERIFY(error.contains(QStringLiteral("format")));
-}
-
-void CoreLogicTest::providerRegistryRegistersAndRejectsDuplicates()
-{
-    ProviderRegistry &registry = ProviderRegistry::instance();
-    registry.clear();
-
-    const auto metadata = std::make_shared<FakeMetadataProvider>();
-    QVERIFY(registry.registerMetadataProvider(metadata));
-    QVERIFY(!registry.registerMetadataProvider(metadata));
-    QVERIFY(registry.metadataProvider(QStringLiteral("fake.metadata")) != nullptr);
-
-    const auto subtitle = std::make_shared<FakeSubtitleProvider>();
-    QVERIFY(registry.registerSubtitleProvider(subtitle));
-    QVERIFY(!registry.registerSubtitleProvider(subtitle));
-    QVERIFY(registry.subtitleProvider(QStringLiteral("fake.subtitle")) != nullptr);
-
-    const QVector<QString> metadataIds = registry.metadataProviderIds();
-    QCOMPARE(metadataIds.size(), 1);
-    QCOMPARE(metadataIds.first(), QStringLiteral("fake.metadata"));
-    QCOMPARE(registry.subtitleProviderIds().size(), 1);
-
-    registry.clear();
-    QVERIFY(registry.metadataProviderIds().isEmpty());
-    QVERIFY(registry.subtitleProviderIds().isEmpty());
 }
 
 void CoreLogicTest::updateCacheKeepsRecoveryDataWhileInterrupted()

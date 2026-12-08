@@ -13,9 +13,11 @@
 #include <QLoggingCategory>
 #include <QMetaObject>
 #include <QRandomGenerator>
+#include <QSemaphore>
 #include <QThread>
 #include <QTimer>
 
+#include <memory>
 #include <utility>
 #include <algorithm>
 
@@ -24,6 +26,10 @@ Q_LOGGING_CATEGORY(lcPlayer, "mvp.player")
 namespace {
 /// 恢复进度的成功容差：seek 落点与目标相差 1.5 秒内即视为到位。
 constexpr qint64 kResumeToleranceMs = 1500;
+
+/// GUI 线程等待代理线程登记 token 的上限。正常是一次内存写入，亚毫秒级；
+/// 超过这个值说明代理线程被写盘/回调占住，再等就会冻住界面。
+constexpr int kProxyResolveTimeoutMs = 150;
 
 /// 恢复是否已到位：允许 seek 落点略早于目标，但一旦越过目标就算完成。
 /// positionChanged 与 applyPendingResume 必须共用同一判定，否则一处已宣告成功、
@@ -287,29 +293,66 @@ QUrl PlaybackController::lastHlsAudioPlaylistUrl() const
     return m_proxy->lastPlaybackAudioPlaylist();
 }
 
+/// @brief 在代理线程登记 token 并取回本机 URL；GUI 线程最多等 150ms。
+/// @return 取回有效 URL 返回 true；超时、线程未运行或登记失败返回 false。
+/// @note 原实现用 BlockingQueuedConnection 无限等待代理线程：代理若正卡在
+///       分片写盘或上游回调，切歌会冻住界面且无法自行恢复。这里把结果放进
+///       堆上的共享状态，GUI 线程只等有界时间；超时后迟到的回调只写自己的
+///       堆对象，不会再访问已经返回的栈帧。
+bool PlaybackController::resolveProxyUrl(const QUrl &upstream,
+                                         const QHash<QString, QString> &headers,
+                                         const QString &cachePath,
+                                         const QString &cacheIdentity,
+                                         const QUrl &sourceOrigin,
+                                         QUrl *resolved) const
+{
+    if (resolved == nullptr || m_proxy == nullptr || m_proxyThread == nullptr
+        || !m_proxyThread->isRunning()) {
+        return false;
+    }
+
+    struct State
+    {
+        QUrl url;
+        bool ok = false;
+        QSemaphore done;
+    };
+    auto state = std::make_shared<State>();
+    const bool posted = QMetaObject::invokeMethod(
+        m_proxy,
+        [proxy = m_proxy, upstream, headers, cachePath, cacheIdentity, sourceOrigin,
+         state] {
+            state->url = proxy->proxyUrlFor(upstream, headers, cachePath, cacheIdentity,
+                                            sourceOrigin);
+            state->ok = state->url.isValid();
+            state->done.release();
+        },
+        Qt::QueuedConnection);
+    if (!posted)
+        return false;
+    // 150ms 对一次纯内存登记足够宽裕；超过说明代理线程被写盘或回调占住，
+    // 继续等只会让界面无响应，直接按失败上报由调用方决定回退或跳过。
+    if (!state->done.tryAcquire(1, kProxyResolveTimeoutMs))
+        return false;
+    *resolved = state->url;
+    return state->ok;
+}
+
 /// @brief 让后台 HLS 缓存按分片登记同一个流转代理，和播放共用上游缓存。
-/// @note 只在代理线程已启动时阻塞取一次代理 URL；注册本身很轻，分片按需
-///       登记，未实际请求的分片不会产生上游连接。代理未就绪时返回空，
-///       DownloadTask 会自动回退为原始分片地址。
+/// @note 注册本身很轻，分片按需登记，未实际请求的分片不会产生上游连接。
+///       代理未就绪或登记超时返回空，DownloadTask 会自动回退为原始分片地址。
 QUrl PlaybackController::proxyUrlForHlsCache(
     const QUrl &upstream, const QHash<QString, QString> &headers,
     const QString &cachePath, const QString &cacheIdentity,
     const QUrl &sourceOrigin) const
 {
-    if (m_proxy == nullptr || !m_proxyReady || m_proxyThread == nullptr
-        || !m_proxyThread->isRunning()) {
+    if (m_proxy == nullptr || !m_proxyReady)
         return QUrl();
-    }
     QUrl proxied;
-    const bool invoked = QMetaObject::invokeMethod(
-        m_proxy,
-        [proxy = m_proxy, upstream, headers, cachePath, cacheIdentity, sourceOrigin,
-         &proxied] {
-            proxied = proxy->proxyUrlFor(upstream, headers, cachePath, cacheIdentity,
-                                         sourceOrigin);
-        },
-        Qt::BlockingQueuedConnection);
-    return invoked ? proxied : QUrl();
+    return resolveProxyUrl(upstream, headers, cachePath, cacheIdentity, sourceOrigin,
+                           &proxied)
+               ? proxied
+               : QUrl();
 }
 
 void PlaybackController::setMediaItemResolver(
@@ -691,14 +734,10 @@ void PlaybackController::playRowInternal(int row, bool autoAdvance)
         if (cacheable)
             activeCachePath = cachePath;
         QUrl proxied;
-        const bool invoked = QMetaObject::invokeMethod(
-            m_proxy,
-            [proxy = m_proxy, url = playbackUrl, headers = playbackItem.headers,
-             cachePath, identity, origin = playbackItem.sourceOrigin, &proxied] {
-                proxied = proxy->proxyUrlFor(url, headers, cachePath, identity, origin);
-            },
-            Qt::BlockingQueuedConnection);
-        if (!invoked || !proxied.isValid()) {
+        const bool registered =
+            resolveProxyUrl(playbackUrl, playbackItem.headers, cachePath, identity,
+                            playbackItem.sourceOrigin, &proxied);
+        if (!registered || !proxied.isValid()) {
             const QString reason = tr("无法建立本机播放代理，已阻止直连上游");
             MVP_LOG_WARNING(lcPlayer) << "播放代理建立失败，禁止直连上游：" << reason
                                       << HttpClient::redactUrl(playbackUrl);

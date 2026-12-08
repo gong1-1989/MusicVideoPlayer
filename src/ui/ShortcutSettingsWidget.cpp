@@ -3,7 +3,9 @@
 #include "ui/ShortcutSettingsWidget.h"
 
 #include "settings/AppShortcuts.h"
+#include "ui/ThemeManager.h"
 
+#include <QColor>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QKeyEvent>
@@ -205,6 +207,10 @@ void ShortcutSettingsWidget::refreshConflictHint()
         m_hint->setText(tr("快捷键重复：%1").arg(
             AppShortcuts::conflictMessage(duplicate).replace(QLatin1Char('\n'),
                                                              QStringLiteral("；"))));
-        m_hint->setStyleSheet(QStringLiteral("color:#ff6b92;"));
+        m_hint->setStyleSheet(
+            QStringLiteral("color:%1;").arg(
+                ThemeManager::instance()
+                    .readableOnSurface(QColor(QStringLiteral("#ff6b92")))
+                    .name()));
     }
 }

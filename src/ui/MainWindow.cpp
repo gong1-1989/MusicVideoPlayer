@@ -410,11 +410,8 @@ MainWindow::MainWindow(QWidget *parent)
     m_musicVisual->hide();
     // 频谱直接取播放器解码后的 PCM，只分析本播放器自身音频。
     m_musicVisual->setMediaPlayer(m_player->mediaPlayer());
-    const ThemeInfo startupTheme = ThemeManager::instance().current();
-    m_musicVisual->setAccentColor(startupTheme.accentColor);
-    m_musicVisual->setLightTheme(startupTheme.fadeColor.lightness() >= 128);
     // 动感视图配色属于主题本身：启动时按当前主题推入，切主题时跟着变。
-    m_musicVisual->setVisualTheme(startupTheme.stagePalette);
+    applyStageTheme();
     connect(m_player, &PlaybackController::currentItemChanged, this,
             [this](const MediaItem &item, int) {
                 const bool music = item.isValid() && item.type == MediaType::Music;
@@ -518,13 +515,7 @@ MainWindow::MainWindow(QWidget *parent)
                 QTimer::singleShot(0, this, &MainWindow::updateControlBarCentering);
                 QTimer::singleShot(0, this, &MainWindow::updateAdaptiveMetrics);
                 m_lyrics->refreshHighlight();
-                if (m_musicVisual != nullptr) {
-                    const ThemeInfo theme = ThemeManager::instance().current();
-                    m_musicVisual->setLightTheme(theme.fadeColor.lightness() >= 128);
-                    m_musicVisual->setAccentColor(theme.accentColor);
-                    m_musicVisual->setUiFontPx(AppSettings::uiFontSizePx());
-                    m_musicVisual->setVisualTheme(theme.stagePalette);
-                }
+                applyStageTheme();
                 updateShortcutTooltips();
             });
 
@@ -541,10 +532,7 @@ MainWindow::MainWindow(QWidget *parent)
         rebuildShortcuts();
         // 舞台配色与界面字号可能只改了其一：界面主题没变时不会触发
         // themeChanged，这里必须主动再推一次，否则要重启才生效。
-        if (m_musicVisual != nullptr) {
-            m_musicVisual->setVisualTheme(ThemeManager::instance().current().stagePalette);
-            m_musicVisual->setUiFontPx(AppSettings::uiFontSizePx());
-        }
+        applyStageTheme();
         // 阻止熄屏开关可能在设置页被关掉，必须立即撤销当前系统请求。
         updateScreenWakeState();
         // 下载设置里的“同时下载数量”可能刚被改成固定路数或智能推荐；
@@ -1010,6 +998,19 @@ void MainWindow::changeEvent(QEvent *event)
     QMainWindow::changeEvent(event);
     if (event->type() == QEvent::WindowStateChange)
         updateScreenWakeState();
+}
+
+void MainWindow::applyStageTheme()
+{
+    // 主题的四项（明暗、副色、字号、舞台色表）原本在启动、切主题、保存设置
+    // 三处各推一遍，字段集合还不一致；统一到这里，新增字段只改一处。
+    if (m_musicVisual == nullptr)
+        return;
+    const ThemeInfo theme = ThemeManager::instance().current();
+    m_musicVisual->setLightTheme(theme.fadeColor.lightness() >= 128);
+    m_musicVisual->setAccentColor(theme.accentColor);
+    m_musicVisual->setUiFontPx(AppSettings::uiFontSizePx());
+    m_musicVisual->setVisualTheme(theme.stagePalette);
 }
 
 void MainWindow::updateScreenWakeState()

@@ -91,8 +91,6 @@ qt_add_library(mvp_core STATIC
     src/net/SourceConfig.cpp
     src/net/SourcePackage.h
     src/net/SourcePackage.cpp
-    src/providers/MediaProvider.h
-    src/providers/MediaProvider.cpp
     src/net/ConfigMapper.h
     src/net/ConfigMapper.cpp
     src/net/SearchProviderBase.h

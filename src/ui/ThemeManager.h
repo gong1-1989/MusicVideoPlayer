@@ -51,6 +51,11 @@ public:
     /// 否则浅色主题会继续使用 QPalette::HighlightedText 的白色，选中文字不可见。
     QColor listSelectionTextColor() const;
 
+    /// 把固定语义色（成功/警告/错误/提示）调整为当前底色上可读的亮度。
+    /// 状态色过去在对话框里写死十六进制，浅色主题下会因亮度不合适而发灰或刺眼；
+    /// 这里只改 HSL 的亮度、保留色相与饱和度，深底提亮、浅底压暗。
+    QColor readableOnSurface(const QColor &base) const;
+
     /// 按主题给 QComboBox 弹层直接写入调色板/局部样式。
     /// QSS 的 QComboBox QAbstractItemView 在部分平台上命不中弹层，弹层会回落到
     /// Fusion 的白色窗口底；这里绕过选择器匹配，保证弹层底色和条目文字可控。

@@ -73,7 +73,7 @@ QVector<ThemeInfo> ThemeManager::builtinThemes()
          QColor(0x6f, 0xe6, 0xff), QColor(120, 170, 235, 60), 0},
         {QStringLiteral("amber"), QStringLiteral("深色·暮金琥珀"),
          QStringLiteral(":/themes/amber.qss"), QColor(0x1a, 0x12, 0x10),
-         QColor(0xff, 0xa9, 0x4d), QColor(255, 169, 77, 60), 3},
+         QColor(0xff, 0xa9, 0x4d), QColor(255, 169, 77, 60), 1},
         {QStringLiteral("blue"), QStringLiteral("浅色·冰川蓝"),
          QStringLiteral(":/themes/blue.qss"), QColor(0xe8, 0xf7, 0xff),
          QColor(0x21, 0x78, 0xac), QColor(33, 120, 172, 70), 0},
@@ -129,6 +129,23 @@ QColor ThemeManager::listSelectionTextColor() const
                                                   accentRatio);
     return selectionBackground.lightness() > 140 ? QColor(30, 30, 45)
                                                  : QColor(255, 255, 255);
+}
+
+/// @brief 把固定语义色调到当前底色上可读的亮度。
+/// @note 只改 HSL 亮度，保留色相/饱和度：深色主题提亮到 0.66 以上，浅色主题
+///       压到 0.40 以下，保证状态文字在两种底色上都有足够对比。
+QColor ThemeManager::readableOnSurface(const QColor &base) const
+{
+    const bool lightSurface = current().fadeColor.lightness() >= 128;
+    QColor color = base;
+    float hue = 0.0f;
+    float saturation = 0.0f;
+    float lightness = 0.0f;
+    float alpha = 0.0f;
+    color.getHslF(&hue, &saturation, &lightness, &alpha);
+    const float target = lightSurface ? 0.34f : 0.72f;
+    color.setHslF(hue, saturation, target, 1.0f);
+    return color;
 }
 
 /// @brief 加载指定主题的 QSS，按当前字号缩放后应用到 QApplication。

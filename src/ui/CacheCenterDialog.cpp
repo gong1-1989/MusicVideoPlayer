@@ -3,6 +3,7 @@
 #include "ui/CacheCenterDialog.h"
 
 #include "ui/DownloadController.h"
+#include "ui/ThemeManager.h"
 #include "util/Logging.h"
 
 #include <QAction>
@@ -232,9 +233,11 @@ void CacheCenterWidget::refresh()
                                                                      : tr("音乐")));
         auto *status = readOnlyItem(statusText(entry));
         if (entry.damaged) {
-            status->setForeground(QColor(QStringLiteral("#e06c75")));
+            status->setForeground(ThemeManager::instance().readableOnSurface(
+                QColor(QStringLiteral("#e06c75"))));
         } else if (!entry.complete) {
-            status->setForeground(QColor(QStringLiteral("#d19a66")));
+            status->setForeground(ThemeManager::instance().readableOnSurface(
+                QColor(QStringLiteral("#d19a66"))));
         }
         m_table->setItem(row, kColumnStatus, status);
         m_table->setItem(row, kColumnSize, readOnlyItem(formatBytes(entry.bytes)));
@@ -531,8 +534,12 @@ void CacheCenterWidget::mergeDuplicates()
 void CacheCenterWidget::setStatus(const QString &text, bool warning)
 {
     m_status->setText(text);
-    m_status->setStyleSheet(warning ? QStringLiteral("color:#e06c75;")
-                                    : QString());
+    m_status->setStyleSheet(
+        warning ? QStringLiteral("color:%1;").arg(
+                      ThemeManager::instance()
+                          .readableOnSurface(QColor(QStringLiteral("#e06c75")))
+                          .name())
+                : QString());
 }
 
 QString CacheCenterWidget::statusText(const MediaCache::Entry &entry)

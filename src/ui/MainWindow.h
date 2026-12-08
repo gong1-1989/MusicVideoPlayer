@@ -83,6 +83,8 @@ private slots:
     void on_btn_lines_clicked();
 
 private:
+    /// @brief 把当前主题的四项统一推给动感视图，避免多处各自拼字段。
+    void applyStageTheme();
     /// @brief 按当前条目、播放状态和窗口可见性更新系统阻止熄屏请求。
     void updateScreenWakeState();
     /// @brief 连接播放器、列表、界面控件之间的信号槽。

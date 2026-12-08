@@ -138,6 +138,12 @@ signals:
     void currentItemPositionUpdated(int row);
 
 private:
+    /// 在代理线程登记 token 并取回本机 URL；GUI 线程最多等 timeoutMs。
+    /// 结果放在堆上的共享状态里，超时后迟到的回调只写自己的堆对象，
+    /// 不会访问已经返回的栈帧，因此可以安全放弃等待。
+    bool resolveProxyUrl(const QUrl &upstream, const QHash<QString, QString> &headers,
+                         const QString &cachePath, const QString &cacheIdentity,
+                         const QUrl &sourceOrigin, QUrl *resolved) const;
     /// 统一播放入口：自动切集与用户点播都先解析网页播放页，再决定是否
     /// 同步进入播放器；autoAdvance 只影响连续失败计数，不影响解析。
     void startPlayback(int row, bool autoAdvance);

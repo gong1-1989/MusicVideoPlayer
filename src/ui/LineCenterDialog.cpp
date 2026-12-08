@@ -251,9 +251,11 @@ void LineCenterDialog::updateRow(int row)
                                 formatStamp(line.state.lastFailureAtMs),
                                 line.state.lastError.isEmpty() ? tr("无") : line.state.lastError));
     if (line.state.lastFailureAtMs > line.state.lastSuccessAtMs)
-        result->setForeground(QColor(QStringLiteral("#e06c75")));
+        result->setForeground(ThemeManager::instance().readableOnSurface(
+            QColor(QStringLiteral("#e06c75"))));
     else if (line.state.lastSuccessAtMs > 0)
-        result->setForeground(QColor(QStringLiteral("#98c379")));
+        result->setForeground(ThemeManager::instance().readableOnSurface(
+            QColor(QStringLiteral("#98c379"))));
     m_table->setItem(row, kColumnResult, result);
 
     auto *address = readOnlyItem(line.addressText);
@@ -263,7 +265,8 @@ void LineCenterDialog::updateRow(int row)
     auto *lock = readOnlyItem(locked ? tr("已锁定") : QString());
     lock->setTextAlignment(Qt::AlignCenter);
     if (locked)
-        lock->setForeground(QColor(QStringLiteral("#61afef")));
+        lock->setForeground(ThemeManager::instance().readableOnSurface(
+            QColor(QStringLiteral("#61afef"))));
     m_table->setItem(row, kColumnLock, lock);
 }
 
@@ -308,7 +311,12 @@ void LineCenterDialog::setStatus(const QString &text, bool warning)
     if (m_status == nullptr)
         return;
     m_status->setText(text);
-    m_status->setStyleSheet(warning ? QStringLiteral("color: #e06c75;") : QString());
+    m_status->setStyleSheet(
+        warning ? QStringLiteral("color:%1;").arg(
+                      ThemeManager::instance()
+                          .readableOnSurface(QColor(QStringLiteral("#e06c75")))
+                          .name())
+                : QString());
 }
 
 /// @brief 取消全部在途测速；返回 true 表示确实取消过任务。
