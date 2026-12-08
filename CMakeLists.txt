@@ -412,6 +412,8 @@ add_executable(mvp_ui_tests
     src/ui/VideoTreeView.cpp
     src/ui/SeekSlider.cpp
     src/ui/ListMetrics.cpp
+    # 跑马灯委托：用例直接构造 QListView 验证长标题横向滚动。
+    src/ui/MarqueeDelegate.cpp
     src/ui/PanelOverlayController.cpp
     src/ui/SettingsController.cpp
     # SettingsController::openDialog() 仍引用设置/源管理对话框；测试只验证音量逻辑，

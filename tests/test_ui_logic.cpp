@@ -19,6 +19,7 @@
 #include "ui/LyricsController.h"
 #include "ui/DownloadManagerDialog.h"
 #include "ui/ListMetrics.h"
+#include "ui/MarqueeDelegate.h"
 #include "ui/PanelOverlayController.h"
 #include "ui/PlaylistController.h"
 #include "ui/SearchPanelController.h"
@@ -62,6 +63,7 @@
 #include <QSpinBox>
 #include <QSplitter>
 #include <QSettings>
+#include <QStandardItem>
 #include <QStandardItemModel>
 #include <QTemporaryDir>
 #include <QTableWidget>
@@ -144,6 +146,8 @@ private slots:
     void themeFontScaleChangesFixedPixelSizes();
     void dreamThemesAreRegistered();
     void listSelectionTextColorMatchesThemeSurface();
+    /// 长标题在列表里放不下时，当前行必须真的横向滚动。
+    void marqueeScrollsOverlongRowWithoutFocus();
     void userThemeJsonIsDiscoveredAndRemoved();
     void customIconFileOverridesBuiltin();
     void comboPopupUsesDarkPaletteInsteadOfSystemWhite();
@@ -742,6 +746,57 @@ void UiLogicTest::listSelectionTextColorMatchesThemeSurface()
     QVERIFY(manager.apply(QStringLiteral("dark")));
     if (qApp != nullptr)
         qApp->setStyleSheet(QString());
+}
+
+void UiLogicTest::marqueeScrollsOverlongRowWithoutFocus()
+{
+    // 跑马灯此前只靠用户肉眼验收：文字放不下但委托不推进时，界面只是
+    // 安静地变成省略号。这里直接造一个窄列表，抓两帧比较，文字横向移动
+    // 必然产生像素差，没有位移则整帧相同。
+    QListView view;
+    view.resize(320, 200);
+    // 真实程序里 QSS 会给 item 加 padding 和 margin，委托的文本矩形计算必须
+    // 在这种样式下也成立；只在裸样式下测会漏掉 QSS 接管 SE_ItemViewItemText 的情况。
+    QFile qssFile(QDir(QCoreApplication::applicationDirPath())
+                      .filePath(QStringLiteral("resources/themes/dark.qss")));
+    if (qssFile.open(QIODevice::ReadOnly))
+        qApp->setStyleSheet(QString::fromUtf8(qssFile.readAll()));
+    QStandardItemModel model;
+    model.appendRow(new QStandardItem(
+        QStringLiteral("这是一个非常非常长的歌曲名称用来验证跑马灯横向滚动而不是省略号截断")));
+    view.setModel(&model);
+
+    MarqueeDelegate delegate(&view);
+    view.setItemDelegate(&delegate);
+    view.show();
+    QTest::qWait(60);
+
+    // 不设当前行、不做任何鼠标悬停：跑马灯必须自己滚，这正是本轮修复点。
+    QTest::qWait(120);
+    const QImage before = view.viewport()->grab().toImage();
+    QVERIFY(!before.isNull());
+
+    // 委托每 40ms 推进 2px；等它走出一段足够明显的位移。
+    QTest::qWait(800);
+    const QImage after = view.viewport()->grab().toImage();
+    QCOMPARE(after.size(), before.size());
+
+    int changedPixels = 0;
+    for (int y = 0; y < before.height(); ++y) {
+        const QRgb *rowA = reinterpret_cast<const QRgb *>(before.constScanLine(y));
+        const QRgb *rowB = reinterpret_cast<const QRgb *>(after.constScanLine(y));
+        for (int x = 0; x < before.width(); ++x) {
+            const int delta = qAbs(qRed(rowA[x]) - qRed(rowB[x]))
+                            + qAbs(qGreen(rowA[x]) - qGreen(rowB[x]))
+                            + qAbs(qBlue(rowA[x]) - qBlue(rowB[x]));
+            if (delta > 24)
+                ++changedPixels;
+        }
+    }
+    QVERIFY2(changedPixels > 200,
+             qPrintable(QStringLiteral("跑马灯没有推进，变化像素只有 %1")
+                            .arg(changedPixels)));
+    qApp->setStyleSheet(QString());
 }
 
 void UiLogicTest::customIconFileOverridesBuiltin()
@@ -2177,3 +2232,4 @@ void UiLogicTest::downloadDialogSplitsUnfinishedAndCompleted()
 QTEST_MAIN(UiLogicTest)
 
 #include "test_ui_logic.moc"
+
