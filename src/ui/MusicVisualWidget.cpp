@@ -664,11 +664,13 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
             irid.setColorAt(1.00, withAlpha(pal.arcC, 235));
         }
         const qreal arcWidth = qMax(1.6, rect.height() / 240.0);
+        // 双层弧：亮线 + 3.6 倍宽的同色拖尾。拖尾 alpha 从 0.22 提到 0.30、
+        // 亮线颜色提到不透明边缘 —— 之前这版在深色底上偏灰，读不出“发光”。
         QPainterPath arcTrail;
         arcTrail.arcMoveTo(arcBox, 196.0 + swing);
         arcTrail.arcTo(arcBox, 196.0 + swing, 148.0);
-        painter.setPen(QPen(QBrush(irid), arcWidth * 3.1));
-        painter.setOpacity(0.22);
+        painter.setPen(QPen(QBrush(irid), arcWidth * 3.6));
+        painter.setOpacity(0.30);
         painter.drawPath(arcTrail);
         painter.setOpacity(1.0);
         QPainterPath arc;
@@ -758,34 +760,51 @@ void MusicVisualWidget::drawSpectrum(QPainter &painter, const QRectF &rect)
 
     energy /= count;
 
-    // 基线：一条极淡的发丝线，给点阵一个落点；亮度随平均能量轻微呼吸。
+    // 点阵分两段错位：前半留在基线，后半整体抬高一级，中间用 1px 竖线接住台阶。
+    // 一条直线的频谱横向读不出左右关系；错开后画面多了一道“台阶”，
+    // 低频段和高频段各自成组，观感更像一台仪器而不是一串珠子。
+    const int half = count / 2;
+    const qreal stagger = rect.height() * 0.018;
+    const qreal splitX = left + span * (half - 0.5) / (count - 1);
+    const qreal raisedY = baseY - stagger;
+
+    // 基线：两段各自一条发丝线，亮度随平均能量轻微呼吸。
     const QColor lineColor =
         mixColors(m_lightTheme ? m_accent : pal.accent, QColor(224, 244, 255), 0.55);
-    painter.setPen(QPen(withAlpha(lineColor, m_lightTheme ? 34 : qRound(26 + energy * 24)), 1.0));
-    painter.drawLine(QPointF(left, baseY), QPointF(left + span, baseY));
+    const int lineAlpha = m_lightTheme ? 34 : qRound(26 + energy * 24);
+    painter.setPen(QPen(withAlpha(lineColor, lineAlpha), 1.0));
+    painter.drawLine(QPointF(left, baseY), QPointF(splitX, baseY));
+    painter.drawLine(QPointF(splitX, raisedY), QPointF(left + span, raisedY));
+    // 台阶：把两段基线连起来，否则错位会被读成“右边画飘了”。
+    painter.drawLine(QPointF(splitX, raisedY), QPointF(splitX, baseY));
 
     // 点阵两端收束刻度：两条 1px 短竖，把悬空的点阵“夹”住，
     // 观感上从“一串珠子”变成一把有起止的刻度尺。不配方点——
-    // 方点在这一带会被读成噪点而不是刻度。
+    // 方点在这一带会被读成噪点而不是刻度。右端刻度跟着抬高后的基线走。
     const QColor tickColor = m_lightTheme ? withAlpha(QColor(96, 116, 206), 95)
                                           : withAlpha(pal.accent, 110);
     painter.setPen(QPen(tickColor, 1.0));
     painter.drawLine(QPointF(left - 10.0, baseY - 6.0), QPointF(left - 10.0, baseY + 6.0));
-    painter.drawLine(QPointF(left + span + 10.0, baseY - 6.0),
-                     QPointF(left + span + 10.0, baseY + 6.0));
+    painter.drawLine(QPointF(left + span + 10.0, raisedY - 6.0),
+                     QPointF(left + span + 10.0, raisedY + 6.0));
     painter.setPen(Qt::NoPen);
 
     // 光点：半径读电平，内部再分“光晕 + 实体”两层；峰值用同色细环慢一拍回落。
-    const qreal dotY = baseY - rect.height() * 0.021;
-    // 下排镜像点：压在基线下方 6px、半径 0.55 倍、alpha 更低。
+    const qreal dotLift = rect.height() * 0.021;
+    // 下排镜像点：压在各自基线下方、半径 0.55 倍、alpha 更低。
     // 单排点阵像一串珠子，多一排倒影后低频一冲就有“下面也有东西在动”。
-    const qreal mirrorY = baseY + rect.height() * 0.011;
+    const qreal mirrorDrop = rect.height() * 0.011;
     const qreal dotUnit = qMax(1.2, rect.height() * 0.0028);
     const qreal dotAmp = maxHeight * 0.060;
     painter.setPen(Qt::NoPen);
     for (int i = 0; i < count; ++i) {
         const qreal frac = count > 1 ? qreal(i) / (count - 1) : 0.0;
         const qreal x = left + span * frac;
+        const qreal segBase = i >= half ? raisedY : baseY;
+        const qreal dotY = segBase - dotLift;
+        // 下排镜像固定在公共基线上，不跟随分段抬高——它充当贯穿全宽的地平线，
+        // 上排错位才有参照，否则两段的倒影各自漂在中间，读成四排点。
+        const qreal mirrorY = baseY + mirrorDrop;
         const qreal shown = m_spectrumDisplay.at(i);
         const qreal peak = m_spectrumPeaks.at(i);
         // 两端各三点略收，避免点阵被画布边缘硬切。
@@ -929,14 +948,43 @@ void MusicVisualWidget::drawTrackInfo(QPainter &painter, const QRectF &rect, int
     metaFont.setPixelSize(qMax(9, basePx - 1));
     metaFont.setLetterSpacing(QFont::AbsoluteSpacing, 2.0);
     painter.setFont(metaFont);
-    painter.setPen(m_lightTheme ? withAlpha(QColor(74, 66, 116), 205)
-                                : withAlpha(QColor(170, 210, 240), 200));
     const qreal metaTop = titleTop + titlePx * 1.35 + 2.0;
     const QFontMetrics metaMetrics(metaFont);
-    painter.drawText(QRectF(left, metaTop, blockWidth, metaMetrics.height() + 4),
-                     Qt::AlignRight | Qt::AlignVCenter,
-                     metaMetrics.elidedText(metaParts.join(QStringLiteral("   ·   ")),
-                                            Qt::ElideRight, int(blockWidth)));
+    const qreal metaHeight = metaMetrics.height() + 4;
+    const QColor metaInk = m_lightTheme ? withAlpha(QColor(74, 66, 116), 205)
+                                        : withAlpha(QColor(170, 210, 240), 200);
+    const StagePalette &metaPal = paletteAt(m_visualTheme);
+
+    // 分项逐段右对齐绘制，分隔点单独用渐变笔刷：整行一次 drawText 时
+    // “·”只能吃纯色，换成渐变后这行小字才和上面的色带、主光连成一套。
+    const qreal sepSpan = metaMetrics.horizontalAdvance(QStringLiteral(" · "));
+    qreal cursor = right;
+    for (int i = metaParts.size() - 1; i >= 0; --i) {
+        const QString text =
+            metaMetrics.elidedText(metaParts.at(i), Qt::ElideRight, int(blockWidth));
+        const qreal w = metaMetrics.horizontalAdvance(text);
+        if (cursor - w - (i > 0 ? sepSpan : 0.0) < left)
+            break;
+        painter.setPen(metaInk);
+        painter.drawText(QRectF(cursor - w, metaTop, w, metaHeight),
+                         Qt::AlignRight | Qt::AlignVCenter, text);
+        cursor -= w;
+        if (i == 0)
+            break;
+
+        QLinearGradient sep(cursor - sepSpan, metaTop, cursor, metaTop);
+        if (m_lightTheme) {
+            sep.setColorAt(0.0, withAlpha(QColor(84, 120, 186), 200));
+            sep.setColorAt(1.0, withAlpha(QColor(176, 96, 148), 200));
+        } else {
+            sep.setColorAt(0.0, withAlpha(metaPal.arcB, 215));
+            sep.setColorAt(1.0, withAlpha(metaPal.arcC, 215));
+        }
+        painter.setPen(QPen(QBrush(sep), 1.0));
+        painter.drawText(QRectF(cursor - sepSpan, metaTop, sepSpan, metaHeight),
+                         Qt::AlignHCenter | Qt::AlignVCenter, QStringLiteral("·"));
+        cursor -= sepSpan;
+    }
 
     // 右栏脊线：歌名右端外侧 4px 竖向色带，把标题块的右边界钉住，
     // 让右侧文字不再“浮”在空场里。只覆盖歌名高度、不延伸到歌词区，
