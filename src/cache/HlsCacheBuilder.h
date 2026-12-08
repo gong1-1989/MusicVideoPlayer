@@ -87,7 +87,9 @@ public:
     void cancelPausedForDownload();
     /// 用户主动取消（如删除条目）：中止任务并清掉未完成的分片/轨道。
     void cancel();
-    /// 删除播放列表条目：中止并移除这个条目的未完成与最终正文。
+    /// 中止并立即删除这个条目的全部缓存（含已完成正文）。
+    /// @note 仅供需要同步结果的地方使用（集成测试的清理路径）；生产代码
+    ///       一律走 CacheIoService 在后台线程删，避免界面线程递归删整集目录。
     void cancelAndRemove();
 
 signals:

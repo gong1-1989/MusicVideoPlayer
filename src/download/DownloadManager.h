@@ -147,8 +147,10 @@ private:
     bool noteTransferSample(DownloadJob &job, qint64 bytes, qint64 nowMs);
     void scheduleRemoveFile(const QString &path, int attempt = 0);
     /// 清理单条下载记录挂着的播放缓存/歌词缓存；返回 false 表示仍有缓存
-    /// 被占用，需要保留记录并定时重试。
+    /// 被占用（或已交给后台线程正在删），需要保留记录并定时重试。
     bool cleanupJobCaches(DownloadJob &job, bool *changed = nullptr);
+    /// 后台缓存删除的回报：清掉对应任务的清理标记，必要时补删记录。
+    void onCacheRemovalFinished(const QString &requestId, bool ok, const QString &detail);
     /// 清理所有已完成记录挂着的缓存；被播放器占用时定时重试，程序重启后
     /// 也会继续。只删应用自己的播放/歌词缓存，不碰用户下载文件。
     void cleanupPendingCaches();
@@ -241,6 +243,13 @@ private:
     QHash<QString, TransferRate> m_speedStates;
     QTimer *m_chunkCopyTimer = nullptr;
     QTimer *m_cacheCleanupTimer = nullptr;
+    /// 已交给后台线程、还没回报结果的缓存清理请求（按任务 id 记）。
+    /// @note 后台请求自己会重试一轮，这里再去重投递，避免定时器每跳一次
+    ///       就往工作线程塞一份同样的删除任务。
+    QSet<QString> m_cacheCleanupInFlight;
+    /// 用户要求删除记录、但缓存清理还在后台跑的任务。清理成功后记录才真正移除，
+    /// 清理失败则保留记录交给定时器重试，缓存不会失去管理入口。
+    QSet<QString> m_deleteAfterCleanup;
     DownloadRateLimiter m_rateLimiter;
     QString m_statePath;
     /// 同时下载路数；默认保持旧的 2 路，启动后由下载控制器按设置覆盖。

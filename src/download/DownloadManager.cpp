@@ -8,6 +8,7 @@
 #include "cache/MediaCache.h"
 #include "cache/LyricsCache.h"
 #include "cache/HlsCacheBuilder.h"
+#include "cache/CacheIoService.h"
 #include "download/DownloadPaths.h"
 #include "download/DownloadTask.h"
 #include "download/MediaRemux.h"
@@ -117,6 +118,9 @@ DownloadManager::DownloadManager(HttpClient *http, QObject *parent)
     m_cacheCleanupTimer->setInterval(10000);
     connect(m_cacheCleanupTimer, &QTimer::timeout,
             this, &DownloadManager::cleanupPendingCaches);
+    // 删除缓存的重活交给后台线程，成功后回这里清标记（必要时补删记录）。
+    connect(CacheIoService::instance(), &CacheIoService::removalFinished,
+            this, &DownloadManager::onCacheRemovalFinished);
 
     m_rateLimiter.setBytesPerSecond(
         qint64(AppSettings::downloadSpeedLimitKBps()) * 1024);
@@ -682,9 +686,12 @@ bool DownloadManager::removeJob(const QString &id)
         if (!cleanupJobCaches(m_jobs[index], &changed)) {
             if (changed)
                 scheduleSave();
+            // 缓存清理已经交给后台线程：记录先留着，等 removalFinished 回报成功
+            // 后再真正移除，避免清理失败时缓存目录没有任何管理入口。
+            m_deleteAfterCleanup.insert(id);
             if (!m_cacheCleanupTimer->isActive())
                 m_cacheCleanupTimer->start();
-            emit statusMessage(tr("缓存仍被占用，已保留下载记录；停止播放后会重试清理"));
+            emit statusMessage(tr("正在后台清理播放缓存，完成后自动移除记录"));
             return false;
         }
     }
@@ -1379,55 +1386,76 @@ void DownloadManager::cleanLegacyDownloadCaches()
 /// @return 所有标记都清理成功返回 true；仍有缓存被占用返回 false。
 bool DownloadManager::cleanupJobCaches(DownloadJob &job, bool *changed)
 {
-    bool ok = true;
-
-    if (!job.cleanupCachePath.isEmpty()) {
-        const QString path = job.cleanupCachePath;
+    if (!job.cleanupCachePath.isEmpty()
+        && !MediaCache::isManagedCachePath(job.cleanupCachePath)) {
         // 旧版本/手工编辑/缓存根变更可能留下根外路径。removeCachePath()
         // 对这类路径永远返回 false，若继续保留标记，记录会每 10 秒重试
         // 且用户无法移除。这里只丢弃失效标记，绝不删除根外文件。
-        if (!MediaCache::isManagedCachePath(path)) {
-            MVP_LOG_WARNING(lcDownloadManager) << "下载记录的缓存清理路径已失效，丢弃标记"
-                                         << path;
+        MVP_LOG_WARNING(lcDownloadManager) << "下载记录的缓存清理路径已失效，丢弃标记"
+                                     << job.cleanupCachePath;
+        job.cleanupCachePath.clear();
+        if (changed != nullptr)
+            *changed = true;
+    }
+
+    if (job.cleanupCachePath.isEmpty() && !job.cleanupMediaAndLyrics)
+        return true;
+
+    // 同一任务已有后台请求在跑：不重复投递，等 removalFinished 收尾。
+    // 定时器每跳一次都投递一份会让工作线程排队删同一个目录，越删越慢。
+    if (m_cacheCleanupInFlight.contains(job.id))
+        return false;
+
+    // 正文路径、按条目身份补扫、歌词缓存三件事一起交给后台线程：
+    // 影视条目一次可能递归删掉上千分片，留在界面线程会直接卡住窗口。
+    // 普通网络下载没有 cleanupCachePath，但播放时可能已经生成完整或
+    // 半成品缓存，所以仍要按条目身份补扫一遍。
+    m_cacheCleanupInFlight.insert(job.id);
+    CacheIoService::instance()->removeCaches(
+        job.id, job.cleanupCachePath,
+        job.cleanupMediaAndLyrics ? job.item : MediaItem(),
+        job.cleanupMediaAndLyrics, 10, 500);
+    return false;
+}
+
+/// @brief 后台缓存删除的回报：清标记、按需补删记录。
+/// @note 清理成功才允许移除下载记录；失败时保留记录，定时器会重新投递，
+///       缓存目录不会失去唯一管理入口。
+void DownloadManager::onCacheRemovalFinished(const QString &requestId, bool ok,
+                                             const QString &detail)
+{
+    m_cacheCleanupInFlight.remove(requestId);
+    const int index = indexOf(requestId);
+    if (index >= 0) {
+        DownloadJob &job = m_jobs[index];
+        if (ok) {
             job.cleanupCachePath.clear();
-            if (changed != nullptr)
-                *changed = true;
+            job.cleanupMediaAndLyrics = false;
+            MVP_LOG_INFO(lcDownloadManager) << "后台已删除下载对应的播放缓存"
+                                      << job.item.displayName();
+            scheduleSave();
+            scheduleNotify();
         } else {
-            // HLS 影视的正文是无后缀 MP4，退出时可能还没有正文，只剩
-            // media.ts/.mvpdownload 和续传状态。不能因为正文不存在就直接
-            // 跳过，否则下载完成后这些半成品会永久留在 media-cache。
-            if (MediaCache::removeCachePath(path)) {
-                job.cleanupCachePath.clear();
-                if (changed != nullptr)
-                    *changed = true;
-                MVP_LOG_INFO(lcDownloadManager) << "已删除下载对应的播放缓存" << path;
-            } else {
-                // Windows 上播放器持有正文句柄时删除会失败；保留精确路径，
-                // 后面按条目身份补扫并配合定时重试。
-                ok = false;
+            MVP_LOG_WARNING(lcDownloadManager) << "后台删除下载缓存失败，保留记录稍后重试"
+                                         << job.item.displayName() << detail;
+            if (!m_shuttingDown && m_cacheCleanupTimer != nullptr
+                && !m_cacheCleanupTimer->isActive()) {
+                m_cacheCleanupTimer->start();
             }
         }
     }
 
-    if (job.cleanupMediaAndLyrics) {
-        // 按条目身份补扫一遍：普通网络下载没有 cacheCopySourcePath /
-        // seedCacheBodyPath，但播放时可能已经生成了完整或半成品缓存；
-        // 只依赖“本次是否复用缓存”会漏掉这种场景。歌词缓存与播放缓存
-        // 分属两个目录，必须分别删除。
-        const bool mediaOk = MediaCache::removeForItem(job.item);
-        const bool lyricsOk = LyricsCache::removeForItem(job.item);
-        if (mediaOk && lyricsOk) {
-            job.cleanupMediaAndLyrics = false;
-            if (changed != nullptr)
-                *changed = true;
-            MVP_LOG_INFO(lcDownloadManager) << "已清理下载条目对应的播放缓存与歌词缓存"
-                                      << job.item.displayName();
-        } else {
-            ok = false;
+    if (!m_deleteAfterCleanup.remove(requestId))
+        return;
+    if (ok) {
+        // 用户点删除时缓存还在后台清理，现在收尾完成，按原语义移除记录。
+        if (!removeJob(requestId)) {
+            MVP_LOG_WARNING(lcDownloadManager)
+                << "后台清理完成后移除下载记录失败" << requestId;
         }
+    } else {
+        emit statusMessage(tr("缓存清理失败，已保留下载记录；稍后会自动重试"));
     }
-
-    return ok;
 }
 
 /// @brief 清理已完成任务遗留的播放缓存，避免缓存与下载各存一份。

@@ -1807,7 +1807,9 @@ void HlsCacheBuilder::cancel()
 }
 
 /// @brief 取消当前缓存并删除该条目的所有缓存（含已完成正文）。
-/// @note 用于删除播放列表条目；先复制 MediaItem，再 cancel() 清空成员。
+/// @note 这是同步删除：调用方线程会一直等到目录删完。生产路径（删除列表
+///       条目）走 CacheIoService 后台删除，不要用这里；保留它是因为集成
+///       测试需要在同一线程里立刻验证目录确实被清掉。
 void HlsCacheBuilder::cancelAndRemove()
 {
     const MediaItem item = m_item;

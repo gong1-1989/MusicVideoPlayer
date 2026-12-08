@@ -2,6 +2,7 @@
 /// @brief 缓存目录后台统计与重试删除的实现。
 #include "cache/CacheIoService.h"
 
+#include "cache/LyricsCache.h"
 #include "cache/MediaCache.h"
 #include "util/Logging.h"
 
@@ -10,6 +11,7 @@
 #include <QLoggingCategory>
 #include <QMetaObject>
 #include <QThread>
+#include <utility>
 
 Q_LOGGING_CATEGORY(lcCacheIo, "mvp.cache.io")
 
@@ -40,26 +42,72 @@ void CacheIoWorker::scanTree(const QString &root)
                         stats.partialMarkers, stats.resumeMarkers);
 }
 
-/// @brief 在后台线程按条目删除缓存，Windows 文件占用时按间隔重试。
+/// @brief 在后台线程删除条目挂着的缓存，Windows 文件占用时按间隔重试。
 /// @note 重试间隔用 QThread::msleep 阻塞本工作线程，而不是界面定时器：
 ///       删除本来就要等播放器释放句柄，占用界面线程的定时器链会让整窗
-///       在每次删集时抖动。
-void CacheIoWorker::removeItemWithRetry(const MediaItem &item, int attempts,
-                                        int intervalMs)
+///       在每次删集时抖动。三条清理互相独立，某一条已经成功就不再重复删。
+void CacheIoWorker::removeCaches(const QString &requestId, const QString &managedPath,
+                                 const MediaItem &item, bool withLyrics,
+                                 int attempts, int intervalMs)
 {
     const int total = qMax(1, attempts);
-    bool ok = false;
+    bool pathOk = managedPath.isEmpty();
+    bool mediaOk = !item.isValid();
+    bool lyricsOk = !(withLyrics && item.isValid());
+
     for (int attempt = 0; attempt < total; ++attempt) {
         if (attempt > 0 && intervalMs > 0)
             QThread::msleep(static_cast<unsigned long>(intervalMs));
-        ok = MediaCache::removeForItem(item);
-        if (ok)
+        if (!pathOk)
+            pathOk = MediaCache::removeCachePath(managedPath);
+        if (!mediaOk)
+            mediaOk = MediaCache::removeForItem(item);
+        if (!lyricsOk)
+            lyricsOk = LyricsCache::removeForItem(item);
+        if (pathOk && mediaOk && lyricsOk)
             break;
     }
-    if (!ok) {
-        MVP_LOG_WARNING(lcCacheIo) << "条目缓存多次重试仍未删除" << item.displayName();
+
+    QStringList failed;
+    if (!pathOk)
+        failed.append(QStringLiteral("正文路径"));
+    if (!mediaOk)
+        failed.append(QStringLiteral("播放缓存"));
+    if (!lyricsOk)
+        failed.append(QStringLiteral("歌词缓存"));
+    if (!failed.isEmpty()) {
+        MVP_LOG_WARNING(lcCacheIo) << "条目缓存多次重试仍未删除" << item.displayName()
+                                   << failed.join(QLatin1Char('、'));
     }
-    emit itemRemovalFinished(item.displayName(), ok);
+    emit removalFinished(requestId, failed.isEmpty(),
+                         failed.isEmpty() ? QString()
+                                          : failed.join(QLatin1Char('、')) + QStringLiteral("未删除"));
+}
+
+/// @brief 在后台线程删除一组缓存正文路径（合并重复副本）。
+/// @note 每条路径只删一次成功的就不再重试；仍有剩余时整体再等一个间隔重试。
+void CacheIoWorker::removePaths(const QString &requestId, const QStringList &paths,
+                                int attempts, int intervalMs)
+{
+    QStringList pending = paths;
+    const int total = qMax(1, attempts);
+    for (int attempt = 0; attempt < total && !pending.isEmpty(); ++attempt) {
+        if (attempt > 0 && intervalMs > 0)
+            QThread::msleep(static_cast<unsigned long>(intervalMs));
+        QStringList still;
+        for (const QString &path : std::as_const(pending)) {
+            if (!MediaCache::removeCachePath(path))
+                still.append(path);
+        }
+        pending = still;
+    }
+    if (!pending.isEmpty()) {
+        MVP_LOG_WARNING(lcCacheIo) << "缓存副本多次重试仍未删除" << pending.size() << "个";
+    }
+    emit removalFinished(requestId, pending.isEmpty(),
+                         pending.isEmpty()
+                             ? QString()
+                             : QStringLiteral("%1 个副本未删除").arg(pending.size()));
 }
 
 CacheIoService::CacheIoService(QObject *parent)
@@ -79,8 +127,8 @@ CacheIoService::CacheIoService(QObject *parent)
             this, &CacheIoService::directorySizesReady);
     connect(m_worker, &CacheIoWorker::treeStatsReady, this,
             &CacheIoService::treeStatsReady);
-    connect(m_worker, &CacheIoWorker::itemRemovalFinished, this,
-            &CacheIoService::itemRemovalFinished);
+    connect(m_worker, &CacheIoWorker::removalFinished, this,
+            &CacheIoService::removalFinished);
 
     m_thread->start();
 }
@@ -130,16 +178,31 @@ void CacheIoService::scanTree(const QString &root)
                               Qt::QueuedConnection);
 }
 
-void CacheIoService::removeItemWithRetry(const MediaItem &item, int attempts,
-                                         int intervalMs)
+void CacheIoService::removeCaches(const QString &requestId, const QString &managedPath,
+                                  const MediaItem &item, bool withLyrics, int attempts,
+                                  int intervalMs)
 {
     if (m_worker == nullptr)
         return;
     CacheIoWorker *worker = m_worker;
     QMetaObject::invokeMethod(m_worker,
-                              [worker, item, attempts, intervalMs] {
-                                  worker->removeItemWithRetry(item, attempts,
-                                                              intervalMs);
+                              [worker, requestId, managedPath, item, withLyrics, attempts,
+                               intervalMs] {
+                                  worker->removeCaches(requestId, managedPath, item,
+                                                       withLyrics, attempts, intervalMs);
+                              },
+                              Qt::QueuedConnection);
+}
+
+void CacheIoService::removePaths(const QString &requestId, const QStringList &paths,
+                                 int attempts, int intervalMs)
+{
+    if (m_worker == nullptr || paths.isEmpty())
+        return;
+    CacheIoWorker *worker = m_worker;
+    QMetaObject::invokeMethod(m_worker,
+                              [worker, requestId, paths, attempts, intervalMs] {
+                                  worker->removePaths(requestId, paths, attempts, intervalMs);
                               },
                               Qt::QueuedConnection);
 }

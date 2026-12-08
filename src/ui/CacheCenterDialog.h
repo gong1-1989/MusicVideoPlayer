@@ -50,6 +50,8 @@ private slots:
     void showContextMenu(const QPoint &pos);
     /// 后台统计回来的条目目录体积；回填后只重排表格，不再触发新扫描。
     void applyDirectorySizes(const QHash<QString, qint64> &sizes);
+    /// 后台删除重复副本的回报；成功后刷新列表。
+    void onCacheRemovalFinished(const QString &requestId, bool ok, const QString &detail);
 
 private:
     QVector<int> selectedRows() const;
@@ -72,6 +74,8 @@ private:
     QVector<MediaCache::Entry> m_entries;
     /// 影视条目目录 -> 递归体积；由 CacheIoService 在后台线程算好后回填。
     QHash<QString, qint64> m_directorySizes;
+    /// 合并重复副本的删除正在后台执行；期间忽略再次点击。
+    bool m_mergePending = false;
 };
 
 #endif // CACHECENTERDIALOG_H

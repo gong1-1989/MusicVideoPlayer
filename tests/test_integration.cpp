@@ -1428,18 +1428,25 @@ void IntegrationTest::downloadManagerImportsCompleteCache()
     QCOMPARE(saved.readAll(), expected);
 
     // 默认设置下，播放缓存正文、旁车 JSON 和歌词缓存都必须删掉；
-    // 下载文件本身保留。
+    // 下载文件本身保留。删除现在全部投递到 CacheIoService 后台线程，
+    // 所以这里改为等待，而不是假定 jobCompleted 返回时磁盘已经干净。
     QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(cacheBody), 3000);
-    QVERIFY(!QFileInfo::exists(cacheBody + QStringLiteral(".json")));
-    QByteArray cachedLyrics;
-    QVERIFY(!LyricsCache::load(item, &cachedLyrics));
+    auto lyricsCleared = [&item]() {
+        QByteArray probe;
+        return !LyricsCache::load(item, &probe);
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(lyricsCleared(), 4000);
+    QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(cacheBody + QStringLiteral(".json")), 4000);
 
-    for (const DownloadJob &job : manager.jobs()) {
-        if (job.id == id) {
-            QCOMPARE(job.status, DownloadJob::Status::Completed);
-            QVERIFY(job.cleanupCachePath.isEmpty());
+    auto jobClean = [&manager, &id]() {
+        for (const DownloadJob &job : manager.jobs()) {
+            if (job.id == id)
+                return job.status == DownloadJob::Status::Completed
+                    && job.cleanupCachePath.isEmpty();
         }
-    }
+        return false;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(jobClean(), 4000);
     manager.shutdownForExit();
 }
 
@@ -1566,20 +1573,26 @@ void IntegrationTest::downloadManagerCleansPreexistingCacheWithoutSeed()
     QCOMPARE(completed.first(), target);
 
     // 即使没有 cacheCopySourcePath / seedCacheBodyPath，也要按条目身份
-    // 清掉预置的播放缓存与歌词缓存；下载文件保留。
+    // 清掉预置的播放缓存与歌词缓存；下载文件保留。清理在后台线程执行，
+    // 因此磁盘与任务标记都要等回调落地后再断言。
     QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(cacheBody), 3000);
-    QVERIFY(!QFileInfo::exists(cacheBody + QStringLiteral(".json")));
-    QByteArray lyrics;
-    QVERIFY(!LyricsCache::load(item, &lyrics));
+    auto lyricsCleared = [&item]() {
+        QByteArray probe;
+        return !LyricsCache::load(item, &probe);
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(lyricsCleared(), 4000);
+    QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(cacheBody + QStringLiteral(".json")), 4000);
     QVERIFY(QFileInfo::exists(target));
 
-    for (const DownloadJob &job : manager.jobs()) {
-        if (job.id == id) {
-            QCOMPARE(job.status, DownloadJob::Status::Completed);
-            QVERIFY(job.cleanupCachePath.isEmpty());
-            QVERIFY(!job.cleanupMediaAndLyrics);
+    auto jobCleaned = [&manager, &id]() {
+        for (const DownloadJob &job : manager.jobs()) {
+            if (job.id == id)
+                return job.status == DownloadJob::Status::Completed
+                    && job.cleanupCachePath.isEmpty() && !job.cleanupMediaAndLyrics;
         }
-    }
+        return false;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(jobCleaned(), 4000);
     manager.shutdownForExit();
 }
 
@@ -2033,16 +2046,17 @@ void IntegrationTest::downloadManagerKeepsRecordWhenPendingCacheCleanupFails()
 
         // 缓存路径仍是目录时 removeCachePath() 会失败：记录必须保留，
         // 否则 cleanupPendingCaches() 再也找不到这条待清理缓存。
+        // 删除已投递到后台线程，removeJob() 立即返回 false，记录留到回调。
         QVERIFY(!manager.removeJob(pending.id));
         QCOMPARE(manager.jobs().size(), 1);
         QVERIFY(!manager.jobs().constFirst().cleanupCachePath.isEmpty());
         QVERIFY(QFileInfo::exists(pending.filePath));
 
-        // 解除占用后再次移除：缓存清理成功，记录才可以删除；用户下载目录
+        // 解除占用后再次移除：后台删除成功，记录才被删；用户下载目录
         // 里的成品文件始终不能被删。
         QVERIFY(QDir(pending.cleanupCachePath).removeRecursively());
-        QVERIFY(manager.removeJob(pending.id));
-        QVERIFY(manager.jobs().isEmpty());
+        QVERIFY(!manager.removeJob(pending.id));
+        QTRY_VERIFY_WITH_TIMEOUT(manager.jobs().isEmpty(), 4000);
         QVERIFY(QFileInfo::exists(pending.filePath));
         manager.shutdownForExit();
     }

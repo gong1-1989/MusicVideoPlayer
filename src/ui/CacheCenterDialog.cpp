@@ -119,6 +119,9 @@ CacheCenterWidget::CacheCenterWidget(DownloadController *downloads, QWidget *par
     // 目录体积统一由后台线程统计后回填；信号跨线程到达，界面只负责重排。
     connect(CacheIoService::instance(), &CacheIoService::directorySizesReady, this,
             &CacheCenterWidget::applyDirectorySizes);
+    // 合并重复副本的删除也在后台：一次可能删掉多个大目录，不能卡住界面。
+    connect(CacheIoService::instance(), &CacheIoService::removalFinished, this,
+            &CacheCenterWidget::onCacheRemovalFinished);
 
     refresh();
 }
@@ -558,21 +561,38 @@ void CacheCenterWidget::mergeDuplicates()
     if (answer != QMessageBox::Yes)
         return;
 
-    int removed = 0;
-    QStringList failed;
-    for (const QString &path : paths) {
-        if (MediaCache::removeCachePath(path))
-            ++removed;
-        else
-            failed.append(QFileInfo(path).absolutePath());
+    if (m_mergePending) {
+        setStatus(tr("上一次合并仍在后台进行，请稍候。"));
+        return;
     }
+    // 一次可能删掉多个整集分片目录，同步删会让窗口在确认后冻住几秒到几十秒；
+    // 交给后台线程逐条重试，完成后回到 onCacheRemovalFinished 刷新列表。
+    m_mergePending = true;
+    CacheIoService::instance()->removePaths(QStringLiteral("cache-center-merge"), paths,
+                                            10, 500);
+    setStatus(tr("正在后台删除 %1 个重复副本（共 %2）……")
+                  .arg(paths.size())
+                  .arg(formatBytes(bytes)));
+    MVP_LOG_INFO(lcApp) << "缓存中心合并重复：已投递后台删除" << paths.size();
+}
+
+/// @brief 后台删除重复副本的回报；成功后刷新列表，失败保留提示。
+void CacheCenterWidget::onCacheRemovalFinished(const QString &requestId, bool ok,
+                                               const QString &detail)
+{
+    // 后台服务是进程级单例，下载队列与播放列表的删除请求也会到这里，
+    // 只处理自己投递的那一类。
+    if (requestId != QLatin1String("cache-center-merge"))
+        return;
+    m_mergePending = false;
     refresh();
-    QString message = tr("已合并删除 %1 个重复副本").arg(removed);
-    if (!failed.isEmpty())
-        message += tr("；%1 个删除失败（可能在播放或被占用）").arg(failed.size());
-    setStatus(message, !failed.isEmpty());
-    MVP_LOG_INFO(lcApp) << "缓存中心合并重复" << paths.size() << removed
-                        << failed.size();
+    if (ok) {
+        setStatus(tr("已合并删除重复副本，列表已刷新。"));
+        MVP_LOG_INFO(lcApp) << "缓存中心合并重复完成";
+    } else {
+        setStatus(tr("部分重复副本未删除（可能在播放或被占用）：%1").arg(detail), true);
+        MVP_LOG_WARNING(lcApp) << "缓存中心合并重复未完全成功：" << detail;
+    }
 }
 
 void CacheCenterWidget::setStatus(const QString &text, bool warning)

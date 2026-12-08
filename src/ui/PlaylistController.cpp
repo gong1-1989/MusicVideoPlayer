@@ -207,12 +207,12 @@ PlaylistController::PlaylistController(PlaybackController *player, const Playlis
 
     // 缓存删除现在跑在后台线程：成功不回界面，失败要留一条日志说明
     // 句柄可能仍被播放器占用，否则用户只会看到“缓存没清掉”。
-    connect(CacheIoService::instance(), &CacheIoService::itemRemovalFinished, this,
-            [](const QString &displayName, bool ok) {
-                if (!ok) {
+    connect(CacheIoService::instance(), &CacheIoService::removalFinished, this,
+            [](const QString &requestId, bool ok, const QString &detail) {
+                if (!ok && requestId.startsWith(QStringLiteral("playlist:"))) {
                     MVP_LOG_WARNING(lcPlaylist)
                         << "播放缓存多次重试删除失败，文件句柄可能仍被占用："
-                        << displayName;
+                        << requestId.mid(9) << detail;
                 }
             });
 
@@ -1925,11 +1925,14 @@ int PlaylistController::cleanupPreviewCaches()
 void PlaylistController::removeCacheAfterPlayback(const MediaItem &item)
 {
     // 歌词和播放缓存同属一个条目：删除列表条目后两者都没有再命中的可能。
-    // 歌词正文较小、不依赖播放器句柄，先删；失败也不阻塞播放缓存重试。
+    // 歌词正文较小、不依赖播放器句柄，先删；失败也不阻塞播放缓存的删除重试。
     if (!LyricsCache::removeForItem(item))
         MVP_LOG_WARNING(lcPlaylist) << "歌词缓存删除失败：" << item.title;
 
-    CacheIoService::instance()->removeItemWithRetry(item, 10, 500);
+    // 播放缓存（影视条目可能是整集分片目录）交给后台线程删：请求 id 里带条目
+    // 名称只是给失败日志用，真正的完成判定仍是后台回报的 ok。
+    CacheIoService::instance()->removeCaches(
+        QStringLiteral("playlist:") + item.displayName(), QString(), item, false, 10, 500);
 }
 
 /// @brief 批量删除选中条目：先释放播放器与缓存句柄，从后往前删，

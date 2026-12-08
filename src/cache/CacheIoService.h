@@ -12,7 +12,7 @@ class QThread;
 
 /// 缓存目录的后台 I/O 工作对象，始终运行在 CacheIoService 持有的线程里。
 ///
-/// 只做三件重活：递归统计目录体积、递归统计整棵缓存树、按条目重试删除。
+/// 只做三类重活：递归统计目录体积、递归统计整棵缓存树、按条目/路径重试删除。
 /// 这些操作在大影视条目（上千分片）上会阻塞界面线程，必须挪出 UI 线程；
 /// 另外任何缓存结构变化仍然留在调用方线程，避免两处同时改同一个目录。
 class CacheIoWorker : public QObject
@@ -24,13 +24,24 @@ public:
 
     void scanDirectorySizes(const QStringList &directories);
     void scanTree(const QString &root);
-    void removeItemWithRetry(const MediaItem &item, int attempts, int intervalMs);
+    /// 删除一个条目挂着的缓存：显式正文路径 + 条目身份 + 可选歌词缓存。
+    /// 三者任一失败都按 intervalMs 间隔重试，直到 attempts 次或全部成功。
+    /// @param managedPath 已确认在缓存根内的正文路径，空表示没有该标记。
+    /// @param item 条目身份；无效表示只按路径删。
+    /// @param withLyrics 是否同时删除该条目的歌词缓存。
+    void removeCaches(const QString &requestId, const QString &managedPath,
+                      const MediaItem &item, bool withLyrics, int attempts,
+                      int intervalMs);
+    /// 删除一组缓存正文路径（缓存中心“合并重复副本”）。
+    void removePaths(const QString &requestId, const QStringList &paths,
+                     int attempts, int intervalMs);
 
 signals:
     void directorySizesReady(const QHash<QString, qint64> &sizes);
     void treeStatsReady(qint64 totalBytes, int files, int completeMarkers,
                         int partialMarkers, int resumeMarkers);
-    void itemRemovalFinished(const QString &displayName, bool ok);
+    /// 一次删除请求的最终结果；requestId 由调用方给出，用于把结果对回自己的记录。
+    void removalFinished(const QString &requestId, bool ok, const QString &detail);
 };
 
 /// 缓存后台 I/O 的进程级单例。
@@ -49,8 +60,14 @@ public:
     void scanDirectorySizes(const QStringList &directories);
     /// 后台统计缓存根整棵树；导出诊断包时用它替代界面线程里的 QDirIterator。
     void scanTree(const QString &root);
-    /// 后台按条目删除缓存，失败时按 intervalMs 间隔重试到 attempts 次。
-    void removeItemWithRetry(const MediaItem &item, int attempts, int intervalMs);
+    /// 后台删除一个条目挂着的缓存（显式路径 + 条目身份 + 可选歌词），
+    /// 失败时按 intervalMs 间隔重试到 attempts 次，完成后发 removalFinished。
+    void removeCaches(const QString &requestId, const QString &managedPath,
+                      const MediaItem &item, bool withLyrics, int attempts,
+                      int intervalMs);
+    /// 后台删除一组缓存正文路径（缓存中心合并重复副本）。
+    void removePaths(const QString &requestId, const QStringList &paths,
+                     int attempts, int intervalMs);
 
 public slots:
     /// 应用退出前停线程，未完成的统计/删除会被丢弃（缓存清理下次启动重来）。
@@ -60,7 +77,7 @@ signals:
     void directorySizesReady(const QHash<QString, qint64> &sizes);
     void treeStatsReady(qint64 totalBytes, int files, int completeMarkers,
                         int partialMarkers, int resumeMarkers);
-    void itemRemovalFinished(const QString &displayName, bool ok);
+    void removalFinished(const QString &requestId, bool ok, const QString &detail);
 
 private:
     explicit CacheIoService(QObject *parent = nullptr);
