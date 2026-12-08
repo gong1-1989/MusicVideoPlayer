@@ -2,6 +2,7 @@
 /// @brief 跨模块集成测试：本地 HTTP 服务、HLS 播放列表改写、流代理、下载、
 ///        缓存、歌词与搜索源的真实交互（不依赖外网，除非用例显式联网）。
 #include "cache/HlsCacheBuilder.h"
+#include "cache/HlsCacheCoordinator.h"
 #include "cache/HlsCacheManifest.h"
 #include "cache/LyricsCache.h"
 #include "cache/MediaCache.h"
@@ -280,6 +281,8 @@ private slots:
     void hlsCacheBuilderPreservesResumeOnTrackFailure();
     void hlsCacheBuilderRejectsStaleCompletedTrack();
     void downloadManagerReusesPlaybackCacheThroughStaging();
+    void downloadManagerSeedCopyResumesFromPartial();
+    void hlsCacheCoordinatorPlaybackPreemptsDownload();
     void hlsCacheBuilderMergesSingleFileAudio();
     void hlsCacheBuilderKeepsTrackPathsDistinct();
     void mediaCacheRemovesHashedFallback();
@@ -3355,6 +3358,170 @@ void IntegrationTest::downloadManagerReusesPlaybackCacheThroughStaging()
     QCOMPARE(finalJobs.first(), QStringLiteral("ok"));
     manager.shutdownForExit();
 }
+
+/// @brief 回归 #179：种子复制中途暂停后，继续必须从半成品长度续写，
+///        已拷满时则不再重拷，直接转入网络下载。
+/// @note 全程不跑事件循环：入队/暂停/继续都是同步状态切换，分块写入还没
+///       有机会推进，因此可以精确断言 bytesReceived 的起始偏移。
+void IntegrationTest::downloadManagerSeedCopyResumesFromPartial()
+{
+    const qint64 seedBytes = 300;
+    const QString seedSource = m_tempDir.filePath(QStringLiteral("seed-resume-prefix.bin"));
+    QFile seedFile(seedSource);
+    QVERIFY(seedFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    const QByteArray seedPayload(static_cast<int>(seedBytes), 'S');
+    QCOMPARE(seedFile.write(seedPayload), qint64(seedPayload.size()));
+    seedFile.close();
+
+    const QString downloadDir = m_tempDir.filePath(QStringLiteral("seed-resume-output"));
+    QVERIFY(QDir(downloadDir).removeRecursively() || !QFileInfo::exists(downloadDir));
+    QVERIFY(QDir().mkpath(downloadDir));
+
+    // 用音乐 HLS：影视会走 cache-backed 两轨链路，种子前缀只作用于暂存 TS 任务。
+    MediaItem item;
+    item.type = MediaType::Music;
+    item.title = QStringLiteral("种子暂停续传测试");
+    item.url = QUrl(QStringLiteral("http://127.0.0.1:1/seed-resume/index.m3u8"));
+    item.online = true;
+
+    HttpClient http;
+    DownloadManager manager(&http);
+    DownloadManager::CacheSeed seed;
+    seed.sourcePath = seedSource;
+    seed.bytes = seedBytes;
+    seed.segmentIndex = 1;
+    seed.fingerprint = QStringLiteral("seed-resume-fp");
+    const QString target =
+        QDir(downloadDir).filePath(QStringLiteral("种子暂停续传测试.mp4"));
+    const QString id = manager.enqueue(item, item.url, {}, target, true,
+                                       NetLimits::kDownloadBytes, nullptr, nullptr, &seed);
+    QVERIFY(!id.isEmpty());
+
+    auto jobById = [&manager, &id]() -> const DownloadJob * {
+        for (const DownloadJob &job : manager.jobs()) {
+            if (job.id == id)
+                return &job;
+        }
+        return nullptr;
+    };
+    const DownloadJob *job = jobById();
+    QVERIFY(job != nullptr);
+    const QString partial = job->partialPath();
+    QVERIFY(!partial.isEmpty());
+
+    // 入队时种子复制已同步开始；先暂停，模拟复制中途退出。
+    QVERIFY(manager.pauseJob(id));
+    QCOMPARE(jobById()->status, DownloadJob::Status::Paused);
+    QVERIFY(jobById()->pausedByUser);
+    QVERIFY(!jobById()->seedSourcePath.isEmpty());
+
+    // 半成品里写入 150 字节，内容故意不是源文件开头：若继续时从头重拷，
+    // 这两个字节会被源前缀覆盖，下面的字节校验就能发现。
+    QFile partialFile(partial);
+    QVERIFY(partialFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    const QByteArray written(150, 'P');
+    QCOMPARE(partialFile.write(written), qint64(written.size()));
+    partialFile.close();
+    QCOMPARE(QFileInfo(partial).size(), qint64(150));
+
+    QVERIFY(manager.resumeJob(id));
+    // resumeJob 同步进入 startSeedCopy：续写偏移必须等于半成品长度，
+    // 且源文件仍在待复制状态。
+    QCOMPARE(jobById()->bytesReceived, qint64(150));
+    QCOMPARE(QFileInfo(partial).size(), qint64(150));
+    QVERIFY(!jobById()->seedSourcePath.isEmpty());
+    QVERIFY(jobById()->seedBytes > 0);
+    QVERIFY(partialFile.open(QIODevice::ReadOnly));
+    QCOMPARE(partialFile.read(1), QByteArray(1, 'P'));
+    partialFile.close();
+
+    // 再暂停一次，把半成品填满整段种子，验证“已拷满不重拷”分支。
+    QVERIFY(manager.pauseJob(id));
+    QVERIFY(partialFile.open(QIODevice::WriteOnly | QIODevice::Append));
+    const QByteArray tail(150, 'P');
+    QCOMPARE(partialFile.write(tail), qint64(tail.size()));
+    partialFile.close();
+    QCOMPARE(QFileInfo(partial).size(), seedBytes);
+
+    QVERIFY(manager.resumeJob(id));
+    QCOMPARE(jobById()->bytesReceived, seedBytes);
+    QCOMPARE(jobById()->segmentIndex, seed.segmentIndex);
+    QCOMPARE(jobById()->hlsFingerprint, seed.fingerprint);
+    QVERIFY(jobById()->seedSourcePath.isEmpty());
+    QCOMPARE(jobById()->seedBytes, qint64(0));
+    QVERIFY(jobById()->message.contains(QStringLiteral("已复用播放缓存")));
+
+    QVERIFY(manager.removeJob(id));
+    manager.shutdownForExit();
+}
+
+/// @brief 回归：单实例协调器必须“播放优先，下载排队，让路后重新拉起”。
+/// @note 本地服务故意拖住首个响应，缓存构建器停在等待阶段，任务保持活动，
+///       这样不用等真实下载完成也能观察到抢占与补位。
+void IntegrationTest::hlsCacheCoordinatorPlaybackPreemptsDownload()
+{
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    server.handler = [](const LocalHttpServer::Request &, QTcpSocket *socket) {
+        // 延迟 3 秒才回第一个响应字节：构建器停在等待首个响应，缓存任务保持
+        // 活动，不会被完成为终态打断断言。
+        LocalHttpServer::respond(socket, 200, QByteArray(),
+                                 QByteArrayLiteral("application/vnd.apple.mpegurl"), -1,
+                                 {}, 3000);
+    };
+
+    HttpClient http;
+    HlsCacheCoordinator coordinator(&http);
+    int downloadStarts = 0;
+    int playbackStarts = 0;
+    QObject::connect(&coordinator, &HlsCacheCoordinator::requestStarted, &coordinator,
+                     [&](const QString &requestId, const MediaItem &) {
+                         if (requestId == HlsCacheCoordinator::playbackRequestId())
+                             ++playbackStarts;
+                         else if (requestId == QStringLiteral("dl-preempt"))
+                             ++downloadStarts;
+                     });
+
+    MediaItem downloadItem;
+    downloadItem.type = MediaType::Video;
+    downloadItem.title = QStringLiteral("协调器下载条目");
+    downloadItem.url = server.url(QStringLiteral("/coordinator/download.m3u8"));
+    downloadItem.online = true;
+
+    MediaItem playbackItem = downloadItem;
+    playbackItem.title = QStringLiteral("协调器播放条目");
+    playbackItem.url = server.url(QStringLiteral("/coordinator/playback.m3u8"));
+
+    // 请求合法性规则：播放专用 ID、非影视条目都必须被拒绝。
+    QVERIFY(!coordinator.requestDownload(HlsCacheCoordinator::playbackRequestId(),
+                                        downloadItem, downloadItem.url, {}));
+    MediaItem music = downloadItem;
+    music.type = MediaType::Music;
+    QVERIFY(!coordinator.requestDownload(QStringLiteral("dl-music"), music, music.url, {}));
+
+    QVERIFY(coordinator.requestDownload(QStringLiteral("dl-preempt"), downloadItem,
+                                        downloadItem.url, {}));
+    QTRY_COMPARE_WITH_TIMEOUT(downloadStarts, 1, 2000);
+    QVERIFY(coordinator.isActive(QStringLiteral("dl-preempt")));
+
+    // 播放请求抢占：活动下载先让路，随后播放任务启动。
+    QVERIFY(coordinator.requestPlayback(playbackItem, playbackItem.url));
+    QVERIFY(!coordinator.isActive(QStringLiteral("dl-preempt")));
+    QCOMPARE(coordinator.isActive(HlsCacheCoordinator::playbackRequestId()), false);
+    QTRY_COMPARE_WITH_TIMEOUT(playbackStarts, 1, 2000);
+    QVERIFY(coordinator.isActive(HlsCacheCoordinator::playbackRequestId()));
+    QCOMPARE(downloadStarts, 1);
+
+    // 取消播放后，被让路的下载必须重新启动，不能丢请求。
+    coordinator.cancelPlayback();
+    QVERIFY(!coordinator.isActive(HlsCacheCoordinator::playbackRequestId()));
+    QTRY_COMPARE_WITH_TIMEOUT(downloadStarts, 2, 3000);
+    QVERIFY(coordinator.isActive(QStringLiteral("dl-preempt")));
+
+    coordinator.shutdown();
+    QVERIFY(!coordinator.isActive(QStringLiteral("dl-preempt")));
+}
+
 
 void IntegrationTest::hlsCacheBuilderKeepsTrackPathsDistinct()
 {
