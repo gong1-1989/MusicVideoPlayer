@@ -1,6 +1,7 @@
 /// @file test_ui_logic.cpp
 /// @brief 界面层纯逻辑测试：列表度量、播放列表/设置控制器、主题、歌词与
 ///        本地文件过滤器（含播放器专用格式拦截）。
+#include "audio/SpectrumMath.h"
 #include "core/PlaybackController.h"
 #include "core/PlaylistModel.h"
 #include "core/PlaylistStore.h"
@@ -20,6 +21,7 @@
 #include "ui/DownloadManagerDialog.h"
 #include "ui/ListMetrics.h"
 #include "ui/MarqueeDelegate.h"
+#include "ui/MusicVisualWidget.h"
 #include "ui/PanelOverlayController.h"
 #include "ui/PlaylistController.h"
 #include "ui/SearchPanelController.h"
@@ -45,6 +47,7 @@
 #include <QFileInfo>
 #include <QFrame>
 #include <QImage>
+#include <QSet>
 #include <QItemSelectionModel>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -127,6 +130,59 @@ public:
     int requestCount = 0;
 };
 
+/// 两张同尺寸帧里“肉眼可辨差异”的像素占比；单通道差不超过 12 视为噪声。
+qreal changedPixelRatio(const QImage &a, const QImage &b)
+{
+    if (a.isNull() || b.isNull() || a.size() != b.size())
+        return 1.0;
+    int sampled = 0;
+    int changed = 0;
+    for (int y = 0; y < a.height(); y += 2) {
+        const QRgb *rowA = reinterpret_cast<const QRgb *>(a.constScanLine(y));
+        const QRgb *rowB = reinterpret_cast<const QRgb *>(b.constScanLine(y));
+        for (int x = 0; x < a.width(); x += 2) {
+            const int dr = qAbs(qRed(rowA[x]) - qRed(rowB[x]));
+            const int dg = qAbs(qGreen(rowA[x]) - qGreen(rowB[x]));
+            const int db = qAbs(qBlue(rowA[x]) - qBlue(rowB[x]));
+            ++sampled;
+            if (qMax(dr, qMax(dg, db)) > 12)
+                ++changed;
+        }
+    }
+    return sampled == 0 ? 0.0 : qreal(changed) / qreal(sampled);
+}
+
+/// 整帧平均亮度（0~255）；用来看浅色主题是否真的比深色底亮。
+qreal meanLuma(const QImage &image)
+{
+    if (image.isNull())
+        return 0.0;
+    qreal sum = 0.0;
+    int sampled = 0;
+    for (int y = 0; y < image.height(); y += 2) {
+        const QRgb *row = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+        for (int x = 0; x < image.width(); x += 2) {
+            sum += qGray(row[x]);
+            ++sampled;
+        }
+    }
+    return sampled == 0 ? 0.0 : sum / qreal(sampled);
+}
+
+/// 抽样不同颜色数量；空白帧只有一两种颜色，能据此判断“是不是真画了东西”。
+int distinctColors(const QImage &image)
+{
+    if (image.isNull())
+        return 0;
+    QSet<QRgb> colors;
+    for (int y = 0; y < image.height(); y += 4) {
+        const QRgb *row = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+        for (int x = 0; x < image.width(); x += 4)
+            colors.insert(row[x] & 0x00FFFFFF);
+    }
+    return colors.size();
+}
+
 } // namespace
 
 class UiLogicTest : public QObject
@@ -174,6 +230,9 @@ private slots:
     void sourceManagerOnlyKeepsCoreControls();
     void sourceProbeDialogCallsExternalParser();
     void sourceProbeDialogRejectsNonZeroExitAndKeepsSuccesses();
+    /// 动感视图是唯一没有渲染回归的一层：它必须真的按频谱与主题画出不同的像素。
+    void musicVisualWidgetPaintsFrameThatFollowsSpectrum();
+    void musicVisualWidgetLightThemeStaysReadable();
 };
 
 void UiLogicTest::lyricsClearCancelsPendingRequest()
@@ -2237,6 +2296,101 @@ void UiLogicTest::downloadDialogSplitsUnfinishedAndCompleted()
         qunsetenv("MVP_DATA_DIR");
     else
         qputenv("MVP_DATA_DIR", oldDataDir);
+}
+
+/// @brief 频谱能量必须真的改变画面。
+/// @note 用户报过“只有彩虹带在动、其它都不动”，这条锁住：同一主题下把频段从
+///       接近静音拉到满能量，整帧必须有可辨差异，而不是只有底栏变化。
+void UiLogicTest::musicVisualWidgetPaintsFrameThatFollowsSpectrum()
+{
+    MusicVisualWidget widget;
+    widget.resize(700, 360);
+
+    MediaItem track;
+    track.type = MediaType::Music;
+    track.title = QStringLiteral("夜潮测试曲目");
+    track.artist = QStringLiteral("测试歌手");
+    track.durationMs = 215000;
+    widget.setTrack(track);
+    widget.setSourceDisplayName(QStringLiteral("内置音乐"));
+    widget.setAccentColor(QColor(QStringLiteral("#6fe6ff")));
+    widget.setVisualTheme(0);
+    widget.setLightTheme(false);
+    widget.setPlaying(true);
+    widget.setLyrics(QStringList{QStringLiteral("第一句歌词"), QStringLiteral("第二句歌词")});
+    widget.setLyricIndex(0);
+
+    const QVector<float> quiet(SpectrumMath::kBandCount, 0.02f);
+    const QVector<float> loud(SpectrumMath::kBandCount, 1.0f);
+
+    widget.setAudioSpectrum(quiet);
+    const QImage quietFrame = widget.grab().toImage();
+
+    // 柱高是“快起慢落”，第一帧只抬到 55%，再取一帧才是真实满能量形态。
+    widget.setAudioSpectrum(loud);
+    widget.grab();
+    const QImage loudFrame = widget.grab().toImage();
+
+    QVERIFY(!quietFrame.isNull());
+    QVERIFY(!loudFrame.isNull());
+    QCOMPARE(quietFrame.size(), loudFrame.size());
+    // 画面真的画了东西：不是一张纯色底。
+    QVERIFY2(distinctColors(quietFrame) > 16, qPrintable(QString::number(distinctColors(quietFrame))));
+    QVERIFY2(distinctColors(loudFrame) > 16, qPrintable(QString::number(distinctColors(loudFrame))));
+    // 频谱从接近 0 到满能量，整帧至少 2% 的采样点发生肉眼可见变化。
+    const qreal ratio = changedPixelRatio(quietFrame, loudFrame);
+    QVERIFY2(ratio > 0.02, qPrintable(QString::number(double(ratio))));
+}
+
+/// @brief 浅色主题必须整幅换色，且比深色底明显更亮。
+/// @note 之前浅色主题下副光球完全看不见，就是因为只换强调色没换底。
+void UiLogicTest::musicVisualWidgetLightThemeStaysReadable()
+{
+    MusicVisualWidget widget;
+    widget.resize(700, 360);
+
+    MediaItem track;
+    track.type = MediaType::Music;
+    track.title = QStringLiteral("冰川测试曲目");
+    track.artist = QStringLiteral("测试歌手");
+    track.durationMs = 305000;
+    widget.setTrack(track);
+    widget.setPlaying(true);
+    widget.setUiFontPx(13);
+
+    const QVector<float> loud(SpectrumMath::kBandCount, 0.85f);
+    widget.setAudioSpectrum(loud);
+
+    widget.setVisualTheme(0);
+    widget.setLightTheme(false);
+    const QImage darkCoolFrame = widget.grab().toImage();
+
+    widget.setVisualTheme(1);
+    const QImage darkWarmFrame = widget.grab().toImage();
+
+    widget.setVisualTheme(2);
+    widget.setLightTheme(true);
+    const QImage lightCoolFrame = widget.grab().toImage();
+
+    QVERIFY(!darkCoolFrame.isNull());
+    QVERIFY(!darkWarmFrame.isNull());
+    QVERIFY(!lightCoolFrame.isNull());
+
+    const qreal darkLuma = meanLuma(darkCoolFrame);
+    const qreal lightLuma = meanLuma(lightCoolFrame);
+    QVERIFY2(darkLuma < 90.0, qPrintable(QString::number(double(darkLuma))));
+    QVERIFY2(lightLuma > darkLuma + 30.0,
+             qPrintable(QString::number(double(darkLuma)) + " -> "
+                        + QString::number(double(lightLuma))));
+
+    // 换主题（同为深色）也必须换配色，而不是只有底栏色带在变。
+    const qreal themeRatio = changedPixelRatio(darkCoolFrame, darkWarmFrame);
+    const qreal lightRatio = changedPixelRatio(darkCoolFrame, lightCoolFrame);
+    QVERIFY2(themeRatio > 0.01, qPrintable(QString::number(double(themeRatio))));
+    // 深⇄浅整幅换底，差异应当覆盖大半画面。
+    QVERIFY2(lightRatio > 0.05, qPrintable(QString::number(double(lightRatio))));
+    QVERIFY2(distinctColors(lightCoolFrame) > 16,
+             qPrintable(QString::number(distinctColors(lightCoolFrame))));
 }
 
 QTEST_MAIN(UiLogicTest)

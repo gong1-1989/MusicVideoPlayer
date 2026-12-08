@@ -438,6 +438,9 @@ add_executable(mvp_ui_tests
     src/ui/ThemeManager.cpp
     src/ui/UiIcons.cpp
     src/ui/WindowChrome.cpp
+    # 动感视图的渲染回归直接构造 MusicVisualWidget 并 grab 成图，
+    # 链接期需要它的实现；频谱分析器已在 mvp_core 内。
+    src/ui/MusicVisualWidget.cpp
 )
 target_link_libraries(mvp_ui_tests PRIVATE
     mvp_core
