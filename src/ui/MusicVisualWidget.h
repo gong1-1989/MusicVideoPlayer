@@ -35,6 +35,11 @@ public:
     void setLightTheme(bool light);
     /// 界面字号变化时由窗口推入，避免 30fps 重绘每帧构造 QSettings。
     void setUiFontPx(int pixels);
+    /// 舞台主题：只换配色表，不改构图与动画；序号越界会被夹到合法范围。
+    void setVisualTheme(int index);
+    int visualTheme() const;
+    /// 可选主题数量，设置页据此生成下拉项。
+    static int visualThemeCount();
     /// 删除当前播放条目后整轨复位：曲目文案、封面、频谱、歌词和动画状态一起清空
     void reset();
     void setPlaying(bool playing);
@@ -80,6 +85,7 @@ private:
     QStringList m_lyrics;
     int m_lyricIndex = -1;
     int m_uiFontPx = 13;
+    int m_visualTheme = 0;
     qreal m_phase = 0.0;
     /// 唱片/音符顺时针旋转角（度）；只在播放时递增，暂停时冻结在最后一帧。
     qreal m_discRotation = 0.0;

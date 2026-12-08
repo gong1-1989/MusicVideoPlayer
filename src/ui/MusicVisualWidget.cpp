@@ -51,13 +51,87 @@ QColor mixColors(const QColor &from, const QColor &to, qreal progress)
                             from.blueF() + (to.blueF() - from.blueF()) * p);
 }
 
-/// 频谱点阵取色：从冷青经紫到暖粉，整排点自左向右走这条色路。
-/// 只做两段线性插值，不依赖调色板停靠表，改色时只需动三个端点。
-QColor spectrumDotColor(qreal progress)
+/// 一套舞台配色。几何完全不变，只换颜色，所以换主题不会改变构图，
+/// 也不会影响任何动画参数——这是"皮肤"而不是"皮肤+布局"。
+struct StagePalette
 {
-    const QColor cyan(120, 242, 255);
-    const QColor violet(150, 120, 255);
-    const QColor pink(255, 125, 190);
+    QColor bgTop;
+    QColor bgMid;
+    QColor bgBottom;
+    QColor grid;
+    QColor glowHot;   // 光核
+    QColor glowMid;   // 内层冷色
+    QColor glowCore;  // 中层主色
+    QColor glowDeep;  // 外层紫
+    QColor glowWarm;  // 最外暖色
+    QColor accent;    // 基线/描边强调
+    QColor arcA;
+    QColor arcB;
+    QColor arcC;
+    QColor dotA;
+    QColor dotB;
+    QColor dotC;
+    QColor subA;      // 第二光源中心
+    QColor subB;
+    QColor subC;
+    QColor titleHi;
+    QColor titleMid;
+    QColor titleLo;
+    QColor lyricCurrent;
+    QColor lyricIdle;
+};
+
+/// 四套主题，顺序即设置里的序号：0 青紫（默认，等于现在这版）。
+static const StagePalette kStagePalettes[] = {
+    // 0 夜潮青紫：冷青主光 + 靛紫过渡 + 粉尾
+    {QColor(6, 7, 16), QColor(10, 10, 26), QColor(4, 5, 12), QColor(120, 180, 255),
+     QColor(255, 255, 255), QColor(160, 246, 255), QColor(96, 205, 255),
+     QColor(126, 105, 255), QColor(255, 95, 180), QColor(120, 160, 255),
+     QColor(120, 255, 245), QColor(150, 120, 255), QColor(255, 110, 180),
+     QColor(120, 242, 255), QColor(150, 120, 255), QColor(255, 125, 190),
+     QColor(255, 176, 220), QColor(196, 144, 255), QColor(164, 124, 255),
+     QColor(255, 255, 255), QColor(178, 232, 255), QColor(186, 138, 255),
+     QColor(150, 246, 255), QColor(226, 238, 250)},
+    // 1 夜樱粉霓：粉主光，紫过渡，青尾，副光换冷青
+    {QColor(16, 8, 22), QColor(20, 10, 28), QColor(10, 5, 15), QColor(255, 150, 230),
+     QColor(255, 255, 255), QColor(255, 214, 248), QColor(255, 150, 220),
+     QColor(200, 120, 255), QColor(130, 150, 255), QColor(233, 140, 205),
+     QColor(255, 150, 205), QColor(200, 130, 255), QColor(120, 220, 255),
+     QColor(255, 150, 210), QColor(196, 136, 255), QColor(120, 226, 255),
+     QColor(160, 220, 255), QColor(150, 170, 255), QColor(140, 150, 255),
+     QColor(255, 255, 255), QColor(255, 196, 236), QColor(176, 150, 255),
+     QColor(255, 190, 224), QColor(250, 232, 244)},
+    // 2 深海薄荷：薄荷主光，青蓝过渡，紫尾
+    {QColor(4, 12, 16), QColor(6, 17, 25), QColor(3, 8, 12), QColor(140, 255, 230),
+     QColor(255, 255, 255), QColor(196, 255, 246), QColor(92, 240, 214),
+     QColor(70, 200, 255), QColor(140, 150, 255), QColor(96, 220, 210),
+     QColor(96, 255, 220), QColor(70, 200, 255), QColor(150, 140, 255),
+     QColor(120, 255, 225), QColor(90, 210, 255), QColor(160, 150, 255),
+     QColor(160, 200, 255), QColor(120, 170, 255), QColor(110, 150, 255),
+     QColor(255, 255, 255), QColor(176, 255, 236), QColor(150, 170, 255),
+     QColor(150, 255, 226), QColor(226, 244, 246)},
+    // 3 暮金琥珀：暖金主光，橙红过渡，玫色收尾（不收紫色，否则外圈读成淤青）
+    {QColor(14, 9, 6), QColor(20, 13, 9), QColor(9, 5, 3), QColor(255, 190, 130),
+     QColor(255, 255, 255), QColor(255, 242, 208), QColor(255, 206, 140),
+     QColor(255, 172, 126), QColor(255, 120, 150), QColor(229, 170, 120),
+     QColor(255, 214, 150), QColor(255, 150, 120), QColor(190, 130, 255),
+     QColor(255, 222, 150), QColor(255, 160, 130), QColor(190, 140, 255),
+     QColor(255, 178, 186), QColor(255, 142, 152), QColor(255, 120, 130),
+     QColor(255, 255, 255), QColor(255, 232, 196), QColor(200, 150, 255),
+     QColor(255, 226, 168), QColor(248, 238, 226)},
+};
+static const int kStagePaletteCount = int(sizeof(kStagePalettes) / sizeof(kStagePalettes[0]));
+
+const StagePalette &paletteAt(int index)
+{
+    return kStagePalettes[qBound(0, index, kStagePaletteCount - 1)];
+}
+
+/// 频谱点阵取色：从冷青经紫到暖粉，整排点自左向右走这条色路。
+/// 三个端点由当前主题给出，所以换主题时点阵与主光是同一套色路。
+QColor spectrumDotColor(qreal progress, const QColor &cyan, const QColor &violet,
+                        const QColor &pink)
+{
     const qreal p = qBound(0.0, progress, 1.0);
     return p < 0.5 ? mixColors(cyan, violet, p * 2.0)
                    : mixColors(violet, pink, (p - 0.5) * 2.0);
@@ -230,6 +304,28 @@ void MusicVisualWidget::setUiFontPx(int pixels)
         return;
     m_uiFontPx = bounded;
     update();
+}
+
+/// @brief 切换舞台配色。只动颜色表，构图、动画相位、频谱状态全部保留。
+void MusicVisualWidget::setVisualTheme(int index)
+{
+    const int bounded = qBound(0, index, kStagePaletteCount - 1);
+    if (m_visualTheme == bounded)
+        return;
+    m_visualTheme = bounded;
+    update();
+}
+
+/// @brief 当前舞台主题序号。
+int MusicVisualWidget::visualTheme() const
+{
+    return m_visualTheme;
+}
+
+/// @brief 可选主题数量；设置页用它生成下拉项，避免两边各自写死数字。
+int MusicVisualWidget::visualThemeCount()
+{
+    return kStagePaletteCount;
 }
 
 /// @brief 整轨复位：清空曲目、封面、频谱、歌词、动画相位并停止定时器/采集。
@@ -409,6 +505,8 @@ bool MusicVisualWidget::eventFilter(QObject *watched, QEvent *event)
 void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
 {
     const bool light = m_lightTheme;
+    // 一套主题就是一张色表：这里只取色，不改任何几何与动画参数。
+    const StagePalette &pal = paletteAt(m_visualTheme);
 
     // 竖向三段渐变打底：上浅下深，避免整块纯色显得平。
     QLinearGradient bg(rect.topLeft(), rect.bottomLeft());
@@ -417,16 +515,16 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
         bg.setColorAt(0.55, QColor(244, 241, 255));
         bg.setColorAt(1.0, QColor(233, 228, 250));
     } else {
-        bg.setColorAt(0.0, QColor(6, 7, 16));
-        bg.setColorAt(0.50, QColor(10, 10, 26));
-        bg.setColorAt(1.0, QColor(4, 5, 12));
+        bg.setColorAt(0.0, pal.bgTop);
+        bg.setColorAt(0.50, pal.bgMid);
+        bg.setColorAt(1.0, pal.bgBottom);
     }
     painter.fillRect(rect, bg);
 
     // 4% alpha 的细网格：给画面一点“技术底纹”，密但不抢光。
     const qreal gridStep = qMax(28.0, rect.width() / 26.0);
     painter.setPen(QPen(light ? withAlpha(QColor(120, 110, 200), 16)
-                              : QColor(120, 180, 255, 10),
+                              : withAlpha(pal.grid, 10),
                         1.0));
     for (qreal x = rect.left(); x < rect.right(); x += gridStep)
         painter.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()));
@@ -434,7 +532,7 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
         painter.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y));
 
     // 核心光：一个多色标径向渐变。渐变本身就是柔边，不需要事后模糊；
-    // 白心 → 青 → 紫 → 粉 → 全透明，是这套视觉的主光源。
+    // 白心 → 主色 → 紫 → 暖尾 → 全透明，色路由主题决定。
     const QPointF core(rect.left() + rect.width() * 0.260, rect.top() + rect.height() * 0.420);
     const qreal glowRadius = rect.height() * 0.520;
     if (glowRadius > 4.0) {
@@ -447,18 +545,18 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
             glow.setColorAt(0.78, withAlpha(QColor(255, 130, 200), 30));
             glow.setColorAt(1.00, withAlpha(QColor(255, 130, 200), 0));
         } else {
-            glow.setColorAt(0.00, QColor(255, 255, 255, 240));
-            glow.setColorAt(0.07, QColor(160, 246, 255, 232));
-            glow.setColorAt(0.22, QColor(96, 205, 255, 150));
-            glow.setColorAt(0.46, QColor(126, 105, 255, 92));
-            glow.setColorAt(0.70, QColor(255, 95, 180, 44));
-            glow.setColorAt(1.00, QColor(255, 95, 180, 0));
+            glow.setColorAt(0.00, withAlpha(pal.glowHot, 240));
+            glow.setColorAt(0.07, withAlpha(pal.glowMid, 232));
+            glow.setColorAt(0.22, withAlpha(pal.glowCore, 150));
+            glow.setColorAt(0.46, withAlpha(pal.glowDeep, 92));
+            glow.setColorAt(0.70, withAlpha(pal.glowWarm, 44));
+            glow.setColorAt(1.00, withAlpha(pal.glowWarm, 0));
         }
         painter.setPen(Qt::NoPen);
         painter.setBrush(glow);
         painter.drawEllipse(core, glowRadius, glowRadius);
 
-        // 第二光源：主光右上角一团更小更淡的紫粉，拉开纵深。
+        // 第二光源：主光右上角一团更小更淡的副色，拉开纵深。
         // 刻意不描边——描边会让它读成一个空圆环；也不放右下，那里是歌词块。
         const QPointF subCore(rect.left() + rect.width() * 0.465,
                               rect.top() + rect.height() * 0.290);
@@ -472,10 +570,10 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
         } else {
             // 深色底上 alpha 会再被底部压暗吃掉一层，所以中心给得比规格帧高；
             // 实测同一组数值在部件里会偏暗约一半，这里直接按观感补齐。
-            sub.setColorAt(0.00, QColor(255, 176, 220, 190));
-            sub.setColorAt(0.22, QColor(196, 144, 255, 104));
-            sub.setColorAt(0.55, QColor(164, 124, 255, 44));
-            sub.setColorAt(1.00, QColor(164, 124, 255, 0));
+            sub.setColorAt(0.00, withAlpha(pal.subA, 190));
+            sub.setColorAt(0.22, withAlpha(pal.subB, 104));
+            sub.setColorAt(0.55, withAlpha(pal.subC, 44));
+            sub.setColorAt(1.00, withAlpha(pal.subC, 0));
         }
         painter.setBrush(sub);
         painter.drawEllipse(subCore, subRadius, subRadius);
@@ -487,7 +585,7 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
         static const int auraA[3] = {26, 15, 8};
         for (int i = 0; i < 3; ++i) {
             painter.setPen(QPen(light ? withAlpha(QColor(110, 120, 200), auraA[i] / 2)
-                                      : QColor(178, 226, 255, auraA[i]),
+                                      : withAlpha(pal.glowMid, auraA[i]),
                                 1.0));
             painter.drawEllipse(core, glowRadius * auraK[i], glowRadius * auraK[i]);
         }
@@ -502,8 +600,8 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
             kernel.setColorAt(1.00, withAlpha(QColor(120, 150, 235), 0));
         } else {
             kernel.setColorAt(0.00, QColor(255, 255, 255, 250));
-            kernel.setColorAt(0.50, QColor(214, 250, 255, 120));
-            kernel.setColorAt(1.00, QColor(150, 240, 255, 0));
+            kernel.setColorAt(0.50, withAlpha(pal.glowMid, 120));
+            kernel.setColorAt(1.00, withAlpha(pal.glowCore, 0));
         }
         painter.setPen(Qt::NoPen);
         painter.setBrush(kernel);
@@ -514,7 +612,7 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
         static const int ringA[3] = {82, 56, 34};
         for (int i = 0; i < 3; ++i) {
             painter.setPen(QPen(light ? withAlpha(QColor(96, 116, 206), ringA[i] / 2)
-                                      : QColor(186, 238, 255, ringA[i]),
+                                      : withAlpha(pal.glowMid, ringA[i]),
                                 1.0));
             painter.drawEllipse(core, glowRadius * ringK[i], glowRadius * ringK[i]);
         }
@@ -532,8 +630,8 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
                 ray.setColorAt(1.00, withAlpha(QColor(120, 150, 235), 0));
             } else {
                 ray.setColorAt(0.00, QColor(255, 255, 255, 225));
-                ray.setColorAt(0.55, QColor(206, 248, 255, 118));
-                ray.setColorAt(1.00, QColor(206, 248, 255, 0));
+                ray.setColorAt(0.55, withAlpha(pal.glowMid, 118));
+                ray.setColorAt(1.00, withAlpha(pal.glowMid, 0));
             }
             painter.setPen(QPen(QBrush(ray), 1.4));
             painter.drawLine(core, outer);
@@ -547,9 +645,15 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
                             glowRadius * 2.12,
                             glowRadius * 1.60);
         QLinearGradient irid(rect.topLeft(), rect.bottomRight());
-        irid.setColorAt(0.00, withAlpha(QColor(120, 255, 245), 235));
-        irid.setColorAt(0.48, withAlpha(QColor(150, 120, 255), 235));
-        irid.setColorAt(1.00, withAlpha(QColor(255, 110, 180), 235));
+        if (light) {
+            irid.setColorAt(0.00, withAlpha(QColor(120, 255, 245), 235));
+            irid.setColorAt(0.48, withAlpha(QColor(150, 120, 255), 235));
+            irid.setColorAt(1.00, withAlpha(QColor(255, 110, 180), 235));
+        } else {
+            irid.setColorAt(0.00, withAlpha(pal.arcA, 235));
+            irid.setColorAt(0.48, withAlpha(pal.arcB, 235));
+            irid.setColorAt(1.00, withAlpha(pal.arcC, 235));
+        }
         const qreal arcWidth = qMax(1.6, rect.height() / 240.0);
         QPainterPath arcTrail;
         arcTrail.arcMoveTo(arcBox, 196.0 + swing);
@@ -572,14 +676,14 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
         floor.setColorAt(0.62, QColor(244, 240, 255, 54));
         floor.setColorAt(1.0, QColor(226, 220, 248, 118));
     } else {
-        floor.setColorAt(0.0, QColor(4, 6, 16, 0));
-        floor.setColorAt(0.62, QColor(4, 6, 16, 70));
-        floor.setColorAt(1.0, QColor(2, 3, 10, 210));
+        floor.setColorAt(0.0, withAlpha(pal.bgBottom, 0));
+        floor.setColorAt(0.62, withAlpha(pal.bgBottom, 70));
+        floor.setColorAt(1.0, withAlpha(pal.bgBottom.darker(150), 210));
     }
     painter.fillRect(rect, floor);
 
     painter.setPen(QPen(m_lightTheme ? withAlpha(QColor(120, 130, 220), 72)
-                                     : withAlpha(QColor(180, 220, 255), 34),
+                                     : withAlpha(pal.grid, 34),
                         1));
     painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 14, 14);
 }
@@ -590,6 +694,7 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
 void MusicVisualWidget::drawSpectrum(QPainter &painter, const QRectF &rect)
 {
     const int count = kBandCount;
+    const StagePalette &pal = paletteAt(m_visualTheme);
     const bool live = m_audioSpectrum.size() == kBandCount && m_audioSpectrumAge <= 300;
     const qreal left = rect.left() + rect.width() * 0.075;
     const qreal span = rect.width() * 0.870;
@@ -645,7 +750,8 @@ void MusicVisualWidget::drawSpectrum(QPainter &painter, const QRectF &rect)
     energy /= count;
 
     // 基线：一条极淡的发丝线，给点阵一个落点；亮度随平均能量轻微呼吸。
-    const QColor lineColor = mixColors(m_accent, QColor(224, 244, 255), 0.55);
+    const QColor lineColor =
+        mixColors(m_lightTheme ? m_accent : pal.accent, QColor(224, 244, 255), 0.55);
     painter.setPen(QPen(withAlpha(lineColor, m_lightTheme ? 34 : qRound(26 + energy * 24)), 1.0));
     painter.drawLine(QPointF(left, baseY), QPointF(left + span, baseY));
 
@@ -666,7 +772,10 @@ void MusicVisualWidget::drawSpectrum(QPainter &painter, const QRectF &rect)
         const qreal edgeScale = (i < 3 || i >= count - 3) ? 0.78 : 1.0;
         const qreal radius = (dotUnit + dotAmp * shown) * edgeScale;
 
-        QColor color = spectrumDotColor(frac);
+        QColor color = m_lightTheme ? spectrumDotColor(frac, QColor(120, 242, 255),
+                                                       QColor(150, 120, 255),
+                                                       QColor(255, 125, 190))
+                                    : spectrumDotColor(frac, pal.dotA, pal.dotB, pal.dotC);
         if (m_lightTheme)
             color = color.darker(125);
 
@@ -727,9 +836,16 @@ void MusicVisualWidget::drawDisc(QPainter &painter, const QRectF &rect)
 
     QLinearGradient ring(center.x() - radius, center.y() - radius,
                          center.x() + radius, center.y() + radius);
-    ring.setColorAt(0.00, withAlpha(QColor(120, 255, 245), 220));
-    ring.setColorAt(0.50, withAlpha(QColor(170, 140, 255), 220));
-    ring.setColorAt(1.00, withAlpha(QColor(255, 120, 190), 220));
+    if (m_lightTheme) {
+        ring.setColorAt(0.00, withAlpha(QColor(120, 255, 245), 220));
+        ring.setColorAt(0.50, withAlpha(QColor(170, 140, 255), 220));
+        ring.setColorAt(1.00, withAlpha(QColor(255, 120, 190), 220));
+    } else {
+        const StagePalette &pal = paletteAt(m_visualTheme);
+        ring.setColorAt(0.00, withAlpha(pal.arcA, 220));
+        ring.setColorAt(0.50, withAlpha(pal.arcB, 220));
+        ring.setColorAt(1.00, withAlpha(pal.arcC, 220));
+    }
     painter.setBrush(Qt::NoBrush);
     painter.setPen(QPen(QBrush(ring), qMax(1.5, radius / 70.0)));
     painter.drawEllipse(center, radius, radius);
@@ -771,9 +887,10 @@ void MusicVisualWidget::drawTrackInfo(QPainter &painter, const QRectF &rect, int
         titleInk.setColorAt(0.55, QColor(58, 92, 168));
         titleInk.setColorAt(1.0, QColor(140, 70, 160));
     } else {
-        titleInk.setColorAt(0.0, QColor(255, 255, 255));
-        titleInk.setColorAt(0.55, QColor(178, 232, 255));
-        titleInk.setColorAt(1.0, QColor(186, 138, 255));
+        const StagePalette &pal = paletteAt(m_visualTheme);
+        titleInk.setColorAt(0.0, pal.titleHi);
+        titleInk.setColorAt(0.55, pal.titleMid);
+        titleInk.setColorAt(1.0, pal.titleLo);
     }
     painter.setPen(QPen(QBrush(titleInk), 1.0));
     painter.drawText(QRectF(left, titleTop, blockWidth, titlePx * 1.35),
@@ -860,10 +977,11 @@ void MusicVisualWidget::drawLyrics(QPainter &painter, const QRectF &rect, int ba
         const QFontMetrics lyricMetrics(lyricFont);
         const QString elided = lyricMetrics.elidedText(text, Qt::ElideRight, int(width - 4.0));
 
-        // 当前句用冰蓝 + 一条右对齐下划线；不再用居中发光底带，
+        // 当前句用主题高亮色 + 一条右对齐下划线；不再用居中发光底带，
         // 避免和右侧排版打架。
-        QColor color = current ? (m_lightTheme ? QColor(28, 84, 128) : QColor(150, 246, 255))
-                               : (m_lightTheme ? QColor(74, 72, 104) : QColor(226, 238, 250));
+        const StagePalette &pal = paletteAt(m_visualTheme);
+        QColor color = current ? (m_lightTheme ? QColor(28, 84, 128) : pal.lyricCurrent)
+                               : (m_lightTheme ? QColor(74, 72, 104) : pal.lyricIdle);
         color.setAlpha(alpha);
         painter.setPen(color);
         painter.drawText(rowRect, Qt::AlignRight | Qt::AlignVCenter, elided);
