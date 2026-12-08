@@ -403,6 +403,7 @@ void MusicVisualWidget::reset()
     m_spectrumDisplay.clear();
     m_spectrumPeaks.clear();
     m_audioSpectrumAge = 1000;
+    m_energyGlow = 0.0;
     m_lyrics.clear();
     m_lyricIndex = -1;
     m_phase = 0.0;
@@ -594,25 +595,32 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
     for (qreal y = rect.top(); y < rect.bottom(); y += gridStep)
         painter.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y));
 
+    // 音频驱动：整幅频谱的平均能量（上一帧算好）决定主光半径、各层 alpha 与弧宽。
+    // 没有这一层，背景在主光、气层、核、星芒上完全静止，只有点阵和弧在动。
+    const qreal drive = qBound(0.0, m_energyGlow, 1.0);
+    const qreal glowBoost = 0.72 + 0.55 * drive;   // 各色标 alpha 乘子
+    const qreal subBoost = 0.70 + 0.62 * drive;    // 副光更敏感，鼓点时能“跳”出来
+
     // 核心光：一个多色标径向渐变。渐变本身就是柔边，不需要事后模糊；
     // 白心 → 主色 → 紫 → 暖尾 → 全透明，色路由主题决定。
     const QPointF core(rect.left() + rect.width() * 0.260, rect.top() + rect.height() * 0.420);
-    const qreal glowRadius = rect.height() * 0.520;
+    // 半径跟着能量涨落 7.5%：低频一冲，整颗光向外“鼓”一下，这是最容易被眼睛抓到的律动。
+    const qreal glowRadius = rect.height() * 0.520 * (1.0 + 0.075 * drive);
     if (glowRadius > 4.0) {
         QRadialGradient glow(core, glowRadius);
         if (light) {
-            glow.setColorAt(0.00, QColor(255, 255, 255, 190));
-            glow.setColorAt(0.10, withAlpha(lit.glowMid, 150));
-            glow.setColorAt(0.30, withAlpha(lit.glowCore, 100));
-            glow.setColorAt(0.55, withAlpha(lit.glowDeep, 62));
-            glow.setColorAt(0.78, withAlpha(lit.glowWarm, 30));
+            glow.setColorAt(0.00, withAlpha(QColor(255, 255, 255), qRound(195 * glowBoost)));
+            glow.setColorAt(0.10, withAlpha(lit.glowMid, qRound(190 * glowBoost)));
+            glow.setColorAt(0.30, withAlpha(lit.glowCore, qRound(135 * glowBoost)));
+            glow.setColorAt(0.55, withAlpha(lit.glowDeep, qRound(92 * glowBoost)));
+            glow.setColorAt(0.78, withAlpha(lit.glowWarm, qRound(54 * glowBoost)));
             glow.setColorAt(1.00, withAlpha(lit.glowWarm, 0));
         } else {
-            glow.setColorAt(0.00, withAlpha(pal.glowHot, 240));
-            glow.setColorAt(0.07, withAlpha(pal.glowMid, 232));
-            glow.setColorAt(0.22, withAlpha(pal.glowCore, 150));
-            glow.setColorAt(0.46, withAlpha(pal.glowDeep, 92));
-            glow.setColorAt(0.70, withAlpha(pal.glowWarm, 44));
+            glow.setColorAt(0.00, withAlpha(pal.glowHot, qRound(240 * glowBoost)));
+            glow.setColorAt(0.07, withAlpha(pal.glowMid, qRound(232 * glowBoost)));
+            glow.setColorAt(0.22, withAlpha(pal.glowCore, qRound(150 * glowBoost)));
+            glow.setColorAt(0.46, withAlpha(pal.glowDeep, qRound(92 * glowBoost)));
+            glow.setColorAt(0.70, withAlpha(pal.glowWarm, qRound(44 * glowBoost)));
             glow.setColorAt(1.00, withAlpha(pal.glowWarm, 0));
         }
         painter.setPen(Qt::NoPen);
@@ -623,19 +631,22 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
         // 刻意不描边——描边会让它读成一个空圆环；也不放右下，那里是歌词块。
         const QPointF subCore(rect.left() + rect.width() * 0.465,
                               rect.top() + rect.height() * 0.290);
-        const qreal subRadius = rect.height() * 0.150;
+        // 副光半径也随能量鼓 11%，鼓点时它是最先被看见的“第二下心跳”。
+        const qreal subRadius = rect.height() * 0.150 * (1.0 + 0.11 * drive);
         QRadialGradient sub(subCore, subRadius);
         if (light) {
-            sub.setColorAt(0.00, withAlpha(lit.subA, 74));
-            sub.setColorAt(0.22, withAlpha(lit.subB, 40));
-            sub.setColorAt(0.55, withAlpha(lit.subC, 16));
+            // 浅底上原来的 74/40/16 几乎被白底吃掉，副光等于不存在（用户反馈看不见）。
+            // 中心提到 150，并把整套色值按能量再乘一次，白底上才读得出第二颗光。
+            sub.setColorAt(0.00, withAlpha(lit.subA, qRound(150 * subBoost)));
+            sub.setColorAt(0.22, withAlpha(lit.subB, qRound(92 * subBoost)));
+            sub.setColorAt(0.55, withAlpha(lit.subC, qRound(40 * subBoost)));
             sub.setColorAt(1.00, withAlpha(lit.subC, 0));
         } else {
             // 深色底上 alpha 会再被底部压暗吃掉一层，所以中心给得比规格帧高；
             // 实测同一组数值在部件里会偏暗约一半，这里直接按观感补齐。
-            sub.setColorAt(0.00, withAlpha(pal.subA, 190));
-            sub.setColorAt(0.22, withAlpha(pal.subB, 104));
-            sub.setColorAt(0.55, withAlpha(pal.subC, 44));
+            sub.setColorAt(0.00, withAlpha(pal.subA, qRound(190 * subBoost)));
+            sub.setColorAt(0.22, withAlpha(pal.subB, qRound(104 * subBoost)));
+            sub.setColorAt(0.55, withAlpha(pal.subC, qRound(44 * subBoost)));
             sub.setColorAt(1.00, withAlpha(pal.subC, 0));
         }
         painter.setBrush(sub);
@@ -644,8 +655,8 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
 
         // 副光也给自己一道同心细环：主光有“核—壳—冕”三环，副光裸着会像两套语言。
         // 只取 0.55R 一圈、极低 alpha，够读成“球体”而不抢主光。
-        painter.setPen(QPen(light ? withAlpha(lit.subRing, 10)
-                                  : withAlpha(pal.subB, 30),
+        painter.setPen(QPen(light ? withAlpha(lit.subRing, qRound(28 * subBoost))
+                                  : withAlpha(pal.subB, qRound(30 * subBoost)),
                             1.0));
         painter.drawEllipse(subCore, subRadius * 0.55, subRadius * 0.55);
         painter.setPen(Qt::NoPen);
@@ -653,26 +664,31 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
         // 三圈递减描边做“气层”：半径逐级外扩、alpha 逐级衰减，
         // 等效于极淡的辉光，但完全由描边构成，不引入模糊核。
         // 第四道 1.66R 只负责把光“托”到画布外，alpha 5，肉眼几乎只感到边界更远。
+        // 浅色把原来的“对半减”改成 0.62 倍：底是白的，减半等于把气层抹掉。
         static const double auraK[4] = {1.06, 1.22, 1.44, 1.66};
         static const int auraA[4] = {26, 15, 8, 5};
         for (int i = 0; i < 4; ++i) {
-            painter.setPen(QPen(light ? withAlpha(lit.aura, auraA[i] / 2)
-                                      : withAlpha(pal.glowMid, auraA[i]),
+            const int alpha = light
+                ? qRound(auraA[i] * 0.62 * (0.62 + 0.80 * drive))
+                : qRound(auraA[i] * (0.45 + 1.15 * drive));
+            painter.setPen(QPen(light ? withAlpha(lit.aura, alpha)
+                                      : withAlpha(pal.glowMid, alpha),
                                 1.0));
             painter.drawEllipse(core, glowRadius * auraK[i], glowRadius * auraK[i]);
         }
 
         // 结构层：白核 + 三道内环 + 四条星芒。没有这一层，主光只是一团
         // 均匀摊开的雾；加上之后才有“核—壳—冕”的可读层次。
-        const qreal coreRadius = glowRadius * 0.042;
+        // 核也跟着能量撑大 16%：鼓点落下时中心那点白光会明显地“胀一下”。
+        const qreal coreRadius = glowRadius * 0.042 * (1.0 + 0.16 * drive);
         QRadialGradient kernel(core, coreRadius);
         if (light) {
             kernel.setColorAt(0.00, QColor(255, 255, 255, 250));
-            kernel.setColorAt(0.50, withAlpha(lit.kernelMid, 110));
+            kernel.setColorAt(0.50, withAlpha(lit.kernelMid, qRound(150 * glowBoost)));
             kernel.setColorAt(1.00, withAlpha(lit.kernelMid, 0));
         } else {
             kernel.setColorAt(0.00, QColor(255, 255, 255, 250));
-            kernel.setColorAt(0.50, withAlpha(pal.glowMid, 120));
+            kernel.setColorAt(0.50, withAlpha(pal.glowMid, qRound(120 * glowBoost)));
             kernel.setColorAt(1.00, withAlpha(pal.glowCore, 0));
         }
         painter.setPen(Qt::NoPen);
@@ -683,26 +699,31 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
         static const double ringK[3] = {0.30, 0.46, 0.62};
         static const int ringA[3] = {82, 56, 34};
         for (int i = 0; i < 3; ++i) {
-            painter.setPen(QPen(light ? withAlpha(lit.ring, ringA[i] / 2)
-                                      : withAlpha(pal.glowMid, ringA[i]),
+            const int alpha = light
+                ? qRound(ringA[i] * 0.55 * (0.62 + 0.75 * drive))
+                : qRound(ringA[i] * (0.60 + 0.75 * drive));
+            painter.setPen(QPen(light ? withAlpha(lit.ring, alpha)
+                                      : withAlpha(pal.glowMid, alpha),
                                 1.0));
             painter.drawEllipse(core, glowRadius * ringK[i], glowRadius * ringK[i]);
         }
 
         // 星芒：横一对略短、竖一对略长，笔刷用线性渐变自然衰减到透明。
+        // 长度随能量伸 20%，像被声压顶出去的四道细线。
         for (int i = 0; i < 4; ++i) {
             const bool horizontal = (i % 2) == 0;
-            const qreal len = horizontal ? glowRadius * 0.115 : glowRadius * 0.150;
+            const qreal len = (horizontal ? glowRadius * 0.115 : glowRadius * 0.150)
+                              * (1.0 + 0.20 * drive);
             const QPointF outer(core.x() + (i == 0 ? len : (i == 2 ? -len : 0.0)),
                                 core.y() + (i == 1 ? len : (i == 3 ? -len : 0.0)));
             QLinearGradient ray(core, outer);
             if (light) {
                 ray.setColorAt(0.00, QColor(255, 255, 255, 225));
-                ray.setColorAt(0.55, withAlpha(lit.kernelMid, 96));
+                ray.setColorAt(0.55, withAlpha(lit.kernelMid, qRound(132 * glowBoost)));
                 ray.setColorAt(1.00, withAlpha(lit.kernelMid, 0));
             } else {
                 ray.setColorAt(0.00, QColor(255, 255, 255, 225));
-                ray.setColorAt(0.55, withAlpha(pal.glowMid, 118));
+                ray.setColorAt(0.55, withAlpha(pal.glowMid, qRound(118 * glowBoost)));
                 ray.setColorAt(1.00, withAlpha(pal.glowMid, 0));
             }
             painter.setPen(QPen(QBrush(ray), 1.4));
@@ -710,8 +731,8 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
         }
 
         // 虹彩弧：1.6px 亮线 + 5px 低 alpha 拖尾，起止角随相位摆动 ±3°，
-        // 让弧在呼吸而不是贴死；“签名动作”仍然是唯一缓慢移动的元素。
-        const qreal swing = 3.0 * qSin(m_phase);
+        // 让弧在呼吸而不是贴死；摆动幅度再叠 5° 的能量增益，鼓点时弧会甩得更远。
+        const qreal swing = (3.0 + 5.0 * drive) * qSin(m_phase);
         const QRectF arcBox(core.x() - glowRadius * 1.06,
                             core.y() - glowRadius * 0.80,
                             glowRadius * 2.12,
@@ -726,14 +747,15 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
             irid.setColorAt(0.48, withAlpha(pal.arcB, 235));
             irid.setColorAt(1.00, withAlpha(pal.arcC, 235));
         }
-        const qreal arcWidth = qMax(1.6, rect.height() / 240.0);
+        // 线宽随能量涨 22%：亮时弧变粗，像被推了一记。
+        const qreal arcWidth = qMax(1.6, rect.height() / 240.0) * (1.0 + 0.22 * drive);
         // 双层弧：亮线 + 3.6 倍宽的同色拖尾。拖尾 alpha 从 0.22 提到 0.30、
         // 亮线颜色提到不透明边缘 —— 之前这版在深色底上偏灰，读不出“发光”。
         QPainterPath arcTrail;
         arcTrail.arcMoveTo(arcBox, 196.0 + swing);
         arcTrail.arcTo(arcBox, 196.0 + swing, 148.0);
         painter.setPen(QPen(QBrush(irid), arcWidth * 3.6));
-        painter.setOpacity(0.30);
+        painter.setOpacity(0.30 + 0.12 * drive);
         painter.drawPath(arcTrail);
         painter.setOpacity(1.0);
         QPainterPath arc;
@@ -823,6 +845,11 @@ void MusicVisualWidget::drawSpectrum(QPainter &painter, const QRectF &rect)
     }
 
     energy /= count;
+
+    // 平均能量推给主光/副光/气层用：上升快、回落慢，画面才不会跟着每一帧抖。
+    // 之前主光整块是死的，只有点阵和虹彩弧在动，用户看到的是“只有一条彩虹带在律动”。
+    m_energyGlow += (energy - m_energyGlow)
+                    * (reset ? 1.0 : (energy > m_energyGlow ? 0.40 : 0.14));
 
     // 点阵分两段错位：前半留在基线，后半整体抬高一级，中间用 1px 竖线接住台阶。
     // 一条直线的频谱横向读不出左右关系；错开后画面多了一道“台阶”，

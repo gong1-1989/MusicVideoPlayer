@@ -79,6 +79,9 @@ private:
     QVector<qreal> m_spectrumPeaks;
     /// 以 33ms 定时器计数；约 300ms 没有新帧就认为播放器缓冲暂停，回退拟真动画。
     int m_audioSpectrumAge = 1000;
+    /// 整幅频谱的平均能量（平滑后）：主光、副光、气层、核、星芒和弧的呼吸都乘它。
+    /// 在 drawSpectrum() 末尾推进，移一帧读到主光，33ms 的延迟肉眼不可见。
+    qreal m_energyGlow = 0.0;
     /// 歌词强调色；没有真实频谱时也用于唱片外圈光晕的默认冷色。
     QColor m_accent{96, 132, 255};
     QColor m_themeAccent{96, 132, 255};
