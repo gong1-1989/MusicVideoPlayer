@@ -410,11 +410,11 @@ MainWindow::MainWindow(QWidget *parent)
     m_musicVisual->hide();
     // 频谱直接取播放器解码后的 PCM，只分析本播放器自身音频。
     m_musicVisual->setMediaPlayer(m_player->mediaPlayer());
-    m_musicVisual->setAccentColor(ThemeManager::instance().current().accentColor);
-    m_musicVisual->setLightTheme(
-        ThemeManager::instance().current().fadeColor.lightness() >= 128);
-    // 舞台配色是独立配置项：启动时从设置推入，设置页保存后再推一次。
-    m_musicVisual->setVisualTheme(AppSettings::visualTheme());
+    const ThemeInfo startupTheme = ThemeManager::instance().current();
+    m_musicVisual->setAccentColor(startupTheme.accentColor);
+    m_musicVisual->setLightTheme(startupTheme.fadeColor.lightness() >= 128);
+    // 动感视图配色属于主题本身：启动时按当前主题推入，切主题时跟着变。
+    m_musicVisual->setVisualTheme(startupTheme.stagePalette);
     connect(m_player, &PlaybackController::currentItemChanged, this,
             [this](const MediaItem &item, int) {
                 const bool music = item.isValid() && item.type == MediaType::Music;
@@ -523,7 +523,7 @@ MainWindow::MainWindow(QWidget *parent)
                     m_musicVisual->setLightTheme(theme.fadeColor.lightness() >= 128);
                     m_musicVisual->setAccentColor(theme.accentColor);
                     m_musicVisual->setUiFontPx(AppSettings::uiFontSizePx());
-                    m_musicVisual->setVisualTheme(AppSettings::visualTheme());
+                    m_musicVisual->setVisualTheme(theme.stagePalette);
                 }
                 updateShortcutTooltips();
             });
@@ -542,7 +542,7 @@ MainWindow::MainWindow(QWidget *parent)
         // 舞台配色与界面字号可能只改了其一：界面主题没变时不会触发
         // themeChanged，这里必须主动再推一次，否则要重启才生效。
         if (m_musicVisual != nullptr) {
-            m_musicVisual->setVisualTheme(AppSettings::visualTheme());
+            m_musicVisual->setVisualTheme(ThemeManager::instance().current().stagePalette);
             m_musicVisual->setUiFontPx(AppSettings::uiFontSizePx());
         }
         // 阻止熄屏开关可能在设置页被关掉，必须立即撤销当前系统请求。

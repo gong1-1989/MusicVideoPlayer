@@ -1,0 +1,9 @@
+{
+  "id": "mint",
+  "name": "深海薄荷",
+  "qss": "dark.qss",
+  "fadeColor": "#101226",
+  "accentColor": "#5CF0D6",
+  "stageBorder": "#3C5CF0D6",
+  "stagePalette": 2
+}

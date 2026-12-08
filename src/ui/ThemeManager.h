@@ -18,6 +18,9 @@ struct ThemeInfo {
     QColor fadeColor;     ///< 歌词面板渐隐用的底色
     QColor accentColor;   ///< 当前歌词行等强调色
     QColor stageBorder;   ///< 视频舞台描边
+    /// 音乐动感视图的配色序号（0..3）。主题是唯一入口：界面样式和动感
+    /// 视图配色同属一套主题，设置页不再单列一个“舞台配色”下拉。
+    int stagePalette = 0;
 };
 
 class QComboBox;

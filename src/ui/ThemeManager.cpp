@@ -99,19 +99,32 @@ ThemeManager::ThemeManager()
 /// @brief 内置主题基线：QSS 全在 qrc 里，保证用户目录被删空也能正常启动。
 QVector<ThemeInfo> ThemeManager::builtinThemes()
 {
+    // 四套深色“舞台”主题共用 dark.qss：差异只在强调色和动感视图配色，
+    // 这样主题下拉里选一套就等于界面 + 动感视图一起换，不需要第二个入口。
+    // fadeColor 与 dark 保持一致：QSS 静态底色写死在 dark.qss 里，改底色会让
+    // 歌词面板渐隐和样式表画面出现接缝。
     return {
-        {QStringLiteral("dark"), QStringLiteral("深色梦幻"),
+        {QStringLiteral("dark"), QStringLiteral("夜潮青紫"),
          QStringLiteral(":/themes/dark.qss"), QColor(0x10, 0x12, 0x26),
-         QColor(0x6f, 0xe6, 0xff), QColor(120, 170, 235, 60)},
+         QColor(0x6f, 0xe6, 0xff), QColor(120, 170, 235, 60), 0},
+        {QStringLiteral("sakura"), QStringLiteral("夜樱粉霓"),
+         QStringLiteral(":/themes/dark.qss"), QColor(0x10, 0x12, 0x26),
+         QColor(0xff, 0x96, 0xdc), QColor(255, 150, 220, 60), 1},
+        {QStringLiteral("mint"), QStringLiteral("深海薄荷"),
+         QStringLiteral(":/themes/dark.qss"), QColor(0x10, 0x12, 0x26),
+         QColor(0x5c, 0xf0, 0xd6), QColor(92, 240, 214, 60), 2},
+        {QStringLiteral("amber"), QStringLiteral("暮金琥珀"),
+         QStringLiteral(":/themes/dark.qss"), QColor(0x10, 0x12, 0x26),
+         QColor(0xff, 0xce, 0x8c), QColor(255, 206, 140, 60), 3},
         {QStringLiteral("blue"), QStringLiteral("蓝色梦幻"),
          QStringLiteral(":/themes/blue.qss"), QColor(0xe8, 0xf7, 0xff),
-         QColor(0x21, 0x78, 0xac), QColor(33, 120, 172, 70)},
+         QColor(0x21, 0x78, 0xac), QColor(33, 120, 172, 70), 0},
         {QStringLiteral("light"), QStringLiteral("轻快明亮梦幻"),
          QStringLiteral(":/themes/light.qss"), QColor(0xfd, 0xfc, 0xff),
-         QColor(0x6a, 0x4b, 0xff), QColor(120, 130, 220, 70)},
+         QColor(0x6a, 0x4b, 0xff), QColor(120, 130, 220, 70), 0},
         {QStringLiteral("pink"), QStringLiteral("粉色梦幻"),
          QStringLiteral(":/themes/pink.qss"), QColor(0xff, 0xf6, 0xfa),
-         QColor(0xe8, 0x5f, 0xae), QColor(232, 95, 174, 70)},
+         QColor(0xe8, 0x5f, 0xae), QColor(232, 95, 174, 70), 0},
     };
 }
 
@@ -174,6 +187,8 @@ void ThemeManager::loadUserThemes()
                                         QColor(0x6f, 0xe6, 0xff));
         const QColor border = jsonColor(object, QStringLiteral("stageBorder"),
                                         QColor(120, 170, 235, 60));
+        // 动感视图配色允许主题配置自带；缺省沿用内置 dark 的 0 号色表。
+        const int stagePalette = object.value(QStringLiteral("stagePalette")).toInt(0);
 
         bool replaced = false;
         for (ThemeInfo &theme : m_themes) {
@@ -183,6 +198,7 @@ void ThemeManager::loadUserThemes()
             theme.fadeColor = fade;
             theme.accentColor = accent;
             theme.stageBorder = border;
+            theme.stagePalette = stagePalette;
             if (qssExists)
                 theme.qssPath = qssPath;
             replaced = true;
@@ -195,7 +211,7 @@ void ThemeManager::loadUserThemes()
             MVP_LOG_WARNING(lcTheme) << "主题缺少 QSS 文件，已跳过：" << info.fileName() << qssName;
             continue;
         }
-        m_themes.append({id, name, qssPath, fade, accent, border});
+        m_themes.append({id, name, qssPath, fade, accent, border, stagePalette});
         MVP_LOG_INFO(lcTheme) << "已加载用户主题：" << id << name << qssPath;
     }
 }

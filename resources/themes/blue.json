@@ -4,5 +4,6 @@
   "qss": "blue.qss",
   "fadeColor": "#E8F7FF",
   "accentColor": "#2178AC",
-  "stageBorder": "#462178AC"
+  "stageBorder": "#462178AC",
+  "stagePalette": 0
 }

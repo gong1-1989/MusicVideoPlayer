@@ -121,9 +121,9 @@ static const StagePalette kStagePalettes[] = {
      QColor(255, 226, 168), QColor(248, 238, 226)},
 };
 static const int kStagePaletteCount = int(sizeof(kStagePalettes) / sizeof(kStagePalettes[0]));
-// 设置页的下拉名字在 AppSettings::visualThemeNames() 里维护（色表不在同一编译单元），
-// 两边数量必须一致，改色表时这里会第一时间拦住。
-static_assert(kStagePaletteCount == 4, "舞台色表数量变化时必须同步 AppSettings::visualThemeNames()");
+// 色表由主题（ThemeManager::ThemeInfo::stagePalette）指定，主题项多一套就多一张表；
+// 内置主题里与之对应的 stagePalette 取值必须落在 0..kStagePaletteCount-1。
+static_assert(kStagePaletteCount == 4, "新增舞台色表时需要同步 ThemeManager 主题里的 stagePalette 取值与显示名");
 
 const StagePalette &paletteAt(int index)
 {
