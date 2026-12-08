@@ -1,10 +1,18 @@
 /// @file test_update.cpp
-/// @brief 更新清单解析、版本比较与下载地址去重的纯逻辑回归。
+/// @brief 更新清单解析、版本比较、下载地址去重，以及安装包下载器的
+///        断点文件复用、哈希校验与来源限制回归。
+#include "net/HttpClient.h"
+#include "update/UpdateDownloader.h"
 #include "update/UpdateManifest.h"
 
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QTest>
 
 namespace {
@@ -47,6 +55,51 @@ QByteArray serialize(const QJsonObject &object)
     return QJsonDocument(object).toJson(QJsonDocument::Compact);
 }
 
+QByteArray downloadPayload()
+{
+    QByteArray payload(4096, '\0');
+    for (int i = 0; i < payload.size(); ++i)
+        payload[i] = char('A' + (i % 26));
+    return payload;
+}
+
+QString shaHex(const QByteArray &bytes)
+{
+    return QString::fromLatin1(
+        QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+}
+
+/// 直接构造清单结构体，绕开 parse 的 HTTPS 限制，专门验证下载器自身的来源门槛。
+UpdateManifest downloadManifest(const QByteArray &payload, const QUrl &url)
+{
+    UpdateManifest manifest;
+    manifest.version = QStringLiteral("1.2.3");
+    manifest.package.size = payload.size();
+    manifest.package.sha256 = shaHex(payload);
+    manifest.package.format = QStringLiteral("zip");
+    manifest.package.url = url;
+    return manifest;
+}
+
+/// 下载器把安装包写进 StoragePaths::dataDir()/update/<版本>/，测试必须隔离。
+struct DataDirGuard
+{
+    QByteArray oldValue;
+    bool had = false;
+    explicit DataDirGuard(const QString &path)
+        : oldValue(qgetenv("MVP_DATA_DIR")), had(qEnvironmentVariableIsSet("MVP_DATA_DIR"))
+    {
+        qputenv("MVP_DATA_DIR", path.toUtf8());
+    }
+    ~DataDirGuard()
+    {
+        if (had)
+            qputenv("MVP_DATA_DIR", oldValue);
+        else
+            qunsetenv("MVP_DATA_DIR");
+    }
+};
+
 } // namespace
 
 class UpdateManifestTest : public QObject
@@ -62,6 +115,10 @@ private slots:
     void versionComparison();
     void versionRejectsPrerelease();
     void publishedAtMustBeIso();
+    void downloaderReusesVerifiedPackageFile();
+    void downloaderVerifiesCompletedPartBeforeReady();
+    void downloaderDropsCorruptedPartAndFails();
+    void downloaderRejectsInsecureSource();
 };
 
 void UpdateManifestTest::validManifestParses()
@@ -186,6 +243,137 @@ void UpdateManifestTest::publishedAtMustBeIso()
     QString error;
     QVERIFY(!manifest.parse(serialize(root), &error));
     QVERIFY(error.contains(QStringLiteral("publishedAt")));
+}
+
+void UpdateManifestTest::downloaderReusesVerifiedPackageFile()
+{
+    QTemporaryDir dataDir;
+    QVERIFY(dataDir.isValid());
+    DataDirGuard guard(dataDir.path());
+
+    const QByteArray payload = downloadPayload();
+    const QString stageDir = QDir(dataDir.path()).filePath(QStringLiteral("update/1.2.3"));
+    QVERIFY(QDir().mkpath(stageDir));
+    const QString packagePath = QDir(stageDir).filePath(QStringLiteral("package.zip"));
+    {
+        QFile file(packagePath);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.write(payload) == payload.size());
+    }
+
+    HttpClient http;
+    UpdateDownloader downloader(&http);
+    QSignalSpy finished(&downloader, &UpdateDownloader::finished);
+    QSignalSpy progress(&downloader, &UpdateDownloader::progress);
+    downloader.start(downloadManifest(payload, QUrl(QStringLiteral("https://example.com/pkg.zip"))));
+
+    // 已校验完成且大小一致的安装包直接复用：不再发请求，也不再重建 .part。
+    QCOMPARE(downloader.state(), UpdateDownloader::State::Ready);
+    QCOMPARE(finished.count(), 1);
+    QCOMPARE(finished.at(0).at(0).toBool(), true);
+    QCOMPARE(finished.at(0).at(1).toString(), packagePath);
+    QVERIFY(finished.at(0).at(2).toString().isEmpty());
+    QCOMPARE(downloader.localPath(), packagePath);
+    QCOMPARE(progress.count(), 1);
+    QCOMPARE(progress.at(0).at(0).toLongLong(), qint64(payload.size()));
+    QCOMPARE(progress.at(0).at(2).toLongLong(), qint64(0));
+    QVERIFY(!QFileInfo::exists(QDir(stageDir).filePath(QStringLiteral("package.zip.part"))));
+}
+
+void UpdateManifestTest::downloaderVerifiesCompletedPartBeforeReady()
+{
+    QTemporaryDir dataDir;
+    QVERIFY(dataDir.isValid());
+    DataDirGuard guard(dataDir.path());
+
+    const QByteArray payload = downloadPayload();
+    const QString stageDir = QDir(dataDir.path()).filePath(QStringLiteral("update/1.2.3"));
+    QVERIFY(QDir().mkpath(stageDir));
+    const QString partPath = QDir(stageDir).filePath(QStringLiteral("package.zip.part"));
+    const QString packagePath = QDir(stageDir).filePath(QStringLiteral("package.zip"));
+    {
+        QFile file(partPath);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.write(payload) == payload.size());
+    }
+
+    HttpClient http;
+    UpdateDownloader downloader(&http);
+    QSignalSpy finished(&downloader, &UpdateDownloader::finished);
+    downloader.start(downloadManifest(payload, QUrl()));
+
+    // 上次下完但没安装：.part 长度等于清单大小，校验通过后改名发布，不重下。
+    QCOMPARE(downloader.state(), UpdateDownloader::State::Ready);
+    QCOMPARE(finished.count(), 1);
+    QCOMPARE(finished.at(0).at(0).toBool(), true);
+    QCOMPARE(finished.at(0).at(1).toString(), packagePath);
+    QVERIFY(!QFileInfo::exists(partPath));
+    QFile package(packagePath);
+    QVERIFY(package.open(QIODevice::ReadOnly));
+    QCOMPARE(package.readAll(), payload);
+}
+
+void UpdateManifestTest::downloaderDropsCorruptedPartAndFails()
+{
+    QTemporaryDir dataDir;
+    QVERIFY(dataDir.isValid());
+    DataDirGuard guard(dataDir.path());
+
+    const QByteArray payload = downloadPayload();
+    QByteArray corrupted = payload;
+    corrupted[0] = 'Z';
+    const QString stageDir = QDir(dataDir.path()).filePath(QStringLiteral("update/1.2.3"));
+    QVERIFY(QDir().mkpath(stageDir));
+    const QString partPath = QDir(stageDir).filePath(QStringLiteral("package.zip.part"));
+    const QString packagePath = QDir(stageDir).filePath(QStringLiteral("package.zip"));
+    {
+        QFile file(partPath);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.write(corrupted) == corrupted.size());
+    }
+
+    HttpClient http;
+    UpdateDownloader downloader(&http);
+    QSignalSpy finished(&downloader, &UpdateDownloader::finished);
+    // 不给任何下载地址：哈希不一致后没有可回退的源，必须落到失败而不是 Ready。
+    downloader.start(downloadManifest(payload, QUrl()));
+
+    QCOMPARE(downloader.state(), UpdateDownloader::State::Failed);
+    QCOMPARE(finished.count(), 1);
+    QCOMPARE(finished.at(0).at(0).toBool(), false);
+    QVERIFY(finished.at(0).at(2).toString().contains(QStringLiteral("所有官方下载源均不可用")));
+    QVERIFY(!QFileInfo::exists(partPath));
+    QVERIFY(!QFileInfo::exists(packagePath));
+}
+
+void UpdateManifestTest::downloaderRejectsInsecureSource()
+{
+    QTemporaryDir dataDir;
+    QVERIFY(dataDir.isValid());
+    DataDirGuard guard(dataDir.path());
+
+    const QByteArray payload = downloadPayload();
+    const QUrl insecure(QStringLiteral("http://127.0.0.1:65535/pkg.zip"));
+    UpdateManifest manifest = downloadManifest(payload, insecure);
+    // 清单模型不拦截（由 parse 负责），下载器必须自己再挡一次，避免明文回退。
+    QCOMPARE(manifest.downloadUrls().size(), 1);
+
+    HttpClient http;
+    UpdateDownloader downloader(&http);
+    QSignalSpy finished(&downloader, &UpdateDownloader::finished);
+    downloader.start(manifest);
+
+    // 明文地址在候选过滤阶段就被丢弃，最终表现为“没有可用地址”，
+    // 而不是降级成 HTTP 回源。
+    QCOMPARE(downloader.state(), UpdateDownloader::State::Failed);
+    QCOMPARE(finished.count(), 1);
+    const QString error = finished.at(0).at(2).toString();
+    QVERIFY(error.contains(QStringLiteral("所有官方下载源均不可用")));
+    QVERIFY(error.contains(QStringLiteral("没有可用地址")));
+    // localPath 在 start() 里就先算好目标路径，失败时会保留这个“计划路径”，
+    // 但文件必须不存在——调用方只能看 success 标志，不能拿路径就当包已就绪。
+    QVERIFY(downloader.localPath().endsWith(QStringLiteral("update/1.2.3/package.zip")));
+    QVERIFY(!QFileInfo::exists(downloader.localPath()));
 }
 
 QTEST_GUILESS_MAIN(UpdateManifestTest)
