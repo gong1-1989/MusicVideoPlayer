@@ -378,18 +378,6 @@ void MusicVisualWidget::setVisualTheme(int index)
     update();
 }
 
-/// @brief 当前舞台主题序号。
-int MusicVisualWidget::visualTheme() const
-{
-    return m_visualTheme;
-}
-
-/// @brief 可选主题数量；设置页用它生成下拉项，避免两边各自写死数字。
-int MusicVisualWidget::visualThemeCount()
-{
-    return kStagePaletteCount;
-}
-
 /// @brief 整轨复位：清空曲目、封面、频谱、歌词、动画相位并停止定时器/采集。
 void MusicVisualWidget::reset()
 {

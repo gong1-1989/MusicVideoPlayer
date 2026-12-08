@@ -37,9 +37,6 @@ public:
     void setUiFontPx(int pixels);
     /// 舞台主题：只换配色表，不改构图与动画；序号越界会被夹到合法范围。
     void setVisualTheme(int index);
-    int visualTheme() const;
-    /// 可选主题数量，设置页据此生成下拉项。
-    static int visualThemeCount();
     /// 删除当前播放条目后整轨复位：曲目文案、封面、频谱、歌词和动画状态一起清空
     void reset();
     void setPlaying(bool playing);
