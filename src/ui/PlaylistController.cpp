@@ -4,9 +4,8 @@
 #include "util/Logging.h"
 #include "util/MediaExtensions.h"
 
+#include "cache/CacheAccess.h"
 #include "cache/CacheIoService.h"
-#include "cache/MediaCache.h"
-#include "cache/LyricsCache.h"
 #include "core/PlaybackController.h"
 #include "core/PlaylistModel.h"
 #include "core/PlaylistStore.h"
@@ -1903,8 +1902,8 @@ int PlaylistController::cleanupPreviewCaches()
                 continue;
 
             m_player->releaseStreamCacheForItem(item);
-            const bool lyricsRemoved = LyricsCache::removeForItem(item);
-            const bool mediaRemoved = MediaCache::removeForItem(item);
+            bool lyricsRemoved = false;
+            const bool mediaRemoved = CacheAccess::removeItemNow(item, true, &lyricsRemoved);
             if (lyricsRemoved && mediaRemoved) {
                 ++cleaned;
             } else {
@@ -1926,7 +1925,7 @@ void PlaylistController::removeCacheAfterPlayback(const MediaItem &item)
 {
     // 歌词和播放缓存同属一个条目：删除列表条目后两者都没有再命中的可能。
     // 歌词正文较小、不依赖播放器句柄，先删；失败也不阻塞播放缓存的删除重试。
-    if (!LyricsCache::removeForItem(item))
+    if (!CacheAccess::removeLyricsNow(item))
         MVP_LOG_WARNING(lcPlaylist) << "歌词缓存删除失败：" << item.title;
 
     // 播放缓存（影视条目可能是整集分片目录）交给后台线程删：请求 id 里带条目

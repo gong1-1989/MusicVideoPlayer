@@ -139,8 +139,11 @@ qt_add_library(mvp_core STATIC
     src/download/DownloadRateLimiter.cpp
     src/download/MediaRemux.h
     src/download/MediaRemux.cpp
+    src/cache/CacheTypes.h
     src/cache/MediaCache.h
     src/cache/MediaCache.cpp
+    src/cache/CacheAccess.h
+    src/cache/CacheAccess.cpp
     src/cache/CacheIoService.h
     src/cache/CacheIoService.cpp
     src/cache/LyricsCache.h
@@ -456,6 +459,8 @@ target_link_libraries(mvp_ui_tests PRIVATE
     Qt6::Widgets
 )
 mvp_enable_warnings(mvp_ui_tests)
+# 分层约定用例要扫 ui/ 源码，把仓库根目录以宏传给测试。
+target_compile_definitions(mvp_ui_tests PRIVATE MVP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 # 视频层用例要构造 VideoSurface，内部是 QVideoWidget，链接期必须带多媒体组件。
 target_link_libraries(mvp_ui_tests PRIVATE Qt6::Multimedia Qt6::MultimediaWidgets)
 add_test(NAME mvp_ui_logic COMMAND mvp_ui_tests)

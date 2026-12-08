@@ -1,7 +1,7 @@
 #ifndef CACHECENTERDIALOG_H
 #define CACHECENTERDIALOG_H
 
-#include "cache/MediaCache.h"
+#include "cache/CacheTypes.h"
 
 #include <QHash>
 #include <QPoint>
@@ -59,7 +59,7 @@ private:
     void setStatus(const QString &text, bool warning = false);
     /// 用现有 m_directorySizes 重建表格；refresh() 会先清缓存再走这里。
     void rebuildRows();
-    static QString statusText(const MediaCache::Entry &entry);
+    static QString statusText(const CacheEntry &entry);
     static QString formatBytes(qint64 bytes);
     static QString formatTime(qint64 ms);
 
@@ -71,7 +71,7 @@ private:
     QPushButton *m_export = nullptr;
     QPushButton *m_remove = nullptr;
     QPushButton *m_merge = nullptr;
-    QVector<MediaCache::Entry> m_entries;
+    QVector<CacheEntry> m_entries;
     /// 影视条目目录 -> 递归体积；由 CacheIoService 在后台线程算好后回填。
     QHash<QString, qint64> m_directorySizes;
     /// 合并重复副本的删除正在后台执行；期间忽略再次点击。

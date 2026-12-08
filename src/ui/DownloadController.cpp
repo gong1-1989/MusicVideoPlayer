@@ -3,7 +3,7 @@
 #include "ui/DownloadController.h"
 
 #include "cache/HlsCacheCoordinator.h"
-#include "cache/MediaCache.h"
+#include "cache/CacheAccess.h"
 #include "download/DownloadConcurrency.h"
 #include "download/DownloadManager.h"
 #include "download/DownloadPaths.h"
@@ -249,7 +249,7 @@ void DownloadController::downloadToDirectory(const MediaItem &item,
     // 播放缓存是给播放器用的无后缀副本；下载是用户要长期保存的文件。
     // 下载前先看这条目是否已有完整缓存：有就直接异步复制成带正确后缀的
     // 下载文件，既省一次网络下载，也保留用户可识别的文件名。
-    const QString cached = MediaCache::completeFileForItem(resolved, preResolutionUrl);
+    const QString cached = CacheAccess::completeFileForItem(resolved, preResolutionUrl);
     if (!cached.isEmpty()) {
         MVP_LOG_INFO(lcDownloadController) << "发现完整播放缓存，转为本地复制" << cached;
         QString queuedPath;
@@ -284,8 +284,8 @@ void DownloadController::downloadToDirectory(const MediaItem &item,
         // 半成品播放缓存按“已完成分片前缀”复用：先复制到下载暂存区，
         // 由 DownloadTask 重新解析播放列表并用指纹校验；不是同一条时间线
         // 时任务会自动丢弃这段前缀，不会把两段不同分片拼在一起。
-        MediaCache::HlsTrackSeed cacheSeed;
-        if (MediaCache::hlsTrackSeedForItem(resolved, &cacheSeed, preResolutionUrl)) {
+        CacheHlsTrackSeed cacheSeed;
+        if (CacheAccess::hlsTrackSeedForItem(resolved, &cacheSeed, preResolutionUrl)) {
             seed.sourcePath = cacheSeed.dataPath;
             seed.bytes = cacheSeed.bytes;
             seed.segmentIndex = cacheSeed.segmentIndex;
@@ -297,7 +297,7 @@ void DownloadController::downloadToDirectory(const MediaItem &item,
         // 直链音乐/影视的播放缓存是连续写出的单文件，未完成时可以直接按
         // 已有字节数做 Range 续传。先复制到暂存区，再让 DownloadTask 从
         // 这个字节位置继续，避免同一首歌/同一段视频重复下载前缀。
-        const QString partial = MediaCache::partialFileForItem(resolved, preResolutionUrl);
+        const QString partial = CacheAccess::partialFileForItem(resolved, preResolutionUrl);
         const qint64 partialBytes = partial.isEmpty() ? 0 : QFileInfo(partial).size();
         if (partialBytes > 0) {
             seed.sourcePath = partial;
@@ -339,7 +339,7 @@ void DownloadController::downloadToDirectory(const MediaItem &item,
 /// @brief 把缓存中心的完整缓存导入下载目录。
 /// @note 复用 DownloadManager 的缓存复制队列，避免在界面线程直接同步复制
 ///       几百 MB/几 GB 文件；未完成缓存不能转下载，避免把半截文件当成品。
-bool DownloadController::exportCacheEntry(const MediaCache::Entry &entry, QString *error)
+bool DownloadController::exportCacheEntry(const CacheEntry &entry, QString *error)
 {
     auto fail = [error](const QString &message) {
         if (error != nullptr)

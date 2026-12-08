@@ -2,7 +2,7 @@
 #define DOWNLOADCONTROLLER_H
 
 #include "media/MediaItem.h"
-#include "cache/MediaCache.h"
+#include "cache/CacheTypes.h"
 
 #include <QHash>
 #include <QObject>
@@ -61,7 +61,7 @@ public:
     /// 把缓存中心选中的完整播放缓存转成用户下载目录里的成品文件。
     /// @param error 失败原因，可为空。
     /// @return 已入队/复制成功返回 true；未完成、播放中或缓存不可用时返回 false。
-    bool exportCacheEntry(const MediaCache::Entry &entry, QString *error = nullptr);
+    bool exportCacheEntry(const CacheEntry &entry, QString *error = nullptr);
     /// 读取设置并应用同时下载路数；智能推荐会按当前 CPU/网络重新计算。
     void applyDownloadConcurrency();
     /// 读取设置里的全局限速并立即应用到运行中的下载队列。

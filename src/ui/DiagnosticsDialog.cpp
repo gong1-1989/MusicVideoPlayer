@@ -2,8 +2,8 @@
 /// @brief 播放与日志诊断面板实现。
 #include "ui/DiagnosticsDialog.h"
 
+#include "cache/CacheAccess.h"
 #include "cache/CacheIoService.h"
-#include "cache/MediaCache.h"
 #include "core/PlaybackController.h"
 #include "net/HttpClient.h"
 #include "settings/AppSettings.h"
@@ -426,7 +426,7 @@ void DiagnosticsDialog::exportPackage()
             .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"))));
     m_exporting = true;
     updateStatus(tr("正在统计缓存目录并打包诊断信息…"));
-    CacheIoService::instance()->scanTree(MediaCache::rootDir());
+    CacheIoService::instance()->scanTree(CacheAccess::rootDir());
 }
 
 /// @brief 缓存树统计完成：补齐快照并执行真正的打包。
@@ -590,7 +590,7 @@ QJsonObject DiagnosticsDialog::buildPlaybackSnapshot() const
 QJsonObject DiagnosticsDialog::buildCacheSnapshot(const QJsonObject &treeStats) const
 {
     QJsonObject object;
-    const QString root = MediaCache::rootDir();
+    const QString root = CacheAccess::rootDir();
     object.insert(QStringLiteral("root"), root);
     QDir directory(root);
     object.insert(QStringLiteral("exists"), directory.exists());

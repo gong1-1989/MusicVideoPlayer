@@ -2,6 +2,7 @@
 /// @brief 缓存与内容页：只读扫描 media-cache，提供多选清理、校验、置顶与转下载。
 #include "ui/CacheCenterDialog.h"
 
+#include "cache/CacheAccess.h"
 #include "cache/CacheIoService.h"
 #include "ui/DownloadController.h"
 #include "ui/ThemeManager.h"
@@ -184,7 +185,7 @@ void CacheCenterWidget::showContextMenu(const QPoint &pos)
     } else if (chosen == refreshAction) {
         refresh();
     } else if (chosen == openDirAction) {
-        const QString root = MediaCache::rootDir();
+        const QString root = CacheAccess::rootDir();
         if (!QDir().mkpath(root)) {
             setStatus(tr("无法创建缓存目录：%1")
                           .arg(QDir::toNativeSeparators(root)), true);
@@ -218,10 +219,10 @@ void CacheCenterWidget::rebuildRows()
     for (int row : selectedRows())
         selectedPaths.append(m_entries.at(row).bodyPath);
 
-    m_entries = MediaCache::listEntries(false);
+    m_entries = CacheAccess::listEntries(false);
     QStringList sizePending;
     for (int row = 0; row < m_entries.size(); ++row) {
-        MediaCache::Entry &entry = m_entries[row];
+        CacheEntry &entry = m_entries[row];
         if (entry.type != MediaType::Video)
             continue;
         const QString directory = QFileInfo(entry.bodyPath).absolutePath();
@@ -241,7 +242,7 @@ void CacheCenterWidget::rebuildRows()
     int active = 0;
     QVector<int> selectedRowsToRestore;
     for (int row = 0; row < m_entries.size(); ++row) {
-        const MediaCache::Entry &entry = m_entries.at(row);
+        const CacheEntry &entry = m_entries.at(row);
         totalBytes += entry.bytes;
         complete += entry.complete ? 1 : 0;
         partial += (!entry.complete && !entry.damaged) ? 1 : 0;
@@ -291,7 +292,7 @@ void CacheCenterWidget::rebuildRows()
                                               | QItemSelectionModel::Rows);
     }
 
-    const int ignored = MediaCache::ignoredDirectoryCount();
+    const int ignored = CacheAccess::ignoredDirectoryCount();
     QString summary = tr("共 %1 个条目，占用 %2；完整 %3，未完成 %4，异常 %5，保留 %6，播放中 %7。")
                           .arg(m_entries.size())
                           .arg(formatBytes(totalBytes))
@@ -307,7 +308,7 @@ void CacheCenterWidget::rebuildRows()
     m_summary->setText(summary);
     MVP_LOG_DEBUG(lcApp) << "缓存中心刷新" << m_entries.size() << totalBytes;
     if (m_entries.isEmpty())
-        setStatus(tr("缓存目录为空：%1").arg(QDir::toNativeSeparators(MediaCache::rootDir())));
+        setStatus(tr("缓存目录为空：%1").arg(QDir::toNativeSeparators(CacheAccess::rootDir())));
 
     if (!sizePending.isEmpty())
         CacheIoService::instance()->scanDirectorySizes(sizePending);
@@ -391,7 +392,7 @@ void CacheCenterWidget::verifySelected()
     int missingCount = 0;
     QStringList damagedNames;
     for (int row : rows) {
-        const MediaCache::Entry &entry = m_entries.at(row);
+        const CacheEntry &entry = m_entries.at(row);
         const qint64 actual = QFileInfo(entry.bodyPath).size();
         if (actual <= 0) {
             ++missingCount;
@@ -431,7 +432,7 @@ void CacheCenterWidget::togglePinSelected()
     int changed = 0;
     int failed = 0;
     for (int row : rows) {
-        if (MediaCache::setPinned(m_entries.at(row).bodyPath, pin))
+        if (CacheAccess::setPinned(m_entries.at(row).bodyPath, pin))
             ++changed;
         else
             ++failed;
@@ -457,7 +458,7 @@ void CacheCenterWidget::exportSelected()
     int okCount = 0;
     QStringList errors;
     for (int row : rows) {
-        const MediaCache::Entry &entry = m_entries.at(row);
+        const CacheEntry &entry = m_entries.at(row);
         QString error;
         if (m_downloads->exportCacheEntry(entry, &error))
             ++okCount;
@@ -513,7 +514,7 @@ void CacheCenterWidget::removeSelected()
     int activeFailed = 0;
     QStringList failed;
     for (int i = 0; i < paths.size(); ++i) {
-        if (MediaCache::removeCachePath(paths.at(i))) {
+        if (CacheAccess::removePathNow(paths.at(i))) {
             ++removed;
         } else if (i < m_entries.size() && m_entries.at(rows.at(i)).active) {
             ++activeFailed;
@@ -538,14 +539,14 @@ void CacheCenterWidget::removeSelected()
 /// @note 先规划、再确认、最后逐条删除；正在播放的分组不会被规划进来。
 void CacheCenterWidget::mergeDuplicates()
 {
-    const QVector<QString> paths = MediaCache::duplicateCachePathsToRemove();
+    const QVector<QString> paths = CacheAccess::duplicatePathsToRemove();
     if (paths.isEmpty()) {
         setStatus(tr("没有发现可合并的重复缓存。"));
         return;
     }
 
     qint64 bytes = 0;
-    for (const MediaCache::Entry &entry : m_entries) {
+    for (const CacheEntry &entry : m_entries) {
         if (paths.contains(entry.bodyPath))
             bytes += entry.bytes;
     }
@@ -604,7 +605,7 @@ void CacheCenterWidget::setStatus(const QString &text, bool warning)
                 : QString());
 }
 
-QString CacheCenterWidget::statusText(const MediaCache::Entry &entry)
+QString CacheCenterWidget::statusText(const CacheEntry &entry)
 {
     QString status;
     if (entry.active)

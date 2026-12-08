@@ -45,6 +45,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QFrame>
@@ -237,6 +238,7 @@ private slots:
     void dreamThemesAreRegistered();
     void listSelectionTextColorMatchesThemeSurface();
     void themeSemanticColorsFollowSurface();
+    void uiSourcesAvoidCacheImplementationHeaders();
     /// 长标题在列表里放不下时，当前行必须真的横向滚动。
     void marqueeScrollsOverlongCurrentRow();
     void externalThemeFilesAreIgnored();
@@ -833,6 +835,34 @@ void UiLogicTest::listSelectionTextColorMatchesThemeSurface()
     QVERIFY(manager.apply(QStringLiteral("dark")));
     if (qApp != nullptr)
         qApp->setStyleSheet(QString());
+}
+
+void UiLogicTest::uiSourcesAvoidCacheImplementationHeaders()
+{
+    // 分层约定：界面只允许依赖 `cache/CacheTypes.h`（纯数据）与
+    // `cache/CacheAccess.h` / `cache/CacheIoService.h`（缓存边界）。
+    // 直接包含 MediaCache/LyricsCache 意味着界面能自己拼缓存路径、自己删文件，
+    // 缓存层改目录布局时会连带改界面。这里用源码扫描把这个约定锁住：
+    // 以后谁在 ui/ 下重新包含实现头，ctest 立刻报出来。
+    QDir uiDir(QStringLiteral(MVP_SOURCE_DIR "/src/ui"));
+    QVERIFY2(uiDir.exists(), qPrintable(uiDir.absolutePath()));
+    QStringList offenders;
+    QDirIterator it(uiDir.absolutePath(), {QStringLiteral("*.h"), QStringLiteral("*.cpp")},
+                    QDir::Files, QDirIterator::Subdirectories);
+    const QStringList forbidden = {QStringLiteral("cache/MediaCache.h"),
+                                   QStringLiteral("cache/LyricsCache.h")};
+    while (it.hasNext()) {
+        const QString path = it.next();
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+            continue;
+        const QString content = QString::fromUtf8(file.readAll());
+        for (const QString &header : forbidden) {
+            if (content.contains(QStringLiteral("#include \"") + header + QStringLiteral("\"")))
+                offenders.append(QFileInfo(path).fileName() + QStringLiteral(" -> ") + header);
+        }
+    }
+    QVERIFY2(offenders.isEmpty(), qPrintable(offenders.join(QLatin1Char('\n'))));
 }
 
 void UiLogicTest::themeSemanticColorsFollowSurface()
