@@ -3,6 +3,7 @@
 #include "settings/AppSettings.h"
 #include "update/UpdateCache.h"
 #include "update/UpdateSession.h"
+#include "util/ByteFormat.h"
 #include "util/Logging.h"
 
 #include <QCheckBox>
@@ -27,15 +28,9 @@ namespace {
 const QString kVersionNotesUrl = QStringLiteral(
     "https://github.com/gong1-1989/MusicVideoPlayer/blob/master/CHANGELOG.md");
 
-QString formatBytes(qint64 bytes)
-{
-    if (bytes <= 0)
-        return QStringLiteral("0 MB");
-    const double mb = static_cast<double>(bytes) / (1024.0 * 1024.0);
-    if (mb >= 1024.0)
-        return QStringLiteral("%1 GB").arg(QString::number(mb / 1024.0, 'f', 2));
-    return QStringLiteral("%1 MB").arg(QString::number(mb, 'f', mb >= 100.0 ? 0 : 1));
-}
+// 字节口径统一走 ByteFormat：旧实现把不足 1MB 的占用量显示成 "0 MB"，
+// 与缓存中心同一数值显示 "0 B"，用户会以为是两个不同数据。
+using ByteFormat::formatBytes;
 
 QString formatRate(qint64 bytesPerSecond)
 {

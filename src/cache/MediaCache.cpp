@@ -711,10 +711,10 @@ bool setPinned(const QString &cachePath, bool pinned)
     return file.commit();
 }
 
-namespace {
-
-/// @brief 统计一个条目目录的磁盘占用（影视条目可能还有分片/续传状态）。
-qint64 directorySize(const QString &path)
+/// @brief 递归统计一个条目目录的磁盘占用（影视条目可能还有分片/续传状态）。
+/// @note 入口对界面线程开放，但影视条目分片多时是重 I/O；界面应交给
+///       CacheIoService 在后台线程调用，扫描接口本身不阻塞调用方以外的逻辑。
+qint64 directoryBytes(const QString &path)
 {
     qint64 total = 0;
     QDirIterator it(path, QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
@@ -724,6 +724,35 @@ qint64 directorySize(const QString &path)
     }
     return total;
 }
+
+/// @brief 统计缓存根整棵树：体积、文件数与各类标记数量。
+/// @note 只读；不创建目录、不修正旁车。诊断包导出与缓存汇总共用同一口径，
+///       避免两个入口对“占用/文件数”给出不同数字。
+TreeStats scanTree(const QString &root)
+{
+    TreeStats stats;
+    QDir directory(root);
+    if (!directory.exists())
+        return stats;
+    QDirIterator it(root, QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        it.next();
+        const QFileInfo info = it.fileInfo();
+        stats.totalBytes += info.size();
+        ++stats.files;
+        const QString name = info.fileName();
+        if (name.endsWith(QStringLiteral(".partial.json")))
+            ++stats.partialMarkers;
+        else if (name.endsWith(QStringLiteral(".resume.json")))
+            ++stats.resumeMarkers;
+        else if (name.endsWith(QStringLiteral(".json")))
+            ++stats.completeMarkers;
+    }
+    return stats;
+}
+
+namespace {
 
 /// @brief 从缓存身份还原标题/作者/类型，避免缓存中心只显示清洗后的文件名。
 /// @note 只解析本应用写入的 `url:` / `web:` / `file:` 三种格式；格式不认识时
@@ -762,7 +791,9 @@ void applyIdentity(Entry *entry, const QString &identity)
 /// @brief 扫描缓存根并生成缓存中心快照。
 /// @note 只读：绝不调用 adoptLegacyCache()、不创建目录、不修正旁车。
 ///       影视条目按目录聚合磁盘占用；音乐条目按单文件统计。
-QVector<Entry> listEntries()
+///       includeDirectorySizes 为 false 时不递归统计影视目录，Entry::bytes 置 0，
+///       交给调用方的后台任务补算，避免界面线程在分片树里逐个 stat。
+QVector<Entry> listEntries(bool includeDirectorySizes)
 {
     QVector<Entry> entries;
     const QString root = QDir::cleanPath(rootDir());
@@ -770,8 +801,8 @@ QVector<Entry> listEntries()
     if (!rootDir.exists())
         return entries;
 
-    auto makeEntry = [](const QString &bodyPath, MediaType type,
-                        const QString &fallbackName) {
+    auto makeEntry = [includeDirectorySizes](const QString &bodyPath, MediaType type,
+                                             const QString &fallbackName) {
         Entry entry;
         entry.bodyPath = QDir::cleanPath(bodyPath);
         entry.type = type;
@@ -800,7 +831,10 @@ QVector<Entry> listEntries()
         }
 
         if (entry.type == MediaType::Video) {
-            entry.bytes = directorySize(QFileInfo(entry.bodyPath).absolutePath());
+            // 目录统计是可选的：界面线程默认不算，后台补算后回填。
+            entry.bytes = includeDirectorySizes
+                              ? directoryBytes(QFileInfo(entry.bodyPath).absolutePath())
+                              : 0;
             // 条目目录本身不存在时，目录统计为 0；仍保留旁车/标记让用户清理。
             const QString dir = QFileInfo(entry.bodyPath).absolutePath();
             if (QFileInfo::exists(dir)) {

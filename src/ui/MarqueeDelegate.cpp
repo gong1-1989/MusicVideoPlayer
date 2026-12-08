@@ -78,6 +78,10 @@ bool MarqueeDelegate::eventFilter(QObject *object, QEvent *event)
             m_hoveredIndex = m_view->indexAt(static_cast<QMouseEvent *>(event)
                                                  ->position()
                                                  .toPoint());
+            // 定时器在没有超宽标题时会自停；鼠标移到新的长标题行必须主动
+            // 重启，不能指望样式一定会为 hover 触发重绘。
+            if (!m_timer.isActive() && m_view->isVisible())
+                m_timer.start();
         } else if (event->type() == QEvent::Leave) {
             m_hoveredIndex = QPersistentModelIndex();
         } else if (event->type() == QEvent::Hide || event->type() == QEvent::HideToParent) {
@@ -182,9 +186,13 @@ void MarqueeDelegate::advance()
             break;
         }
     }
-    // 两行都放得下就不用动，省掉无意义的重绘
-    if (!needsScroll)
+    // 两行都放得下就不用动，省掉无意义的重绘；同时停表，等下一次真实重绘
+    // （悬停、选中、换行、数据变化都会触发 Paint）再由 eventFilter 自愈重启。
+    // 这样没有超宽标题的列表不再每 40ms 空转一次。
+    if (!needsScroll) {
+        m_timer.stop();
         return;
+    }
 
     m_phase += 2;
     if (m_phase > 100000)

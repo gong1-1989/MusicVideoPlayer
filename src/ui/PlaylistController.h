@@ -173,9 +173,9 @@ private:
     void scheduleSave();
     void setDirty(bool dirty);
     void refreshTabTitles();
-    /// 删除条目时同步清理其播放缓存。正在播放的文件可能仍被播放器占用，
-    /// 失败时延迟重试，避免 Windows 上文件句柄未释放导致删不干净。
-    void removeCacheAfterPlayback(const MediaItem &item, int attempt = 0);
+    /// 删除条目时清理其播放缓存。正在播放的文件可能仍被播放器占用，
+    /// 删除与重试交给 CacheIoService 的后台线程，界面线程不再等待。
+    void removeCacheAfterPlayback(const MediaItem &item);
 
     PlaybackController *m_player = nullptr;
     PlaylistUi m_ui;

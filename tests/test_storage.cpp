@@ -91,6 +91,10 @@ private slots:
     void sourceRegistryRehydratesPlaylistCredentials();
     void mediaCacheRefusesAmbiguousLegacyQueryCache();
     void mediaCacheCenterIndexesAndPins();
+    /// 界面线程用的轻量枚举：不给影视条目递归统计，也不改变完整性判断。
+    void mediaCacheListEntriesCanSkipDirectorySizes();
+    /// 诊断包用的整树统计：文件数/字节/三类标记必须一次遍历算准。
+    void mediaCacheScanTreeCountsMarkers();
     void mediaCacheVideoKeyReusesAcrossWebUrl();
     void mediaCacheDuplicatePlanKeepsBestCopy();
 
@@ -1182,6 +1186,83 @@ void StorageTest::mediaCacheCenterIndexesAndPins()
     QVERIFY(MediaCache::removeCachePath(videoPath));
     QVERIFY(!QFileInfo::exists(QFileInfo(videoPath).absolutePath()));
     QVERIFY(MediaCache::listEntries().isEmpty());
+}
+
+/// @brief 界面线程用的轻量枚举：影视条目跳过分片目录递归，完整性与体积分开。
+/// @note 目录体积在后台线程补算后回填，枚举阶段必须是 0；bodyBytes/partial
+///       等判断仍要准确，否则缓存中心会把未完成条目显示成完整。
+void StorageTest::mediaCacheListEntriesCanSkipDirectorySizes()
+{
+    MediaItem video = makeVideo(QStringLiteral("跳过目录统计"));
+    const QString body = MediaCache::filePathForItem(video);
+    const QString directory = QFileInfo(body).absolutePath();
+    QVERIFY(QDir().mkpath(directory));
+    {
+        QFile file(body);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.write(QByteArray(256, 'v')) == 256);
+    }
+    {
+        // 模拟 HLS 分片：位于条目目录内、正文之外，只应计入目录占用。
+        QFile segment(directory + QStringLiteral("/seg-0.ts"));
+        QVERIFY(segment.open(QIODevice::WriteOnly));
+        QVERIFY(segment.write(QByteArray(512, 's')) == 512);
+    }
+    QVERIFY(MediaCache::writePartialIdentity(body, MediaCache::cacheIdentity(video)));
+
+    const QVector<MediaCache::Entry> fast = MediaCache::listEntries(false);
+    QCOMPARE(fast.size(), 1);
+    QCOMPARE(fast.first().bytes, qint64(0));
+    QCOMPARE(fast.first().bodyBytes, qint64(256));
+    QVERIFY(fast.first().partial);
+    QVERIFY(!fast.first().complete);
+
+    const QVector<MediaCache::Entry> full = MediaCache::listEntries();
+    QCOMPARE(full.size(), 1);
+    // 目录占用包含正文、分片和未完成标记，统一以 directoryBytes 为准。
+    QCOMPARE(full.first().bytes, MediaCache::directoryBytes(directory));
+    QVERIFY(full.first().bytes >= qint64(256 + 512));
+    QCOMPARE(full.first().bodyBytes, qint64(256));
+    QVERIFY(full.first().partial);
+
+    QVERIFY(MediaCache::removeForItem(video));
+    QVERIFY(!QDir(directory).exists());
+}
+
+/// @brief 诊断包的整树统计：文件数、字节量与三类标记必须一次遍历对齐。
+void StorageTest::mediaCacheScanTreeCountsMarkers()
+{
+    const QString directory = MediaCache::rootDir() + QStringLiteral("/scan-tree-probe");
+    QVERIFY(QDir().mkpath(directory));
+    struct Probe
+    {
+        const char *name;
+        int bytes;
+    };
+    const Probe probes[] = {{"body", 10}, {"meta.json", 20},
+                            {"meta.partial.json", 30}, {"track.resume.json", 40}};
+    qint64 expectedBytes = 0;
+    for (const Probe &probe : probes) {
+        QFile file(directory + QLatin1Char('/') + QLatin1String(probe.name));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.write(QByteArray(probe.bytes, 'q')) == probe.bytes);
+        expectedBytes += probe.bytes;
+    }
+
+    const MediaCache::TreeStats stats = MediaCache::scanTree(directory);
+    QCOMPARE(stats.files, 4);
+    QCOMPARE(stats.totalBytes, expectedBytes);
+    QCOMPARE(stats.completeMarkers, 1);
+    QCOMPARE(stats.partialMarkers, 1);
+    QCOMPARE(stats.resumeMarkers, 1);
+
+    // 不存在的根目录必须返回全 0，而不是抛出或统计到别处。
+    const MediaCache::TreeStats missing =
+        MediaCache::scanTree(directory + QStringLiteral("/missing"));
+    QCOMPARE(missing.files, 0);
+    QCOMPARE(missing.totalBytes, qint64(0));
+
+    QVERIFY(QDir(directory).removeRecursively());
 }
 
 /// @brief 同一集换播放页/线路后仍必须落到同一个缓存目录。

@@ -24,6 +24,12 @@ class DiagnosticsDialog : public QDialog
 public:
     explicit DiagnosticsDialog(PlaybackController *player, QWidget *parent = nullptr);
 
+private slots:
+    /// 后台统计完缓存树后继续导出：统计不能放在界面线程，分片缓存上万文件
+    /// 会把整个窗口冻住。
+    void onTreeStatsReady(qint64 totalBytes, int files, int completeMarkers,
+                          int partialMarkers, int resumeMarkers);
+
 private:
     void buildUi();
     void reloadLog();
@@ -39,7 +45,7 @@ private:
     QJsonObject buildSummary() const;
     QJsonObject buildSettingsSnapshot() const;
     QJsonObject buildPlaybackSnapshot() const;
-    QJsonObject buildCacheSnapshot() const;
+    QJsonObject buildCacheSnapshot(const QJsonObject &treeStats) const;
 
     PlaybackController *m_player = nullptr;
     /// 本次进程正在写入的日志；与下拉框选中的历史日志区分，决定是否跟随。
@@ -48,6 +54,9 @@ private:
     bool m_liveSelected = true;
     qint64 m_offset = 0;
     QStringList m_lines;
+    /// 导出进行中：统计与压缩是两段异步，重复点击必须被忽略。
+    bool m_exporting = false;
+    QString m_exportTarget;
 
     QPlainTextEdit *m_view = nullptr;
     QComboBox *m_logChoice = nullptr;

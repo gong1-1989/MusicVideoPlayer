@@ -38,7 +38,10 @@ QUrl StreamProxy::lastPlaybackAudioPlaylist() const
     return m_lastPlaybackAudioPlaylist;
 }
 
-/// @brief 释放指定路径的磁盘缓存占用（删除缓存文件并移除元数据）。
+/// @brief 释放指定路径在缓存表里的占用（停止句柄并移除条目），不删除磁盘文件。
+/// @note 缓存正文归 MediaCache 管：播放结束后仍要能直接离线播放，所以这里
+///       只清内存条目与句柄；删文件必须走 MediaCache::removeForItem/removeCachePath。
+///       旧注释写的“删除缓存文件并移除元数据”与实现相反，已按实际行为改写。
 void StreamProxy::releaseCacheFile(const QString &path)
 {
     if (path.isEmpty())

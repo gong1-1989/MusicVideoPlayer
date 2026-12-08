@@ -65,6 +65,7 @@ QString moduleForCategory(const QString &category)
         {QStringLiteral("mvp.cache.hls.coordinator"), QStringLiteral("HLS 缓存调度")},
         {QStringLiteral("mvp.hls.playlist"), QStringLiteral("HLS 列表")},
         {QStringLiteral("mvp.cache"), QStringLiteral("缓存")},
+        {QStringLiteral("mvp.cache.io"), QStringLiteral("缓存后台 I/O")},
         {QStringLiteral("mvp.cache.media"), QStringLiteral("播放缓存")},
         {QStringLiteral("mvp.cache.lyrics"), QStringLiteral("歌词缓存")},
         {QStringLiteral("mvp.cache.manifest"), QStringLiteral("缓存清单")},

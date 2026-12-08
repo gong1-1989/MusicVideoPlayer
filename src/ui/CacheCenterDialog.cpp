@@ -2,8 +2,10 @@
 /// @brief 缓存与内容页：只读扫描 media-cache，提供多选清理、校验、置顶与转下载。
 #include "ui/CacheCenterDialog.h"
 
+#include "cache/CacheIoService.h"
 #include "ui/DownloadController.h"
 #include "ui/ThemeManager.h"
+#include "util/ByteFormat.h"
 #include "util/Logging.h"
 
 #include <QAction>
@@ -114,6 +116,10 @@ CacheCenterWidget::CacheCenterWidget(DownloadController *downloads, QWidget *par
     connect(m_table, &QTableWidget::customContextMenuRequested, this,
             &CacheCenterWidget::showContextMenu);
 
+    // 目录体积统一由后台线程统计后回填；信号跨线程到达，界面只负责重排。
+    connect(CacheIoService::instance(), &CacheIoService::directorySizesReady, this,
+            &CacheCenterWidget::applyDirectorySizes);
+
     refresh();
 }
 
@@ -192,13 +198,36 @@ void CacheCenterWidget::showEvent(QShowEvent *event)
 }
 
 /// @brief 重新扫描缓存并保留当前选中路径，避免刷新后选择跳走。
+/// @note 只在这里清掉体积缓存：用户主动刷新时目录可能已变化（新分片、删集），
+///       必须重新统计；后台体积回填走 rebuildRows()，不会再触发新一轮扫描。
 void CacheCenterWidget::refresh()
+{
+    m_directorySizes.clear();
+    rebuildRows();
+}
+
+/// @brief 用当前快照重建表格；影视目录体积缺失时同步请求后台补算。
+/// @note 枚举阶段只读旁车元数据、不做递归 stat：分片目录上千个文件时，
+///       递归统计是打开缓存中心的主要卡顿来源。
+void CacheCenterWidget::rebuildRows()
 {
     QStringList selectedPaths;
     for (int row : selectedRows())
         selectedPaths.append(m_entries.at(row).bodyPath);
 
-    m_entries = MediaCache::listEntries();
+    m_entries = MediaCache::listEntries(false);
+    QStringList sizePending;
+    for (int row = 0; row < m_entries.size(); ++row) {
+        MediaCache::Entry &entry = m_entries[row];
+        if (entry.type != MediaType::Video)
+            continue;
+        const QString directory = QFileInfo(entry.bodyPath).absolutePath();
+        const auto it = m_directorySizes.constFind(directory);
+        if (it != m_directorySizes.constEnd())
+            entry.bytes = it.value();
+        else
+            sizePending.append(directory);
+    }
     m_table->setRowCount(m_entries.size());
 
     qint64 totalBytes = 0;
@@ -270,6 +299,8 @@ void CacheCenterWidget::refresh()
                           .arg(damaged)
                           .arg(pinned)
                           .arg(active);
+    if (!sizePending.isEmpty())
+        summary += tr(" 影视目录占用正在后台统计，稍后自动刷新。");
     if (ignored > 0)
         summary += tr(" 另有 %1 个目录不是可识别缓存，未计入。").arg(ignored);
     m_summary->setText(summary);
@@ -277,8 +308,23 @@ void CacheCenterWidget::refresh()
     if (m_entries.isEmpty())
         setStatus(tr("缓存目录为空：%1").arg(QDir::toNativeSeparators(MediaCache::rootDir())));
 
+    if (!sizePending.isEmpty())
+        CacheIoService::instance()->scanDirectorySizes(sizePending);
+
     updateButtons();
     emit entriesChanged(m_entries.size());
+}
+
+/// @brief 后台统计回来的影视目录体积；合并进缓存后重排表格。
+/// @note 同一批可能分多次到达（例如两次刷新各请求了一批）；后到的不覆盖先到，
+///       但同一目录以最新结果为准，避免陈旧体积固化成死值。
+void CacheCenterWidget::applyDirectorySizes(const QHash<QString, qint64> &sizes)
+{
+    if (sizes.isEmpty() || !isVisible())
+        return;
+    for (auto it = sizes.cbegin(); it != sizes.cend(); ++it)
+        m_directorySizes.insert(it.key(), it.value());
+    rebuildRows();
 }
 
 QVector<int> CacheCenterWidget::selectedRows() const
@@ -558,18 +604,10 @@ QString CacheCenterWidget::statusText(const MediaCache::Entry &entry)
     return status;
 }
 
+/// @brief 表格里的体积文字；统一走 ByteFormat，避免与更新页口径不一致。
 QString CacheCenterWidget::formatBytes(qint64 bytes)
 {
-    constexpr qint64 kb = 1024;
-    constexpr qint64 mb = kb * 1024;
-    constexpr qint64 gb = mb * 1024;
-    if (bytes >= gb)
-        return QStringLiteral("%1 GB").arg(QString::number(double(bytes) / gb, 'f', 2));
-    if (bytes >= mb)
-        return QStringLiteral("%1 MB").arg(QString::number(double(bytes) / mb, 'f', 1));
-    if (bytes >= kb)
-        return QStringLiteral("%1 KB").arg(QString::number(double(bytes) / kb, 'f', 1));
-    return tr("%1 B").arg(bytes);
+    return ByteFormat::formatBytes(bytes);
 }
 
 QString CacheCenterWidget::formatTime(qint64 ms)

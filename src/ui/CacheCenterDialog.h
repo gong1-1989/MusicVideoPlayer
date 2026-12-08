@@ -3,6 +3,7 @@
 
 #include "cache/MediaCache.h"
 
+#include <QHash>
 #include <QPoint>
 #include <QVector>
 #include <QWidget>
@@ -47,11 +48,15 @@ private slots:
     void removeSelected();
     void mergeDuplicates();
     void showContextMenu(const QPoint &pos);
+    /// 后台统计回来的条目目录体积；回填后只重排表格，不再触发新扫描。
+    void applyDirectorySizes(const QHash<QString, qint64> &sizes);
 
 private:
     QVector<int> selectedRows() const;
     bool allSelectedPinned() const;
     void setStatus(const QString &text, bool warning = false);
+    /// 用现有 m_directorySizes 重建表格；refresh() 会先清缓存再走这里。
+    void rebuildRows();
     static QString statusText(const MediaCache::Entry &entry);
     static QString formatBytes(qint64 bytes);
     static QString formatTime(qint64 ms);
@@ -65,6 +70,8 @@ private:
     QPushButton *m_remove = nullptr;
     QPushButton *m_merge = nullptr;
     QVector<MediaCache::Entry> m_entries;
+    /// 影视条目目录 -> 递归体积；由 CacheIoService 在后台线程算好后回填。
+    QHash<QString, qint64> m_directorySizes;
 };
 
 #endif // CACHECENTERDIALOG_H

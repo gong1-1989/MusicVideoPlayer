@@ -116,10 +116,34 @@ QString pinPathForFile(const QString &cachePath);
 bool isPinned(const QString &cachePath);
 bool setPinned(const QString &cachePath, bool pinned);
 
+/// 缓存目录整棵树的统计结果，供诊断包导出与界面汇总使用。
+/// @note 统计一次遍历完成，语义与旧版 DiagnosticsDialog 内联实现一致：
+///       根目录下所有文件（含隐藏）计入 files/totalBytes；按文件名后缀区分
+///       完成标记、未完成标记与续传标记。
+struct TreeStats
+{
+    qint64 totalBytes = 0;
+    int files = 0;
+    int completeMarkers = 0;
+    int partialMarkers = 0;
+    int resumeMarkers = 0;
+};
+
+/// 递归统计单个条目目录的磁盘占用（影视条目含分片与续传状态）。
+/// @note 会对整棵子树逐个 stat，影视条目有上千分片时不能在界面线程调用。
+qint64 directoryBytes(const QString &path);
+
+/// 在任意线程统计缓存根目录的 TreeStats；只读、不创建目录。
+TreeStats scanTree(const QString &root);
+
 /// 扫描 media-cache 根目录，返回当前可展示的全部条目。
 /// @note 只读扫描，不触发旧缓存迁移，不修改任何缓存文件；按最后使用/写入时间倒序。
 ///       正文缺失但旁车/未完成标记仍在的条目也会返回，便于缓存中心清理孤儿。
-QVector<Entry> listEntries();
+/// @param includeDirectorySizes 影视条目是否在扫描时递归统计目录占用。
+///        传 false 时 Entry::bytes 为 0，界面随后把目录体积交给后台线程补算，
+///        避免条目一多就整页卡在 QDirIterator 上；"完整性/占用"判断不依赖该值
+///        （那些字段用 bodyBytes/totalBytes）。
+QVector<Entry> listEntries(bool includeDirectorySizes = true);
 
 /// 缓存根目录下存在但不是可识别缓存的目录数量。
 /// @note listEntries() 只返回带 media/旁车/续传标记的目录；界面必须把这个

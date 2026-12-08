@@ -4,6 +4,7 @@
 #include "util/Logging.h"
 #include "util/MediaExtensions.h"
 
+#include "cache/CacheIoService.h"
 #include "cache/MediaCache.h"
 #include "cache/LyricsCache.h"
 #include "core/PlaybackController.h"
@@ -203,6 +204,17 @@ PlaylistController::PlaylistController(PlaybackController *player, const Playlis
     Q_ASSERT(m_ui.musicView != nullptr);
     Q_ASSERT(m_ui.videoView != nullptr);
     Q_ASSERT(m_ui.tabs != nullptr);
+
+    // 缓存删除现在跑在后台线程：成功不回界面，失败要留一条日志说明
+    // 句柄可能仍被播放器占用，否则用户只会看到“缓存没清掉”。
+    connect(CacheIoService::instance(), &CacheIoService::itemRemovalFinished, this,
+            [](const QString &displayName, bool ok) {
+                if (!ok) {
+                    MVP_LOG_WARNING(lcPlaylist)
+                        << "播放缓存多次重试删除失败，文件句柄可能仍被占用："
+                        << displayName;
+                }
+            });
 
     m_ui.musicView->setModel(m_musicModel);
     // 视频模型保持扁平：播放、自动下一集、进度保存都按真实集行号工作；
@@ -1907,26 +1919,17 @@ int PlaylistController::cleanupPreviewCaches()
 
 /// @brief 停止播放后清理条目的歌词缓存与播放缓存，文件被占用时重试。
 /// @param item 被删除的媒体条目。
-/// @param attempt 重试序号；达到 9 时共尝试 0..9 十次（约 4.5 秒）后放弃。
-void PlaylistController::removeCacheAfterPlayback(const MediaItem &item, int attempt)
+/// @note 影视条目的删除会递归清掉整集分片目录，负载重且在 Windows 上常因
+///       播放器仍持有句柄而失败；重试链交给 CacheIoService 在后台线程跑
+///       （500ms × 10 次），界面线程不再被删除和等待拖住。
+void PlaylistController::removeCacheAfterPlayback(const MediaItem &item)
 {
     // 歌词和播放缓存同属一个条目：删除列表条目后两者都没有再命中的可能。
     // 歌词正文较小、不依赖播放器句柄，先删；失败也不阻塞播放缓存重试。
     if (!LyricsCache::removeForItem(item))
         MVP_LOG_WARNING(lcPlaylist) << "歌词缓存删除失败：" << item.title;
 
-    if (MediaCache::removeForItem(item))
-        return;
-    // attempt 从 0 开始，>=9 时共尝试 0..9 十次（约 4.5 秒），避免无限重试。
-    if (attempt >= 9) {
-        MVP_LOG_WARNING(lcPlaylist) << "播放缓存删除失败，文件句柄可能仍被占用：" << item.title;
-        return;
-    }
-    // 播放器停止后底层 FFmpeg demuxer 可能还会短暂持有文件句柄；
-    // 500ms 一次、最多 5 秒，足够覆盖正常的释放时间。
-    QTimer::singleShot(500, this, [this, item, attempt] {
-        removeCacheAfterPlayback(item, attempt + 1);
-    });
+    CacheIoService::instance()->removeItemWithRetry(item, 10, 500);
 }
 
 /// @brief 批量删除选中条目：先释放播放器与缓存句柄，从后往前删，

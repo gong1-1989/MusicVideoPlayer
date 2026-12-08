@@ -6,6 +6,7 @@
 #include "net/HttpClient.h"
 #include "storage/StoragePaths.h"
 #include "update/UpdateManifest.h"
+#include "util/ByteFormat.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -23,16 +24,8 @@ namespace {
 constexpr qint64 kDiskMarginBytes = 64LL * 1024 * 1024;
 constexpr int kReadChunkBytes = 256 * 1024;
 
-QString formatBytes(qint64 bytes)
-{
-    if (bytes < 1024)
-        return QStringLiteral("%1 B").arg(bytes);
-    if (bytes < 1024LL * 1024)
-        return QStringLiteral("%1 KB").arg(bytes / 1024.0, 0, 'f', 1);
-    if (bytes < 1024LL * 1024 * 1024)
-        return QStringLiteral("%1 MB").arg(bytes / (1024.0 * 1024.0), 0, 'f', 1);
-    return QStringLiteral("%1 GB").arg(bytes / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2);
-}
+// 磁盘容量提示里的字节口径统一走 ByteFormat，避免下载器与设置页小数位不同。
+using ByteFormat::formatBytes;
 
 /// 解析 206 的 Content-Range：bytes 100-199/200。
 /// total 可能是 *，此时返回 -1；只要 start 对得上就允许继续。

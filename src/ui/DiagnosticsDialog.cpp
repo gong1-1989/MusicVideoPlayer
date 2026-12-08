@@ -2,6 +2,7 @@
 /// @brief 播放与日志诊断面板实现。
 #include "ui/DiagnosticsDialog.h"
 
+#include "cache/CacheIoService.h"
 #include "cache/MediaCache.h"
 #include "core/PlaybackController.h"
 #include "net/HttpClient.h"
@@ -19,7 +20,6 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
-#include <QDirIterator>
 #include <QFileInfo>
 #include <QFont>
 #include <QFontDatabase>
@@ -94,6 +94,11 @@ DiagnosticsDialog::DiagnosticsDialog(PlaybackController *player, QWidget *parent
     m_timer->setInterval(600);
     connect(m_timer, &QTimer::timeout, this, &DiagnosticsDialog::followLog);
     m_timer->start();
+
+    // 缓存树统计在后台线程完成后回本对象；连接带 this 作上下文，
+    // 面板关闭时自动断开，迟到的统计不会再写文件。
+    connect(CacheIoService::instance(), &CacheIoService::treeStatsReady, this,
+            &DiagnosticsDialog::onTreeStatsReady);
 }
 
 void DiagnosticsDialog::buildUi()
@@ -400,8 +405,13 @@ void DiagnosticsDialog::openLogDirectory()
     QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(m_logPath).absolutePath()));
 }
 
+/// @brief 导出诊断包：先把缓存树统计交给后台线程，再回到界面线程压缩落盘。
+/// @note 缓存根在 HLS 播放后可能有上万分片，QDirIterator 在界面线程跑会整窗
+///       冻结；这里只把"统计"异步化，压缩阶段仍同步（导出本来就有等待提示）。
 void DiagnosticsDialog::exportPackage()
 {
+    if (m_exporting)
+        return;
     Logging::flush();
 
     const QString outputDir = StoragePaths::dataFile(QStringLiteral("diagnostics"));
@@ -411,17 +421,42 @@ void DiagnosticsDialog::exportPackage()
         return;
     }
 
-    const QString target = QDir(outputDir).filePath(
+    m_exportTarget = QDir(outputDir).filePath(
         QStringLiteral("diagnostics-%1.zip")
             .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"))));
+    m_exporting = true;
+    updateStatus(tr("正在统计缓存目录并打包诊断信息…"));
+    CacheIoService::instance()->scanTree(MediaCache::rootDir());
+}
+
+/// @brief 缓存树统计完成：补齐快照并执行真正的打包。
+void DiagnosticsDialog::onTreeStatsReady(qint64 totalBytes, int files, int completeMarkers,
+                                         int partialMarkers, int resumeMarkers)
+{
+    // 用户可能在统计期间关掉面板；此时不再继续写文件。
+    if (!m_exporting || m_exportTarget.isEmpty())
+        return;
+
+    QJsonObject cacheStats;
+    cacheStats.insert(QStringLiteral("totalBytes"), static_cast<double>(totalBytes));
+    cacheStats.insert(QStringLiteral("files"), files);
+    cacheStats.insert(QStringLiteral("completeMarkers"), completeMarkers);
+    cacheStats.insert(QStringLiteral("partialMarkers"), partialMarkers);
+    cacheStats.insert(QStringLiteral("resumeMarkers"), resumeMarkers);
+
+    const QString target = m_exportTarget;
+    m_exporting = false;
+    m_exportTarget.clear();
 
     QString error;
     if (!exportDiagnosticPackage(target, m_logPath.isEmpty()
                                                 ? QString()
                                                 : QFileInfo(m_logPath).absolutePath(),
                                  crashDirectories(), buildSummary(), buildSettingsSnapshot(),
-                                 buildPlaybackSnapshot(), buildCacheSnapshot(), &error)) {
+                                 buildPlaybackSnapshot(), buildCacheSnapshot(cacheStats),
+                                 &error)) {
         MVP_LOG_ERROR(lcApp) << "诊断包导出失败" << error;
+        updateStatus(tr("诊断包导出失败：%1").arg(error));
         QMessageBox::warning(this, tr("导出失败"), error);
         return;
     }
@@ -433,7 +468,7 @@ void DiagnosticsDialog::exportPackage()
     auto *openFolder = box.addButton(tr("打开所在文件夹"), QMessageBox::ActionRole);
     box.exec();
     if (box.clickedButton() == openFolder)
-        QDesktopServices::openUrl(QUrl::fromLocalFile(outputDir));
+        QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(target).absolutePath()));
 }
 
 QJsonObject DiagnosticsDialog::buildSummary() const
@@ -550,7 +585,9 @@ QJsonObject DiagnosticsDialog::buildPlaybackSnapshot() const
     return object;
 }
 
-QJsonObject DiagnosticsDialog::buildCacheSnapshot() const
+/// @brief 组装缓存快照：目录树统计来自后台线程，这里只补根目录级信息。
+/// @param treeStats 由 CacheIoService 计算的总字节/文件数与各类标记数量。
+QJsonObject DiagnosticsDialog::buildCacheSnapshot(const QJsonObject &treeStats) const
 {
     QJsonObject object;
     const QString root = MediaCache::rootDir();
@@ -559,31 +596,11 @@ QJsonObject DiagnosticsDialog::buildCacheSnapshot() const
     object.insert(QStringLiteral("exists"), directory.exists());
     object.insert(QStringLiteral("topLevelEntries"),
                   static_cast<int>(directory.entryList(QDir::AllEntries | QDir::NoDotAndDotDot).size()));
-
-    qint64 totalBytes = 0;
-    int files = 0;
-    int completeMarkers = 0;
-    int partialMarkers = 0;
-    int resumeMarkers = 0;
-    QDirIterator it(root, QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot,
-                    QDirIterator::Subdirectories);
-    while (it.hasNext()) {
-        it.next();
-        const QFileInfo info = it.fileInfo();
-        totalBytes += info.size();
-        ++files;
-        const QString name = info.fileName();
-        if (name.endsWith(QStringLiteral(".partial.json")))
-            ++partialMarkers;
-        else if (name.endsWith(QStringLiteral(".resume.json")))
-            ++resumeMarkers;
-        else if (name.endsWith(QStringLiteral(".json")))
-            ++completeMarkers;
+    for (const QString &key : {QStringLiteral("files"), QStringLiteral("totalBytes"),
+                               QStringLiteral("completeMarkers"),
+                               QStringLiteral("partialMarkers"),
+                               QStringLiteral("resumeMarkers")}) {
+        object.insert(key, treeStats.value(key));
     }
-    object.insert(QStringLiteral("files"), files);
-    object.insert(QStringLiteral("totalBytes"), static_cast<double>(totalBytes));
-    object.insert(QStringLiteral("completeMarkers"), completeMarkers);
-    object.insert(QStringLiteral("partialMarkers"), partialMarkers);
-    object.insert(QStringLiteral("resumeMarkers"), resumeMarkers);
     return object;
 }

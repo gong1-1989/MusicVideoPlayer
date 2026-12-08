@@ -80,6 +80,8 @@ qt_add_library(mvp_core STATIC
     src/util/ScreenWakeGuard.cpp
     src/util/TimeFormat.h
     src/util/TimeFormat.cpp
+    src/util/ByteFormat.h
+    src/util/ByteFormat.cpp
     src/util/TransferRate.h
     src/util/TransferRate.cpp
     src/net/HttpClient.h
@@ -138,6 +140,8 @@ qt_add_library(mvp_core STATIC
     src/download/MediaRemux.cpp
     src/cache/MediaCache.h
     src/cache/MediaCache.cpp
+    src/cache/CacheIoService.h
+    src/cache/CacheIoService.cpp
     src/cache/LyricsCache.h
     src/cache/LyricsCache.cpp
     src/cache/HlsCacheBuilder.h

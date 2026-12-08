@@ -38,3 +38,4 @@ src/util/PageMediaExtractor.cpp | 网页媒体地址纯提取
 src/util/PlaylistSniffer.cpp | 播放列表纯嗅探
 src/util/TimeFormat.cpp | 时间纯格式化
 src/util/TransferRate.cpp | 速率纯格式化
+src/util/ByteFormat.cpp | 字节纯格式化
