@@ -23,6 +23,7 @@ namespace {
 // QSettings 键名集中在这里，避免界面层散落字符串。历史键名只在迁移/兼容
 // 函数中读取，不再作为新写入目标。
 const char kTheme[] = "ui/theme";
+const char kVisualTheme[] = "ui/visualTheme";
 const char kFontSizePx[] = "ui/fontSizePx";
 const char kLegacyFontPercent[] = "ui/fontPercent";
 const char kWindowPreset[] = "ui/windowPreset";
@@ -216,6 +217,31 @@ void setUiFontSizePx(int pixels)
 {
     settings().setValue(QLatin1String(kFontSizePx),
                         qBound(kMinFontSizePx, pixels, kMaxFontSizePx));
+}
+
+/// @brief 读取舞台配色序号。
+/// @return 0..3；缺键或越界（手工改配置、旧版残留）一律回落到 0 号色表。
+int visualTheme()
+{
+    return qBound(0, settings().value(QLatin1String(kVisualTheme), 0).toInt(), 3);
+}
+
+void setVisualTheme(int index)
+{
+    settings().setValue(QLatin1String(kVisualTheme), qBound(0, index, 3));
+}
+
+/// @brief 舞台配色显示名。
+/// @note 名字放在这里而不是动感视图里，是因为设置页与单元测试都不编译绘制层；
+///       色表数量变化时必须同步更新（MusicVisualWidget.cpp 里有同数断言）。
+QStringList visualThemeNames()
+{
+    return QStringList{
+        QStringLiteral("夜潮青紫"),
+        QStringLiteral("夜樱粉霓"),
+        QStringLiteral("深海薄荷"),
+        QStringLiteral("暮金琥珀"),
+    };
 }
 
 QString windowPresetId()

@@ -57,6 +57,7 @@ private:
     bool m_parserDirty = false;
 
     QComboBox *m_theme = nullptr;
+    QComboBox *m_stageTheme = nullptr;
     QComboBox *m_fontSize = nullptr;
     QComboBox *m_windowSize = nullptr;
     QComboBox *m_searchLimit = nullptr;

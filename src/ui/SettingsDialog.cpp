@@ -213,6 +213,7 @@ void SettingsDialog::createWindowsIntegrationCard()
 void SettingsDialog::bindUi()
 {
     m_theme = ui->combo_theme;
+    m_stageTheme = ui->combo_stageTheme;
     m_fontSize = ui->combo_fontSize;
     m_windowSize = ui->combo_windowSize;
     m_searchLimit = ui->combo_searchLimit;
@@ -238,6 +239,14 @@ void SettingsDialog::bindUi()
         m_fontSize->addItem(tr("%1 px").arg(pixels), pixels);
     m_fontSize->setToolTip(
         tr("真实像素字号，默认 13 px；列表、设置页和音乐动感视图都会一起调整。"));
+
+    // 舞台主题：只换动感视图的配色表，不改构图；表项顺序就是色表序号。
+    m_stageTheme->clear();
+    const QStringList stageNames = AppSettings::visualThemeNames();
+    for (int i = 0; i < stageNames.size(); ++i)
+        m_stageTheme->addItem(stageNames.at(i), i);
+    m_stageTheme->setToolTip(
+        tr("音乐动感视图的配色（光晕核心那套舞台），与界面主题互不影响。"));
 
     // ---------------------------------------------------------- 窗口
     int presetCount = 0;
@@ -342,6 +351,10 @@ void SettingsDialog::loadValues()
         fontIndex = m_fontSize->count() - 1;
     }
     m_fontSize->setCurrentIndex(fontIndex);
+
+    // 舞台主题：找不到对应项时说明配置里存了越界值，回落到第 0 套。
+    const int stageIndex = m_stageTheme->findData(AppSettings::visualTheme());
+    m_stageTheme->setCurrentIndex(stageIndex >= 0 ? stageIndex : 0);
 
     const int windowIndex = m_windowSize->findData(AppSettings::windowPresetId());
     if (windowIndex >= 0)
@@ -532,6 +545,7 @@ void SettingsDialog::accept()
 
     AppSettings::setThemeId(m_theme->currentData().toString());
     AppSettings::setUiFontSizePx(m_fontSize->currentData().toInt());
+    AppSettings::setVisualTheme(m_stageTheme->currentData().toInt());
     AppSettings::setWindowPresetId(m_windowSize->currentData().toString());
     AppSettings::setSearchLimit(m_searchLimit->currentData().toInt());
     AppSettings::setDownloadLimitMb(m_downloadLimit->currentData().toInt());
@@ -555,6 +569,7 @@ void SettingsDialog::accept()
         AppShortcuts::storeBindings(m_shortcutWidget->bindings());
 
     MVP_LOG_INFO(lcSettings) << "系统设置已保存：主题" << m_theme->currentData().toString()
+                       << "舞台" << m_stageTheme->currentData().toInt()
                        << "字号" << m_fontSize->currentData().toInt() << "px"
                        << "窗口" << m_windowSize->currentData().toString()
                        << "单源条数" << m_searchLimit->currentData().toInt()

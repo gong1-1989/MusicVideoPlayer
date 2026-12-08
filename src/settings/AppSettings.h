@@ -20,6 +20,11 @@ void setThemeId(const QString &id);
 /// 11/12/13px 按相对差值同步调整，音乐动感视图也直接读取它。
 int uiFontSizePx();
 void setUiFontSizePx(int pixels);
+/// 音乐动感视图的舞台配色序号（0..3）；与界面主题（ui/theme）互不影响。
+int visualTheme();
+void setVisualTheme(int index);
+/// 舞台配色显示名，顺序与 MusicVisualWidget 里的色表一一对应。
+QStringList visualThemeNames();
 
 // ---------------------------------------------------------------- 窗口
 QString windowPresetId();          ///< WindowPreset 的 id，含 "last"

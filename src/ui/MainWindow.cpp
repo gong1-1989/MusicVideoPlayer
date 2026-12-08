@@ -413,6 +413,8 @@ MainWindow::MainWindow(QWidget *parent)
     m_musicVisual->setAccentColor(ThemeManager::instance().current().accentColor);
     m_musicVisual->setLightTheme(
         ThemeManager::instance().current().fadeColor.lightness() >= 128);
+    // 舞台配色是独立配置项：启动时从设置推入，设置页保存后再推一次。
+    m_musicVisual->setVisualTheme(AppSettings::visualTheme());
     connect(m_player, &PlaybackController::currentItemChanged, this,
             [this](const MediaItem &item, int) {
                 const bool music = item.isValid() && item.type == MediaType::Music;
@@ -521,6 +523,7 @@ MainWindow::MainWindow(QWidget *parent)
                     m_musicVisual->setLightTheme(theme.fadeColor.lightness() >= 128);
                     m_musicVisual->setAccentColor(theme.accentColor);
                     m_musicVisual->setUiFontPx(AppSettings::uiFontSizePx());
+                    m_musicVisual->setVisualTheme(AppSettings::visualTheme());
                 }
                 updateShortcutTooltips();
             });
@@ -536,6 +539,12 @@ MainWindow::MainWindow(QWidget *parent)
         m_panels->applyVisibility();
         m_lyrics->refreshHighlight();
         rebuildShortcuts();
+        // 舞台配色与界面字号可能只改了其一：界面主题没变时不会触发
+        // themeChanged，这里必须主动再推一次，否则要重启才生效。
+        if (m_musicVisual != nullptr) {
+            m_musicVisual->setVisualTheme(AppSettings::visualTheme());
+            m_musicVisual->setUiFontPx(AppSettings::uiFontSizePx());
+        }
         // 阻止熄屏开关可能在设置页被关掉，必须立即撤销当前系统请求。
         updateScreenWakeState();
         // 下载设置里的“同时下载数量”可能刚被改成固定路数或智能推荐；
