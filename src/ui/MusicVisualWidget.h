@@ -54,9 +54,6 @@ protected:
 
 private:
     void updateCaptureState();
-    QColor spectrumColor(int bandIndex) const;
-    /// 频谱柱专用配色：跟封面/主题强调色走双色渐变，避免 46 根柱铺满五段彩虹。
-    QColor spectrumBarColor(int bandIndex) const;
     void drawBackground(QPainter &painter, const QRectF &rect);
     void drawSpectrum(QPainter &painter, const QRectF &rect);
     void drawTrackInfo(QPainter &painter, const QRectF &rect, int basePx);

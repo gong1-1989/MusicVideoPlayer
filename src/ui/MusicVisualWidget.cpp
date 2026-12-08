@@ -51,17 +51,16 @@ QColor mixColors(const QColor &from, const QColor &to, qreal progress)
                             from.blueF() + (to.blueF() - from.blueF()) * p);
 }
 
-/// 低频暖粉 -> 橙 -> 紫 -> 蓝 -> 高频薄荷青；比单一主题色更能表现频段层次。
-QColor spectrumPaletteColor(qreal progress)
+/// 频谱点阵取色：从冷青经紫到暖粉，整排点自左向右走这条色路。
+/// 只做两段线性插值，不依赖调色板停靠表，改色时只需动三个端点。
+QColor spectrumDotColor(qreal progress)
 {
-    static const QColor stops[] = {
-        QColor(255, 94, 158), QColor(255, 150, 92), QColor(173, 110, 255),
-        QColor(80, 170, 255), QColor(55, 235, 205)
-    };
-    const int segmentCount = 4; // stops 有 5 个颜色，形成 4 段插值
-    const qreal value = qBound(0.0, progress, 1.0) * segmentCount;
-    const int index = qMin(segmentCount - 1, int(value));
-    return mixColors(stops[index], stops[index + 1], value - index);
+    const QColor cyan(120, 242, 255);
+    const QColor violet(150, 120, 255);
+    const QColor pink(255, 125, 190);
+    const qreal p = qBound(0.0, progress, 1.0);
+    return p < 0.5 ? mixColors(cyan, violet, p * 2.0)
+                   : mixColors(violet, pink, (p - 0.5) * 2.0);
 }
 
 /// @brief 生成来源徽标文本：直链/源 id/网络/本地。
@@ -394,30 +393,6 @@ void MusicVisualWidget::setAudioSpectrum(const QVector<float> &levels)
     // 正常播放时 33ms 定时器已在重绘，这里不额外 update()，避免双倍刷新。
 }
 
-/// @brief 按频段下标从调色板取色。
-/// @param bandIndex 0..kBandCount-1。
-QColor MusicVisualWidget::spectrumColor(int bandIndex) const
-{
-    const qreal progress =
-        bandIndex <= 0 ? 0.0 : qBound(0.0, qreal(bandIndex) / (kBandCount - 1), 1.0);
-    return spectrumPaletteColor(progress);
-}
-
-/// @brief 频谱柱专用配色：跟封面/主题强调色走三锚点渐变。
-/// @note 低频偏暖粉、中频偏靛紫、高频偏冷青；比五段彩虹更克制，
-///       同时保留蓝色/粉色主题下与唱片光晕一致的色调。
-QColor MusicVisualWidget::spectrumBarColor(int bandIndex) const
-{
-    const qreal progress =
-        bandIndex <= 0 ? 0.0 : qBound(0.0, qreal(bandIndex) / (kBandCount - 1), 1.0);
-    const QColor low = mixColors(m_accent, QColor(255, 116, 184), 0.42);
-    const QColor mid = mixColors(m_accent, QColor(126, 112, 255), 0.50);
-    const QColor high = mixColors(m_accent, QColor(57, 232, 208), 0.62);
-    if (progress < 0.5)
-        return mixColors(low, mid, progress * 2.0);
-    return mixColors(mid, high, (progress - 0.5) * 2.0);
-}
-
 /// @brief 跟随父控件尺寸变化并保持在父控件最上层。
 bool MusicVisualWidget::eventFilter(QObject *watched, QEvent *event)
 {
@@ -428,46 +403,93 @@ bool MusicVisualWidget::eventFilter(QObject *watched, QEvent *event)
     return QWidget::eventFilter(watched, event);
 }
 
-/// @brief 绘制极光背景与底部渐层。
-/// @note 有真实频谱时，暖/冷光晕取低频/高频颜色，让背景随音乐变化。
-///       深色主题是深底浅光，明亮主题改用浅底淡光并压住饱和度。
+/// @brief 绘制“光晕核心”舞台：竖向渐变底、细网格、多色标核心光、气层描边与虹彩弧。
+/// @note 全部由渐变 + 描边 + 路径构成，不依赖模糊核、shader 或位图遮罩，
+///       因此在任何平台、任何缩放比例下都能 1:1 复现同一张画面。
 void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
 {
-    const QColor base = m_lightTheme ? QColor(250, 249, 255) : QColor(7, 9, 22);
-    painter.fillRect(rect, base);
+    const bool light = m_lightTheme;
 
-    // 两团缓慢漂移的光晕，形成“极光在流动”的观感；真实频谱可用时，
-    // 低频暖色和高频冷色会跟随音乐变化，避免整块背景只有一种蓝紫。
-    const bool live = m_audioSpectrum.size() == kBandCount && m_audioSpectrumAge <= 300;
-    const QColor warmColor = live ? spectrumColor(4).lighter(112) : QColor(255, 92, 168);
-    const QColor coolColor = live ? spectrumColor(38).lighter(112) : QColor(42, 210, 255);
-    const qreal driftX = qSin(m_phase * 0.62) * rect.width() * 0.10;
-    const qreal driftY = qCos(m_phase * 0.47) * rect.height() * 0.08;
-    const int warmAlpha = m_lightTheme ? 64 : 128;
-    const int coolAlpha = m_lightTheme ? 58 : 112;
+    // 竖向三段渐变打底：上浅下深，避免整块纯色显得平。
+    QLinearGradient bg(rect.topLeft(), rect.bottomLeft());
+    if (light) {
+        bg.setColorAt(0.0, QColor(250, 249, 255));
+        bg.setColorAt(0.55, QColor(244, 241, 255));
+        bg.setColorAt(1.0, QColor(233, 228, 250));
+    } else {
+        bg.setColorAt(0.0, QColor(6, 7, 16));
+        bg.setColorAt(0.50, QColor(10, 10, 26));
+        bg.setColorAt(1.0, QColor(4, 5, 12));
+    }
+    painter.fillRect(rect, bg);
 
-    QRadialGradient warm(rect.center() + QPointF(-rect.width() * 0.22 + driftX,
-                                                 -rect.height() * 0.16 + driftY),
-                         qMax(rect.width(), rect.height()) * 0.62);
-    warm.setColorAt(0.0, withAlpha(warmColor, warmAlpha));
-    warm.setColorAt(0.45, withAlpha(warmColor.darker(m_lightTheme ? 115 : 150),
-                                    m_lightTheme ? 26 : 58));
-    warm.setColorAt(1.0, QColor(0, 0, 0, 0));
-    painter.fillRect(rect, warm);
+    // 4% alpha 的细网格：给画面一点“技术底纹”，密但不抢光。
+    const qreal gridStep = qMax(28.0, rect.width() / 26.0);
+    painter.setPen(QPen(light ? withAlpha(QColor(120, 110, 200), 16)
+                              : QColor(120, 180, 255, 10),
+                        1.0));
+    for (qreal x = rect.left(); x < rect.right(); x += gridStep)
+        painter.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()));
+    for (qreal y = rect.top(); y < rect.bottom(); y += gridStep)
+        painter.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y));
 
-    QRadialGradient cool(rect.center() + QPointF(rect.width() * 0.24 + driftY,
-                                                 rect.height() * 0.10 + driftX),
-                         qMax(rect.width(), rect.height()) * 0.66);
-    cool.setColorAt(0.0, withAlpha(coolColor, coolAlpha));
-    cool.setColorAt(0.48, withAlpha(coolColor.darker(m_lightTheme ? 115 : 160),
-                                    m_lightTheme ? 24 : 54));
-    cool.setColorAt(1.0, QColor(0, 0, 0, 0));
-    painter.fillRect(rect, cool);
+    // 核心光：一个多色标径向渐变。渐变本身就是柔边，不需要事后模糊；
+    // 白心 → 青 → 紫 → 粉 → 全透明，是这套视觉的主光源。
+    const QPointF core(rect.left() + rect.width() * 0.260, rect.top() + rect.height() * 0.420);
+    const qreal glowRadius = rect.height() * 0.520;
+    if (glowRadius > 4.0) {
+        QRadialGradient glow(core, glowRadius);
+        if (light) {
+            glow.setColorAt(0.00, QColor(255, 255, 255, 190));
+            glow.setColorAt(0.10, withAlpha(QColor(150, 226, 255), 150));
+            glow.setColorAt(0.30, withAlpha(QColor(120, 160, 255), 100));
+            glow.setColorAt(0.55, withAlpha(QColor(170, 130, 255), 62));
+            glow.setColorAt(0.78, withAlpha(QColor(255, 130, 200), 30));
+            glow.setColorAt(1.00, withAlpha(QColor(255, 130, 200), 0));
+        } else {
+            glow.setColorAt(0.00, QColor(255, 255, 255, 240));
+            glow.setColorAt(0.07, QColor(160, 246, 255, 232));
+            glow.setColorAt(0.22, QColor(96, 205, 255, 150));
+            glow.setColorAt(0.46, QColor(126, 105, 255, 92));
+            glow.setColorAt(0.70, QColor(255, 95, 180, 44));
+            glow.setColorAt(1.00, QColor(255, 95, 180, 0));
+        }
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(glow);
+        painter.drawEllipse(core, glowRadius, glowRadius);
 
-    // 底部渐层给频谱和曲目信息留出稳定可读区：深色主题压暗，明亮主题
-    // 只压一层淡紫雾，避免又变回一块深色底。
+        // 三圈递减描边做“气层”：半径逐级外扩、alpha 逐级衰减，
+        // 等效于极淡的辉光，但完全由描边构成，不引入模糊核。
+        painter.setBrush(Qt::NoBrush);
+        static const double auraK[3] = {1.06, 1.22, 1.44};
+        static const int auraA[3] = {26, 15, 8};
+        for (int i = 0; i < 3; ++i) {
+            painter.setPen(QPen(light ? withAlpha(QColor(110, 120, 200), auraA[i] / 2)
+                                      : QColor(178, 226, 255, auraA[i]),
+                                1.0));
+            painter.drawEllipse(core, glowRadius * auraK[i], glowRadius * auraK[i]);
+        }
+
+        // 虹彩弧：线性渐变描边的椭圆弧，青→紫→粉扫过下半，
+        // 是这套视觉唯一的“签名动作”，也是暂停/播放唯一会缓慢移动的元素。
+        const QRectF arcBox(core.x() - glowRadius * 1.06,
+                            core.y() - glowRadius * 0.80,
+                            glowRadius * 2.12,
+                            glowRadius * 1.60);
+        QPainterPath arc;
+        arc.arcMoveTo(arcBox, 196.0);
+        arc.arcTo(arcBox, 196.0, 148.0);
+        QLinearGradient irid(rect.topLeft(), rect.bottomRight());
+        irid.setColorAt(0.00, withAlpha(QColor(120, 255, 245), 235));
+        irid.setColorAt(0.48, withAlpha(QColor(150, 120, 255), 235));
+        irid.setColorAt(1.00, withAlpha(QColor(255, 110, 180), 235));
+        painter.setPen(QPen(QBrush(irid), qMax(1.6, rect.height() / 240.0)));
+        painter.drawPath(arc);
+    }
+
+    // 底部压暗：给频谱点阵和歌词一个稳定的可读落点。
     QLinearGradient floor(rect.topLeft(), rect.bottomLeft());
-    if (m_lightTheme) {
+    if (light) {
         floor.setColorAt(0.0, QColor(250, 249, 255, 0));
         floor.setColorAt(0.62, QColor(244, 240, 255, 54));
         floor.setColorAt(1.0, QColor(226, 220, 248, 118));
@@ -484,26 +506,20 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
     painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 14, 14);
 }
 
-/// @brief 绘制 46 根频谱柱；有真实能量时按 dBFS 映射，否则用多正弦叠加的拟真动画。
-/// @note 柱底统一落在一条随总能量呼吸的基线上，柱顶只保留圆角；
-///       基线下方加 28% 高度的淡倒影，边柱降低高度和透明度，低频略高、
-///       高频略收，峰值帽单独延迟回落。窄窗口仍会压缩 gap 并保证柱宽至少 1px。
+/// @brief 绘制 46 个频谱光点；有真实能量时按 dBFS 映射，否则用多正弦拟真动画。
+/// @note 点阵落在同一条基线上，只靠半径读电平，颜色沿横向走青→紫→粉；
+///       峰值改用同色细环延迟回落，替代原来的峰值帽；窗口过窄时仍保证半径 ≥1px。
 void MusicVisualWidget::drawSpectrum(QPainter &painter, const QRectF &rect)
 {
     const int count = kBandCount;
-    const bool live = m_audioSpectrum.size() == count && m_audioSpectrumAge <= 300;
-    const qreal totalWidth = rect.width() * 0.86;
-    if (totalWidth <= 0 || rect.height() <= 0)
+    const bool live = m_audioSpectrum.size() == kBandCount && m_audioSpectrumAge <= 300;
+    const qreal left = rect.left() + rect.width() * 0.075;
+    const qreal span = rect.width() * 0.870;
+    if (span <= 0 || rect.height() <= 0)
         return;
-    // 极窄窗口下固定 gap 会吃掉全部宽度，barWidth 变负导致圆角/光晕反向绘制。
-    qreal gap = qMax(2.0, rect.width() / 620.0);
-    if (gap * (count - 1) > totalWidth * 0.6)
-        gap = totalWidth * 0.4 / qMax(1, count - 1);
-    const qreal barWidth = qMax(1.0, (totalWidth - gap * (count - 1)) / count);
-    const qreal baseY = rect.height() * 0.88;
-    // 稍压低最大高度，为基线倒影留出空间；暂停时仍只保留很矮的静态柱。
-    const qreal maxHeight = rect.height() * ((m_playing || live) ? 0.185 : 0.065);
-    const qreal left = rect.left() + (rect.width() - totalWidth) / 2.0;
+    const qreal baseY = rect.top() + rect.height() * 0.905;
+    // 光点只映射到很小的半径区间；暂停时收窄，避免静止画面里出现一圈大点。
+    const qreal maxHeight = rect.height() * ((m_playing || live) ? 0.120 : 0.045);
 
     const bool reset = m_spectrumDisplay.size() != count || m_spectrumPeaks.size() != count;
     if (reset) {
@@ -511,8 +527,6 @@ void MusicVisualWidget::drawSpectrum(QPainter &painter, const QRectF &rect)
         m_spectrumPeaks.resize(count);
     }
 
-    qreal heights[kBandCount] = {};
-    qreal capLevels[kBandCount] = {};
     qreal energy = 0.0;
 
     for (int i = 0; i < count; ++i) {
@@ -539,7 +553,7 @@ void MusicVisualWidget::drawSpectrum(QPainter &painter, const QRectF &rect)
         }
         m_spectrumDisplay[i] = shown;
 
-        // 峰值帽只向上跟柱，向下每帧回落 0.010；暂停时定时器停止，帽也冻结。
+        // 峰值只向上跟点，向下每帧回落 0.010；暂停时定时器停止，峰值也冻结。
         qreal peak = reset ? shown : m_spectrumPeaks.at(i);
         if (shown >= peak)
             peak = shown;
@@ -547,259 +561,100 @@ void MusicVisualWidget::drawSpectrum(QPainter &painter, const QRectF &rect)
             peak = qMax(shown, peak - 0.010);
         m_spectrumPeaks[i] = peak;
 
-        // 低频略高、高频略收，再叠一个轻中央拱形；最左/最右 4 根逐级收高。
-        const qreal frac = count > 1 ? qreal(i) / (count - 1) : 0.0;
-        const qreal tilt = 1.06 - 0.09 * frac + 0.035 * qSin(M_PI * frac);
-        const int edgeIndex = qMin(i, count - 1 - i);
-        const qreal edge = edgeIndex < 4 ? 0.78 + 0.055 * edgeIndex : 1.0;
-        const qreal envelope = tilt * edge;
-
-        heights[i] = maxHeight * shown * envelope;
-        capLevels[i] = maxHeight * peak * envelope;
         energy += shown;
     }
 
     energy /= count;
 
+    // 基线：一条极淡的发丝线，给点阵一个落点；亮度随平均能量轻微呼吸。
+    const QColor lineColor = mixColors(m_accent, QColor(224, 244, 255), 0.55);
+    painter.setPen(QPen(withAlpha(lineColor, m_lightTheme ? 34 : qRound(26 + energy * 24)), 1.0));
+    painter.drawLine(QPointF(left, baseY), QPointF(left + span, baseY));
+
+    // 光点：半径读电平，内部再分“光晕 + 实体”两层；峰值用同色细环慢一拍回落。
+    const qreal dotY = baseY - rect.height() * 0.021;
+    const qreal dotUnit = qMax(1.2, rect.height() * 0.0028);
+    const qreal dotAmp = maxHeight * 0.060;
     painter.setPen(Qt::NoPen);
-
-    // 统一基线：中间亮、两端透明，亮度跟随平均能量；外层再铺一层很淡的光。
-    const QColor horizon = mixColors(m_accent, QColor(224, 244, 255), 0.55);
-    const int horizonAlpha = qRound(58 + energy * 58);
-    QLinearGradient glow(left, baseY, left + totalWidth, baseY);
-    glow.setColorAt(0.0, withAlpha(horizon, 0));
-    glow.setColorAt(0.18, withAlpha(horizon, qRound(horizonAlpha * 0.45)));
-    glow.setColorAt(0.5, withAlpha(horizon, horizonAlpha));
-    glow.setColorAt(0.82, withAlpha(horizon, qRound(horizonAlpha * 0.45)));
-    glow.setColorAt(1.0, withAlpha(horizon, 0));
-    QColor glowBrush = horizon;
-    glowBrush.setAlpha(qRound(12 + energy * 24));
-    painter.setBrush(glowBrush);
-    painter.drawRect(QRectF(left, baseY - 2.0, totalWidth, 4.0));
-    painter.setBrush(glow);
-    painter.drawRect(QRectF(left, baseY - 0.65, totalWidth, 1.3));
-
     for (int i = 0; i < count; ++i) {
-        const qreal h = heights[i];
-        if (h <= 0.5)
-            continue;
+        const qreal frac = count > 1 ? qreal(i) / (count - 1) : 0.0;
+        const qreal x = left + span * frac;
+        const qreal shown = m_spectrumDisplay.at(i);
+        const qreal peak = m_spectrumPeaks.at(i);
+        // 两端各三点略收，避免点阵被画布边缘硬切。
+        const qreal edgeScale = (i < 3 || i >= count - 3) ? 0.78 : 1.0;
+        const qreal radius = (dotUnit + dotAmp * shown) * edgeScale;
 
-        const int edgeIndex = qMin(i, count - 1 - i);
-        const qreal edgeFade = edgeIndex < 4 ? 0.74 + 0.065 * edgeIndex : 1.0;
-        const qreal barLeft = left + i * (barWidth + gap);
-        const qreal level = m_spectrumDisplay.at(i);
-        const QColor color = spectrumBarColor(i).lighter(100 + qRound(level * 16));
+        QColor color = spectrumDotColor(frac);
+        if (m_lightTheme)
+            color = color.darker(125);
 
-        // 倒影：从基线向下镜像约 28% 高度，越往下越透明，避免盖住控制条。
-        const qreal reflectHeight = h * 0.28;
-        if (reflectHeight > 1.0) {
-            const QRectF reflect(barLeft, baseY + 1.0, barWidth, reflectHeight);
-            QLinearGradient reflectGrad(reflect.topLeft(), reflect.bottomLeft());
-            QColor reflectColor = color;
-            reflectColor.setAlpha(qRound((live ? 50 : 32) * edgeFade));
-            reflectGrad.setColorAt(0.0, reflectColor);
-            reflectGrad.setColorAt(0.55, withAlpha(color, qRound(reflectColor.alpha() * 0.36)));
-            reflectGrad.setColorAt(1.0, withAlpha(color, 0));
+        painter.setBrush(withAlpha(color, m_lightTheme ? 26 : 40));
+        painter.drawEllipse(QPointF(x, dotY), radius * 1.7, radius * 1.7);
+        painter.setBrush(withAlpha(color, m_lightTheme ? 205 : 230));
+        painter.drawEllipse(QPointF(x, dotY), radius, radius);
 
-            const qreal reflectRadius = qMin(barWidth / 2.0, reflectHeight / 2.0);
-            QPainterPath reflectPath;
-            reflectPath.moveTo(reflect.left(), reflect.top());
-            reflectPath.lineTo(reflect.right(), reflect.top());
-            reflectPath.lineTo(reflect.right(), reflect.bottom() - reflectRadius);
-            reflectPath.quadTo(reflect.right(), reflect.bottom(),
-                               reflect.right() - reflectRadius, reflect.bottom());
-            reflectPath.lineTo(reflect.left() + reflectRadius, reflect.bottom());
-            reflectPath.quadTo(reflect.left(), reflect.bottom(),
-                               reflect.left(), reflect.bottom() - reflectRadius);
-            reflectPath.closeSubpath();
-            painter.setBrush(reflectGrad);
-            painter.drawPath(reflectPath);
-        }
-
-        const QRectF bar(barLeft, baseY - h, barWidth, h);
-
-        // 光晕比原来更窄更淡，只负责把柱顶从背景里托出来。
-        QColor halo = color;
-        halo.setAlpha(qRound((live ? 24 + level * 28 : 18) * edgeFade));
-        const qreal haloPad = qMax(0.8, barWidth * 0.24);
-        painter.setBrush(halo);
-        painter.drawRoundedRect(bar.adjusted(-haloPad, -1.8, haloPad, 0.8),
-                                (barWidth + haloPad * 2) / 2.0,
-                                (barWidth + haloPad * 2) / 2.0);
-
-        // 柱体：顶部圆角、底部平直落在基线上，不再像悬浮的水滴。
-        QLinearGradient barGrad(bar.topLeft(), bar.bottomLeft());
-        QColor topColor = color.lighter(126);
-        topColor.setAlpha(qRound((live ? 226 : 196) * edgeFade));
-        QColor midColor = color;
-        midColor.setAlpha(qRound((live ? 204 : 176) * edgeFade));
-        QColor bottomColor = color.darker(148);
-        bottomColor.setAlpha(qRound((live ? 166 : 132) * edgeFade));
-        barGrad.setColorAt(0.0, topColor);
-        barGrad.setColorAt(0.55, midColor);
-        barGrad.setColorAt(1.0, bottomColor);
-
-        const qreal barRadius = qMin(barWidth / 2.0, h / 2.0);
-        QPainterPath barPath;
-        barPath.moveTo(bar.left(), bar.bottom());
-        barPath.lineTo(bar.left(), bar.top() + barRadius);
-        barPath.quadTo(bar.left(), bar.top(), bar.left() + barRadius, bar.top());
-        barPath.lineTo(bar.right() - barRadius, bar.top());
-        barPath.quadTo(bar.right(), bar.top(), bar.right(), bar.top() + barRadius);
-        barPath.lineTo(bar.right(), bar.bottom());
-        barPath.closeSubpath();
-        painter.setBrush(barGrad);
-        painter.drawPath(barPath);
-
-        // 峰值帽：离开柱体单独悬浮，只做很小的短线，下降比柱体慢。
-        if (capLevels[i] > h + maxHeight * 0.025) {
-            const qreal peakY = baseY - capLevels[i];
-            QColor capColor = color.lighter(168);
-            capColor.setAlpha(qRound((live ? 178 : 128) * edgeFade));
-            const QRectF capRect(barLeft + barWidth * 0.12, peakY - 1.4,
-                                 barWidth * 0.76, 1.7);
-            QColor capGlow = capColor;
-            capGlow.setAlpha(42);
-            painter.setBrush(capGlow);
-            painter.drawRoundedRect(capRect.adjusted(-1.0, -1.8, 1.0, 1.8),
-                                    1.4, 1.4);
-            painter.setBrush(capColor);
-            painter.drawRoundedRect(capRect, 0.85, 0.85);
+        if (peak > shown + 0.02) {
+            const qreal ringRadius = (dotUnit + dotAmp * peak) * edgeScale + 2.0;
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen(withAlpha(color, m_lightTheme ? 95 : 130), 1.0));
+            painter.drawEllipse(QPointF(x, dotY), ringRadius, ringRadius);
+            painter.setPen(Qt::NoPen);
         }
     }
 }
 
-/// @brief 绘制右侧唱片/圆形封面。
-/// @note 窗口过小（宽 <420 或高 <220）时直接跳过，保证歌词与曲目信息的空间；
-///       有封面时按像素半径缓存缩放结果，避免每次重绘重新 SmoothScaled。
+/// @brief 在核心光里画封面圆盘；无封面时整块留空，让主光源独自承担画面。
+/// @note 圆盘从右上角挪到核心光中心、半径收到 0.235*min(w,h)，
+///       使封面成为光源本体；外圈用虹彩渐变描边，与背景那道弧同一套语言。
 void MusicVisualWidget::drawDisc(QPainter &painter, const QRectF &rect)
 {
+    if (m_cover.isNull())
+        return;
     if (rect.width() < 420.0 || rect.height() < 220.0)
         return;
 
-    const qreal radius = qMin(rect.width(), rect.height()) * 0.20;
-    const QPointF center(rect.left() + rect.width() * 0.75,
-                         rect.top() + rect.height() * 0.42);
+    const qreal radius = qMin(rect.width(), rect.height()) * 0.235;
+    const QPointF center(rect.left() + rect.width() * 0.260,
+                         rect.top() + rect.height() * 0.420);
 
-    // 光晕跟随当前能量最高的频段取色：低频时偏暖，高频时偏冷，
-    // 让整块舞台和频谱一起变化，而不是固定在主题蓝紫色。
-    QColor tint = m_accent;
-    if (m_audioSpectrum.size() == kBandCount && m_audioSpectrumAge <= 300) {
-        int peakBand = 0;
-        for (int i = 1; i < m_audioSpectrum.size(); ++i) {
-            if (m_audioSpectrum.at(i) > m_audioSpectrum.at(peakBand))
-                peakBand = i;
-        }
-        tint = spectrumColor(peakBand);
+    QPainterPath clip;
+    clip.addEllipse(center, radius, radius);
+    painter.setClipPath(clip);
+    const int pixelRadius = qMax(1, qRound(radius));
+    if (m_coverScaled.isNull() || m_coverScaledRadius != pixelRadius) {
+        m_coverScaled = m_cover.scaled(pixelRadius * 2, pixelRadius * 2,
+                                       Qt::KeepAspectRatioByExpanding,
+                                       Qt::SmoothTransformation);
+        m_coverScaledRadius = pixelRadius;
     }
-
-    // 外圈呼吸光晕
-    QRadialGradient glow(center, radius * 1.65);
-    glow.setColorAt(0.0, withAlpha(tint, m_lightTheme ? 62 : 105));
-    glow.setColorAt(0.45, withAlpha(tint.darker(m_lightTheme ? 120 : 155),
-                                   m_lightTheme ? 20 : 32));
-    glow.setColorAt(1.0, QColor(0, 0, 0, 0));
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(glow);
-    painter.drawEllipse(center, radius * 1.65, radius * 1.65);
-
-    if (!m_cover.isNull()) {
-        QPainterPath clip;
-        clip.addEllipse(center, radius, radius);
-        painter.setClipPath(clip);
-        const int pixelRadius = qMax(1, qRound(radius));
-        if (m_coverScaled.isNull() || m_coverScaledRadius != pixelRadius) {
-            m_coverScaled = m_cover.scaled(pixelRadius * 2, pixelRadius * 2,
-                                           Qt::KeepAspectRatioByExpanding,
-                                           Qt::SmoothTransformation);
-            m_coverScaledRadius = pixelRadius;
-        }
-        const QPixmap &scaled = m_coverScaled;
-        // 封面按唱片方式顺时针旋转；裁剪路径仍按屏幕坐标固定，封面不会
-        // 旋出圆形边界。暂停时角度由定时器冻结，保持当前朝向。
-        painter.save();
-        painter.translate(center);
-        painter.rotate(m_discRotation);
-        painter.drawPixmap(QRectF(-radius, -radius, radius * 2, radius * 2), scaled,
-                          QRectF((scaled.width() - radius * 2) / 2.0,
-                                 (scaled.height() - radius * 2) / 2.0,
-                                 radius * 2, radius * 2));
-        painter.restore();
-        painter.setClipping(false);
-        painter.setPen(QPen(m_lightTheme ? withAlpha(QColor(123, 91, 255), 160)
-                                         : withAlpha(QColor(220, 240, 255), 140),
-                            2));
-        painter.setBrush(Qt::NoBrush);
-        painter.drawEllipse(center, radius, radius);
-        return;
-    }
-
-    QRadialGradient disc(center - QPointF(radius * 0.28, radius * 0.30), radius * 1.5);
-    if (m_lightTheme) {
-        disc.setColorAt(0.0, QColor(248, 246, 255));
-        disc.setColorAt(0.55, QColor(232, 227, 250));
-        disc.setColorAt(1.0, QColor(208, 201, 238));
-    } else {
-        disc.setColorAt(0.0, QColor(40, 48, 86));
-        disc.setColorAt(0.55, QColor(18, 22, 44));
-        disc.setColorAt(1.0, QColor(8, 10, 24));
-    }
-    painter.setBrush(disc);
-    painter.setPen(QPen(m_lightTheme ? withAlpha(QColor(123, 91, 255), 82)
-                                     : withAlpha(QColor(150, 200, 255), 55),
-                        1));
-    painter.drawEllipse(center, radius, radius);
-
-    painter.setBrush(Qt::NoBrush);
-    for (int i = 1; i <= 4; ++i) {
-        const qreal r = radius * (0.22 + i * 0.19);
-        painter.setPen(QPen(withAlpha(m_lightTheme ? tint.darker(135) : tint.lighter(130),
-                                      (m_lightTheme ? 30 : 18) + i * 6), 1));
-        painter.drawEllipse(center, r, r);
-    }
-
-    // 中心音符：不依赖图标资源，直接画，主题切换也不会失效。
-    // 音符随唱片顺时针旋转；外圈和同心圆本身轴对称，旋转后不会出现
-    // 锯齿或接缝，暂停时停在当前角度。
+    const QPixmap &scaled = m_coverScaled;
+    // 封面按唱片方式顺时针旋转；裁剪路径仍按屏幕坐标固定，封面不会
+    // 旋出圆形边界。暂停时角度由定时器冻结，保持当前朝向。
     painter.save();
     painter.translate(center);
     painter.rotate(m_discRotation);
-    const QPointF origin;
-    const qreal noteSize = radius * 0.58;
-    QPainterPath note;
-    note.addEllipse(QRectF(origin.x() - noteSize * 0.52,
-                            origin.y() + noteSize * 0.18,
-                            noteSize * 0.62, noteSize * 0.46));
-    note.addRect(QRectF(origin.x() + noteSize * 0.02,
-                         origin.y() - noteSize * 0.52,
-                         noteSize * 0.11, noteSize * 1.10));
-    QPainterPath flag;
-    flag.moveTo(origin.x() + noteSize * 0.13, origin.y() - noteSize * 0.52);
-    flag.cubicTo(origin.x() + noteSize * 0.56, origin.y() - noteSize * 0.30,
-                 origin.x() + noteSize * 0.52, origin.y() + noteSize * 0.02,
-                 origin.x() + noteSize * 0.18, origin.y() + noteSize * 0.08);
-    note = note.united(flag);
-    QLinearGradient noteGradient(origin.x() - noteSize, origin.y() - noteSize,
-                                 origin.x() + noteSize, origin.y() + noteSize);
-    if (m_lightTheme) {
-        noteGradient.setColorAt(0.0, QColor(82, 62, 190));
-        noteGradient.setColorAt(0.55, QColor(58, 110, 215));
-        noteGradient.setColorAt(1.0, QColor(210, 72, 168));
-    } else {
-        noteGradient.setColorAt(0.0, QColor(210, 240, 255));
-        noteGradient.setColorAt(0.55, QColor(120, 190, 255));
-        noteGradient.setColorAt(1.0, QColor(255, 120, 200));
-    }
-    painter.setBrush(noteGradient);
-    painter.setPen(Qt::NoPen);
-    painter.drawPath(note);
+    painter.drawPixmap(QRectF(-radius, -radius, radius * 2, radius * 2), scaled,
+                      QRectF((scaled.width() - radius * 2) / 2.0,
+                             (scaled.height() - radius * 2) / 2.0,
+                             radius * 2, radius * 2));
     painter.restore();
+    painter.setClipping(false);
+
+    QLinearGradient ring(center.x() - radius, center.y() - radius,
+                         center.x() + radius, center.y() + radius);
+    ring.setColorAt(0.00, withAlpha(QColor(120, 255, 245), 220));
+    ring.setColorAt(0.50, withAlpha(QColor(170, 140, 255), 220));
+    ring.setColorAt(1.00, withAlpha(QColor(255, 120, 190), 220));
+    painter.setBrush(Qt::NoBrush);
+    painter.setPen(QPen(QBrush(ring), qMax(1.5, radius / 70.0)));
+    painter.drawEllipse(center, radius, radius);
 }
 
-/// @brief 绘制曲目、歌手与品质/来源徽标。
-/// @param basePx 设置页推入的基础字号；歌名比它大 4px 作强调。
-/// @note 字号统一以 basePx 为锚点，保证窗口放大时文字不会等比夸张，
-///       并与播放列表字号口径一致；条目无效（已删除/复位）时整块不画。
+/// @brief 绘制右侧右对齐的曲目块：渐变大字歌名 + 一行小字元信息。
+/// @param basePx 设置页推入的基础字号；歌名字号再按窗口高度放大。
+/// @note 歌名用竖向渐变笔刷填充（白→冰蓝→淡紫），字距拉开到 0.10 字高；
+///       品质/来源/暂停合并成一行“·”分隔的元信息，不再用胶囊徽标。
 void MusicVisualWidget::drawTrackInfo(QPainter &painter, const QRectF &rect, int basePx)
 {
     // 删除当前条目后 reset() 会清空 m_item；此时不要继续画“未知曲目/未知歌手”，
@@ -807,85 +662,77 @@ void MusicVisualWidget::drawTrackInfo(QPainter &painter, const QRectF &rect, int
     if (!m_item.isValid())
         return;
 
-    const qreal left = rect.left() + rect.width() * 0.075;
-    const qreal maxWidth = qMax(120.0, rect.width() * (rect.width() < 620 ? 0.84 : 0.52));
-    const qreal top = rect.top() + rect.height() * 0.16;
-    // 字号以设置里的真实基础字号为锚点，只给歌名增加一档强调，其余文字
-    // 与播放列表口径一致，窗口放大时不会出现夸张的大字。
+    const bool compact = rect.width() < 620.0;
+    const qreal right = rect.left() + rect.width() * 0.945;
+    const qreal blockWidth = qMax(140.0, rect.width() * (compact ? 0.86 : 0.345));
+    const qreal left = right - blockWidth;
 
+    // 字号先跟窗口高度走，再用基础字号夹住上下限：上限放宽到 6 档，
+    // 让基准帧里 73px 的大字在 1050×529 下能真的落地，而不是被 5 档截住。
+    const int titlePx = qBound(basePx * 3, int(rect.height() * 0.138), basePx * 6);
     QFont titleFont = font();
-    titleFont.setPixelSize(basePx + 4);
+    titleFont.setPixelSize(titlePx);
     titleFont.setBold(true);
+    titleFont.setLetterSpacing(QFont::AbsoluteSpacing, titlePx * 0.10);
     painter.setFont(titleFont);
-    painter.setPen(m_lightTheme ? QColor(38, 34, 70) : QColor(240, 247, 255));
+
     const QFontMetrics titleMetrics(titleFont);
     const QString title = titleMetrics.elidedText(
         m_item.title.isEmpty() ? tr("未知曲目") : m_item.title, Qt::ElideRight,
-        int(maxWidth));
-    painter.drawText(QRectF(left, top, maxWidth, titleMetrics.height() + 4),
-                     Qt::AlignLeft | Qt::AlignVCenter, title);
-
-    const qreal subtitleTop = top + titleMetrics.height() + 8;
-    QFont subtitleFont = font();
-    subtitleFont.setPixelSize(basePx);
-    painter.setFont(subtitleFont);
-    painter.setPen(m_lightTheme ? withAlpha(QColor(70, 64, 110), 210)
-                                : withAlpha(QColor(205, 222, 255), 205));
-    const QFontMetrics subtitleMetrics(subtitleFont);
-    const QString subtitle =
-        m_item.artist.isEmpty() ? tr("未知歌手") : m_item.artist;
-    painter.drawText(QRectF(left, subtitleTop, maxWidth, subtitleMetrics.height() + 4),
-                     Qt::AlignLeft | Qt::AlignVCenter,
-                     subtitleMetrics.elidedText(subtitle, Qt::ElideRight, int(maxWidth)));
-
-    // 品质 / 来源小徽标：与搜索结果保持同一套信息口径。
-    QStringList tags;
-    if (!m_item.quality.isEmpty())
-        tags.append(m_item.quality);
-    tags.append(m_sourceDisplayName.isEmpty() ? sourceLabel(m_item) : m_sourceDisplayName);
-    if (!m_playing)
-        tags.append(tr("已暂停"));
-
-    const qreal badgeTop = subtitleTop + subtitleMetrics.height() + 14;
-    qreal badgeLeft = left;
-    QFont badgeFont = font();
-    badgeFont.setPixelSize(qMax(9, basePx - 2));
-    painter.setFont(badgeFont);
-    const QFontMetrics badgeMetrics(badgeFont);
-    for (const QString &tag : std::as_const(tags)) {
-        const qreal width = badgeMetrics.horizontalAdvance(tag) + 16.0;
-        if (badgeLeft + width > left + maxWidth)
-            break;
-        QRectF badge(badgeLeft, badgeTop, width, badgeMetrics.height() + 6);
-        painter.setPen(QPen(m_lightTheme
-                               ? withAlpha(QColor(123, 91, 255), 78)
-                               : withAlpha(QColor(170, 210, 255), 55),
-                           1));
-        painter.setBrush(m_lightTheme ? withAlpha(QColor(123, 91, 255), 30)
-                                      : withAlpha(QColor(80, 120, 255), 34));
-        painter.drawRoundedRect(badge, badge.height() / 2.0, badge.height() / 2.0);
-        painter.setPen(m_lightTheme ? withAlpha(QColor(70, 54, 140), 225)
-                                    : withAlpha(QColor(225, 240, 255), 220));
-        painter.drawText(badge, Qt::AlignCenter, tag);
-        badgeLeft += width + 8;
+        int(blockWidth));
+    const qreal titleTop = rect.top() + rect.height() * 0.315;
+    QLinearGradient titleInk(left, titleTop, left, titleTop + titlePx * 1.35);
+    if (m_lightTheme) {
+        titleInk.setColorAt(0.0, QColor(52, 44, 96));
+        titleInk.setColorAt(0.55, QColor(58, 92, 168));
+        titleInk.setColorAt(1.0, QColor(140, 70, 160));
+    } else {
+        titleInk.setColorAt(0.0, QColor(255, 255, 255));
+        titleInk.setColorAt(0.55, QColor(178, 232, 255));
+        titleInk.setColorAt(1.0, QColor(186, 138, 255));
     }
+    painter.setPen(QPen(QBrush(titleInk), 1.0));
+    painter.drawText(QRectF(left, titleTop, blockWidth, titlePx * 1.35),
+                     Qt::AlignRight | Qt::AlignVCenter, title);
+
+    // 元信息：歌手 · 品质 · 来源 · 暂停，全部并成一行小字。
+    QStringList metaParts;
+    metaParts.append(m_item.artist.isEmpty() ? tr("未知歌手") : m_item.artist);
+    if (!m_item.quality.isEmpty())
+        metaParts.append(m_item.quality);
+    metaParts.append(m_sourceDisplayName.isEmpty() ? sourceLabel(m_item) : m_sourceDisplayName);
+    if (!m_playing)
+        metaParts.append(tr("已暂停"));
+
+    QFont metaFont = font();
+    metaFont.setPixelSize(qMax(9, basePx - 1));
+    metaFont.setLetterSpacing(QFont::AbsoluteSpacing, 2.0);
+    painter.setFont(metaFont);
+    painter.setPen(m_lightTheme ? withAlpha(QColor(74, 66, 116), 205)
+                                : withAlpha(QColor(170, 210, 240), 200));
+    const qreal metaTop = titleTop + titlePx * 1.35 + 2.0;
+    const QFontMetrics metaMetrics(metaFont);
+    painter.drawText(QRectF(left, metaTop, blockWidth, metaMetrics.height() + 4),
+                     Qt::AlignRight | Qt::AlignVCenter,
+                     metaMetrics.elidedText(metaParts.join(QStringLiteral("   ·   ")),
+                                            Qt::ElideRight, int(blockWidth)));
 }
 
-/// @brief 绘制居中歌词，当前行放大加粗并带光带/下划线。
-/// @param basePx 基础字号；当前行使用 basePx+4。
-/// @note 固定显示 5 行，按当前下标上下滚动；上下边缘透明度渐隐形成景深，
-///       文本过长时右侧省略。
+/// @brief 绘制右侧右对齐的歌词块，当前行换成冰蓝并加下划线。
+/// @param basePx 基础字号；当前行使用 basePx+3。
+/// @note 固定显示 5 行，按当前下标上下滚动；越靠边缘越淡形成景深，
+///       文本过长时右侧省略；整块落在 0.60~0.855h，避开底部点阵。
 void MusicVisualWidget::drawLyrics(QPainter &painter, const QRectF &rect, int basePx)
 {
     if (m_lyrics.isEmpty())
         return;
 
-    // 歌词整体水平居中；顶部留给曲目信息、右上留给唱片，底部避开频谱高光。
     const bool compact = rect.width() < 720.0;
-    const qreal width = rect.width() * (compact ? 0.86 : 0.68);
-    const qreal left = rect.center().x() - width / 2.0;
-    const qreal top = rect.top() + rect.height() * 0.40;
-    const qreal height = rect.height() * 0.24;
+    const qreal width = rect.width() * (compact ? 0.86 : 0.355);
+    const qreal right = rect.left() + rect.width() * 0.945;
+    const qreal left = right - width;
+    const qreal top = rect.top() + rect.height() * 0.600;
+    const qreal height = rect.height() * 0.255;
     if (width < 160.0 || height < 70.0)
         return;
 
@@ -910,70 +757,41 @@ void MusicVisualWidget::drawLyrics(QPainter &painter, const QRectF &rect, int ba
             continue;
 
         const bool current = index == m_lyricIndex;
-        const int distance = m_lyricIndex >= 0 ? qAbs(index - m_lyricIndex)
-                                              : qAbs(row - 2);
+        const int distance = m_lyricIndex >= 0 ? qAbs(index - m_lyricIndex) : qAbs(row - 2);
 
         // 上下边缘渐隐：中间最亮，外侧两行变暗，形成舞台景深。
         const qreal rowCenter = top + (row + 0.5) * rowHeight;
         const qreal edge = qBound(0.0, 1.0 - qAbs(rowCenter - centerY) / (height / 2.0), 1.0);
-        const qreal edgeAlpha = 0.30 + 0.70 * edge;
-        const int alpha = qBound(40, int((current ? 255 : 118 + 42 / (distance + 1))
-                                         * edgeAlpha),
-                                 255);
+        const int alpha = current
+                              ? 255
+                              : qBound(70, int((150 - 20 * distance) * (0.55 + 0.45 * edge)), 220);
 
-        lyricFont.setPixelSize(current ? basePx + 4 : basePx);
+        lyricFont.setPixelSize(current ? basePx + 3 : basePx);
         lyricFont.setBold(current);
+        // 右对齐时负字距会把末字贴住右边，只在非当前行做极小收紧。
+        lyricFont.setLetterSpacing(QFont::AbsoluteSpacing, current ? 0.0 : -0.2);
         painter.setFont(lyricFont);
 
         const QRectF rowRect(left, rowCenter - rowHeight / 2.0, width, rowHeight);
-        const int textWidth = int(width - 32.0);
         const QFontMetrics lyricMetrics(lyricFont);
-        const QString elided = lyricMetrics.elidedText(text, Qt::ElideRight, textWidth);
+        const QString elided = lyricMetrics.elidedText(text, Qt::ElideRight, int(width - 4.0));
 
-        if (current) {
-            // 当前句：短发光底带 + 居中下划线，配合更大加粗的字号，
-            // 让它在整块歌词里明确成为视觉焦点，而不是只靠一条左侧短线。
-            const qreal bandWidth =
-                qMin(width, qMax<qreal>(120.0, lyricMetrics.horizontalAdvance(elided) + 48.0));
-            const QRectF band(rect.center().x() - bandWidth / 2.0,
-                              rowCenter - rowHeight / 2.0 + 2.0,
-                              bandWidth, rowHeight - 4.0);
-            QLinearGradient halo(band.left(), rowCenter, band.right(), rowCenter);
-            halo.setColorAt(0.0, QColor(0, 0, 0, 0));
-            halo.setColorAt(0.5, withAlpha(m_accent, m_lightTheme ? 78 : 52));
-            halo.setColorAt(1.0, QColor(0, 0, 0, 0));
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(halo);
-            painter.drawRoundedRect(band, 8.0, 8.0);
-
-            const qreal underlineWidth = qBound(36.0, bandWidth * 0.34, 82.0);
-            QLinearGradient underline(rect.center().x() - underlineWidth / 2.0,
-                                      rowCenter, rect.center().x() + underlineWidth / 2.0,
-                                      rowCenter);
-            underline.setColorAt(0.0, withAlpha(m_accent, 0));
-            underline.setColorAt(0.5, withAlpha(m_accent.lighter(155), 220));
-            underline.setColorAt(1.0, withAlpha(m_accent, 0));
-            painter.setBrush(underline);
-            painter.drawRoundedRect(
-                QRectF(rect.center().x() - underlineWidth / 2.0,
-                       rowCenter + rowHeight / 2.0 - 3.0, underlineWidth, 2.4),
-                1.2, 1.2);
-        }
-
-        if (m_lightTheme) {
-            // 浅色背景上黑字容易脏，改成白色柔光描边；正文用深靛蓝保证对比。
-            painter.setPen(QColor(255, 255, 255, qMin(180, alpha)));
-        } else {
-            painter.setPen(QColor(0, 0, 0, qMin(180, alpha)));
-        }
-        painter.drawText(rowRect.translated(0, 1.5),
-                         Qt::AlignHCenter | Qt::AlignVCenter, elided);
-
-        QColor color = m_lightTheme
-                           ? (current ? QColor(52, 42, 110) : QColor(74, 72, 104))
-                           : (current ? QColor(248, 252, 255) : QColor(215, 228, 255));
+        // 当前句用冰蓝 + 一条右对齐下划线；不再用居中发光底带，
+        // 避免和右侧排版打架。
+        QColor color = current ? (m_lightTheme ? QColor(28, 84, 128) : QColor(150, 246, 255))
+                               : (m_lightTheme ? QColor(74, 72, 104) : QColor(226, 238, 250));
         color.setAlpha(alpha);
         painter.setPen(color);
-        painter.drawText(rowRect, Qt::AlignHCenter | Qt::AlignVCenter, elided);
+        painter.drawText(rowRect, Qt::AlignRight | Qt::AlignVCenter, elided);
+
+        if (current) {
+            const qreal w = lyricMetrics.horizontalAdvance(elided);
+            QLinearGradient underline(right - w, rowCenter, right, rowCenter);
+            underline.setColorAt(0.0, withAlpha(QColor(120, 255, 245), 0));
+            underline.setColorAt(1.0, withAlpha(QColor(120, 255, 245), 210));
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(underline);
+            painter.drawRect(QRectF(right - w, rowCenter + rowHeight / 2.0 - 3.0, w, 1.4));
+        }
     }
 }
