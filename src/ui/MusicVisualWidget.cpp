@@ -458,9 +458,31 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
         painter.setBrush(glow);
         painter.drawEllipse(core, glowRadius, glowRadius);
 
+        // 第二光源：主光右上角一团更小更淡的紫粉，拉开纵深。
+        // 刻意不描边——描边会让它读成一个空圆环；也不放右下，那里是歌词块。
+        const QPointF subCore(rect.left() + rect.width() * 0.465,
+                              rect.top() + rect.height() * 0.290);
+        const qreal subRadius = rect.height() * 0.150;
+        QRadialGradient sub(subCore, subRadius);
+        if (light) {
+            sub.setColorAt(0.00, withAlpha(QColor(216, 150, 255), 74));
+            sub.setColorAt(0.22, withAlpha(QColor(196, 158, 255), 40));
+            sub.setColorAt(0.55, withAlpha(QColor(178, 158, 255), 16));
+            sub.setColorAt(1.00, withAlpha(QColor(178, 158, 255), 0));
+        } else {
+            // 深色底上 alpha 会再被底部压暗吃掉一层，所以中心给得比规格帧高；
+            // 实测同一组数值在部件里会偏暗约一半，这里直接按观感补齐。
+            sub.setColorAt(0.00, QColor(255, 176, 220, 190));
+            sub.setColorAt(0.22, QColor(196, 144, 255, 104));
+            sub.setColorAt(0.55, QColor(164, 124, 255, 44));
+            sub.setColorAt(1.00, QColor(164, 124, 255, 0));
+        }
+        painter.setBrush(sub);
+        painter.drawEllipse(subCore, subRadius, subRadius);
+        painter.setBrush(Qt::NoBrush);
+
         // 三圈递减描边做“气层”：半径逐级外扩、alpha 逐级衰减，
         // 等效于极淡的辉光，但完全由描边构成，不引入模糊核。
-        painter.setBrush(Qt::NoBrush);
         static const double auraK[3] = {1.06, 1.22, 1.44};
         static const int auraA[3] = {26, 15, 8};
         for (int i = 0; i < 3; ++i) {
@@ -470,20 +492,76 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
             painter.drawEllipse(core, glowRadius * auraK[i], glowRadius * auraK[i]);
         }
 
-        // 虹彩弧：线性渐变描边的椭圆弧，青→紫→粉扫过下半，
-        // 是这套视觉唯一的“签名动作”，也是暂停/播放唯一会缓慢移动的元素。
+        // 结构层：白核 + 三道内环 + 四条星芒。没有这一层，主光只是一团
+        // 均匀摊开的雾；加上之后才有“核—壳—冕”的可读层次。
+        const qreal coreRadius = glowRadius * 0.042;
+        QRadialGradient kernel(core, coreRadius);
+        if (light) {
+            kernel.setColorAt(0.00, QColor(255, 255, 255, 250));
+            kernel.setColorAt(0.50, withAlpha(QColor(120, 150, 235), 110));
+            kernel.setColorAt(1.00, withAlpha(QColor(120, 150, 235), 0));
+        } else {
+            kernel.setColorAt(0.00, QColor(255, 255, 255, 250));
+            kernel.setColorAt(0.50, QColor(214, 250, 255, 120));
+            kernel.setColorAt(1.00, QColor(150, 240, 255, 0));
+        }
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(kernel);
+        painter.drawEllipse(core, coreRadius, coreRadius);
+
+        painter.setBrush(Qt::NoBrush);
+        static const double ringK[3] = {0.30, 0.46, 0.62};
+        static const int ringA[3] = {82, 56, 34};
+        for (int i = 0; i < 3; ++i) {
+            painter.setPen(QPen(light ? withAlpha(QColor(96, 116, 206), ringA[i] / 2)
+                                      : QColor(186, 238, 255, ringA[i]),
+                                1.0));
+            painter.drawEllipse(core, glowRadius * ringK[i], glowRadius * ringK[i]);
+        }
+
+        // 星芒：横一对略短、竖一对略长，笔刷用线性渐变自然衰减到透明。
+        for (int i = 0; i < 4; ++i) {
+            const bool horizontal = (i % 2) == 0;
+            const qreal len = horizontal ? glowRadius * 0.115 : glowRadius * 0.150;
+            const QPointF outer(core.x() + (i == 0 ? len : (i == 2 ? -len : 0.0)),
+                                core.y() + (i == 1 ? len : (i == 3 ? -len : 0.0)));
+            QLinearGradient ray(core, outer);
+            if (light) {
+                ray.setColorAt(0.00, QColor(255, 255, 255, 225));
+                ray.setColorAt(0.55, withAlpha(QColor(120, 150, 235), 96));
+                ray.setColorAt(1.00, withAlpha(QColor(120, 150, 235), 0));
+            } else {
+                ray.setColorAt(0.00, QColor(255, 255, 255, 225));
+                ray.setColorAt(0.55, QColor(206, 248, 255, 118));
+                ray.setColorAt(1.00, QColor(206, 248, 255, 0));
+            }
+            painter.setPen(QPen(QBrush(ray), 1.4));
+            painter.drawLine(core, outer);
+        }
+
+        // 虹彩弧：1.6px 亮线 + 5px 低 alpha 拖尾，起止角随相位摆动 ±3°，
+        // 让弧在呼吸而不是贴死；“签名动作”仍然是唯一缓慢移动的元素。
+        const qreal swing = 3.0 * qSin(m_phase);
         const QRectF arcBox(core.x() - glowRadius * 1.06,
                             core.y() - glowRadius * 0.80,
                             glowRadius * 2.12,
                             glowRadius * 1.60);
-        QPainterPath arc;
-        arc.arcMoveTo(arcBox, 196.0);
-        arc.arcTo(arcBox, 196.0, 148.0);
         QLinearGradient irid(rect.topLeft(), rect.bottomRight());
         irid.setColorAt(0.00, withAlpha(QColor(120, 255, 245), 235));
         irid.setColorAt(0.48, withAlpha(QColor(150, 120, 255), 235));
         irid.setColorAt(1.00, withAlpha(QColor(255, 110, 180), 235));
-        painter.setPen(QPen(QBrush(irid), qMax(1.6, rect.height() / 240.0)));
+        const qreal arcWidth = qMax(1.6, rect.height() / 240.0);
+        QPainterPath arcTrail;
+        arcTrail.arcMoveTo(arcBox, 196.0 + swing);
+        arcTrail.arcTo(arcBox, 196.0 + swing, 148.0);
+        painter.setPen(QPen(QBrush(irid), arcWidth * 3.1));
+        painter.setOpacity(0.22);
+        painter.drawPath(arcTrail);
+        painter.setOpacity(1.0);
+        QPainterPath arc;
+        arc.arcMoveTo(arcBox, 196.0 + swing);
+        arc.arcTo(arcBox, 196.0 + swing, 148.0);
+        painter.setPen(QPen(QBrush(irid), arcWidth));
         painter.drawPath(arc);
     }
 
@@ -573,6 +651,9 @@ void MusicVisualWidget::drawSpectrum(QPainter &painter, const QRectF &rect)
 
     // 光点：半径读电平，内部再分“光晕 + 实体”两层；峰值用同色细环慢一拍回落。
     const qreal dotY = baseY - rect.height() * 0.021;
+    // 下排镜像点：压在基线下方 6px、半径 0.55 倍、alpha 更低。
+    // 单排点阵像一串珠子，多一排倒影后低频一冲就有“下面也有东西在动”。
+    const qreal mirrorY = baseY + rect.height() * 0.011;
     const qreal dotUnit = qMax(1.2, rect.height() * 0.0028);
     const qreal dotAmp = maxHeight * 0.060;
     painter.setPen(Qt::NoPen);
@@ -588,6 +669,9 @@ void MusicVisualWidget::drawSpectrum(QPainter &painter, const QRectF &rect)
         QColor color = spectrumDotColor(frac);
         if (m_lightTheme)
             color = color.darker(125);
+
+        painter.setBrush(withAlpha(color, m_lightTheme ? 48 : 92));
+        painter.drawEllipse(QPointF(x, mirrorY), radius * 0.55, radius * 0.55);
 
         painter.setBrush(withAlpha(color, m_lightTheme ? 26 : 40));
         painter.drawEllipse(QPointF(x, dotY), radius * 1.7, radius * 1.7);
