@@ -283,6 +283,8 @@ private slots:
     void downloadManagerReusesPlaybackCacheThroughStaging();
     void downloadManagerSeedCopyResumesFromPartial();
     void hlsCacheCoordinatorPlaybackPreemptsDownload();
+    void hlsCacheCoordinatorRunsNextAfterFailure();
+    void hlsCacheCoordinatorShutdownDropsPending();
     void hlsCacheBuilderMergesSingleFileAudio();
     void hlsCacheBuilderKeepsTrackPathsDistinct();
     void mediaCacheRemovesHashedFallback();
@@ -3522,6 +3524,110 @@ void IntegrationTest::hlsCacheCoordinatorPlaybackPreemptsDownload()
     QVERIFY(!coordinator.isActive(QStringLiteral("dl-preempt")));
 }
 
+
+/// @brief 回归：活动缓存任务失败后，排队请求必须补位启动，不能卡死在队首。
+/// @note 本地服务一律 404；构建器会在拉播放列表时立即失败，正好触发
+///       finishActive() → scheduleStart() 这条补位路径。
+void IntegrationTest::hlsCacheCoordinatorRunsNextAfterFailure()
+{
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    server.handler = [](const LocalHttpServer::Request &, QTcpSocket *socket) {
+        LocalHttpServer::respond(socket, 404, {}, QByteArrayLiteral("text/plain"));
+    };
+
+    HttpClient http;
+    HlsCacheCoordinator coordinator(&http);
+    QStringList started;
+    QStringList failed;
+    QObject::connect(&coordinator, &HlsCacheCoordinator::requestStarted, &coordinator,
+                     [&started](const QString &requestId, const MediaItem &) {
+                         started.append(requestId);
+                     });
+    QObject::connect(&coordinator, &HlsCacheCoordinator::failed, &coordinator,
+                     [&failed](const QString &requestId, const MediaItem &,
+                               const QString &) { failed.append(requestId); });
+
+    auto makeItem = [&server](const QString &name) {
+        MediaItem item;
+        item.type = MediaType::Video;
+        item.title = name;
+        item.url = server.url(QStringLiteral("/coordinator-fail/") + name
+                              + QStringLiteral(".m3u8"));
+        item.online = true;
+        return item;
+    };
+    const MediaItem first = makeItem(QStringLiteral("失败后继续甲"));
+    const MediaItem second = makeItem(QStringLiteral("失败后继续乙"));
+
+    QVERIFY(coordinator.requestDownload(QStringLiteral("dl-fail-a"), first, first.url, {}));
+    QVERIFY(coordinator.requestDownload(QStringLiteral("dl-fail-b"), second, second.url, {}));
+
+    QTRY_COMPARE_WITH_TIMEOUT(started.size(), 1, 2000);
+    QCOMPARE(started.first(), QStringLiteral("dl-fail-a"));
+    QTRY_VERIFY_WITH_TIMEOUT(failed.contains(QStringLiteral("dl-fail-a")), 5000);
+    QVERIFY(!coordinator.isActive(QStringLiteral("dl-fail-a")));
+
+    // 第一条失败后，第二条必须被调度器拉起并同样跑完（失败）终态。
+    QTRY_VERIFY_WITH_TIMEOUT(started.contains(QStringLiteral("dl-fail-b")), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(failed.contains(QStringLiteral("dl-fail-b")), 5000);
+    QVERIFY(!coordinator.isActive(QStringLiteral("dl-fail-b")));
+
+    coordinator.shutdown();
+}
+
+/// @brief 回归：同 ID 重复提交替换旧请求；shutdown 丢弃排队请求不再启动。
+/// @note 本地服务拖住首个响应，让活动任务停在等待阶段，便于观察替换与关闭。
+void IntegrationTest::hlsCacheCoordinatorShutdownDropsPending()
+{
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    server.handler = [](const LocalHttpServer::Request &, QTcpSocket *socket) {
+        LocalHttpServer::respond(socket, 200, QByteArray(),
+                                 QByteArrayLiteral("application/vnd.apple.mpegurl"), -1,
+                                 {}, 3000);
+    };
+
+    HttpClient http;
+    HlsCacheCoordinator coordinator(&http);
+    int sameStarts = 0;
+    int queuedStarts = 0;
+    QObject::connect(&coordinator, &HlsCacheCoordinator::requestStarted, &coordinator,
+                     [&](const QString &requestId, const MediaItem &) {
+                         if (requestId == QStringLiteral("dl-same"))
+                             ++sameStarts;
+                         else if (requestId == QStringLiteral("dl-queued"))
+                             ++queuedStarts;
+                     });
+
+    MediaItem item;
+    item.type = MediaType::Video;
+    item.title = QStringLiteral("协调器替换与关闭条目");
+    item.url = server.url(QStringLiteral("/coordinator-shutdown/same.m3u8"));
+    item.online = true;
+
+    QVERIFY(coordinator.requestDownload(QStringLiteral("dl-same"), item, item.url, {}));
+    QTRY_COMPARE_WITH_TIMEOUT(sameStarts, 1, 2000);
+    QVERIFY(coordinator.isActive(QStringLiteral("dl-same")));
+
+    // 同 ID 再次提交：旧活动任务必须先停掉，新请求重新启动。
+    QVERIFY(coordinator.requestDownload(QStringLiteral("dl-same"), item, item.url, {}));
+    QTRY_COMPARE_WITH_TIMEOUT(sameStarts, 2, 2000);
+    QVERIFY(coordinator.isActive(QStringLiteral("dl-same")));
+
+    MediaItem queued = item;
+    queued.title = QStringLiteral("协调器排队条目");
+    queued.url = server.url(QStringLiteral("/coordinator-shutdown/queued.m3u8"));
+    QVERIFY(coordinator.requestDownload(QStringLiteral("dl-queued"), queued, queued.url, {}));
+    QVERIFY(!coordinator.isActive(QStringLiteral("dl-queued")));
+    QCOMPARE(queuedStarts, 0);
+
+    coordinator.shutdown();
+    QVERIFY(!coordinator.isActive(QStringLiteral("dl-same")));
+    // 关闭后不能再有排队任务被拉起。
+    QTest::qWait(300);
+    QCOMPARE(queuedStarts, 0);
+}
 
 void IntegrationTest::hlsCacheBuilderKeepsTrackPathsDistinct()
 {
