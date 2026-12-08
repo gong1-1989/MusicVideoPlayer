@@ -1,0 +1,28 @@
+# 统一编辑器默认：Windows 下源码历来是 CRLF + UTF-8 + 4 空格。
+root = true
+
+[*]
+charset = utf-8
+end_of_line = crlf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+# 源码与工程文件保持 4 空格；文档允许整行空白的语义缩进。
+[*.{cpp,h,hpp,c,cc}]
+indent_size = 4
+
+[CMakeLists.txt]
+indent_size = 4
+
+[*.{json,qss,yml,yaml}]
+indent_size = 2
+
+[*.md]
+# Markdown 用行尾两个空格表示换行，不能裁掉。
+trim_trailing_whitespace = false
+indent_size = 2
+
+[*.{bat,ps1}]
+end_of_line = crlf

@@ -1,0 +1,49 @@
+# 本仓库的 C++ 排版基准，用于新增/改动代码对齐既有风格，不做全仓重排。
+# 既有风格要点：4 空格缩进、函数/类/结构体左花括号换行、控制语句左花括号同行、
+# 引用符靠变量名（QUrl &url）、包含块保持手工分组（项目在内、Qt 在外）。
+Language: Cpp
+Standard: c++17
+
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+AccessModifierOffset: -4
+ColumnLimit: 100
+
+# 与现有代码一致：只对函数、类、结构体换行，if/for/while 与 enum 保持同行。
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterFunction: true
+  AfterClass: true
+  AfterStruct: true
+  AfterControlStatement: Never
+  AfterEnum: false
+  AfterNamespace: false
+  AfterUnion: false
+  AfterExternBlock: false
+  BeforeCatch: false
+  BeforeElse: false
+  SplitEmptyFunction: false
+  SplitEmptyRecord: false
+  SplitEmptyNamespace: false
+
+BreakBeforeBinaryOperators: NonAssignment
+BreakBeforeTernaryOperators: true
+AlignAfterOpenBracket: Align
+AlignOperands: Align
+PointerAlignment: Right
+ReferenceAlignment: Pointer
+SpaceBeforeParens: ControlStatements
+SpaceBeforeRangeBasedForLoopColon: true
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+Cpp11BracedListStyle: true
+DerivePointerAlignment: false
+
+# 包含顺序由人维护：项目头在前、Qt/标准库在后，分块之间有保留原有空行。
+SortIncludes: Never
+
+# 注释里的中文不按列宽硬换行，避免把一句话拆断。
+ReflowComments: false
