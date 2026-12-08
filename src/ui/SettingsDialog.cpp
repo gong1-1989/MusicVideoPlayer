@@ -229,8 +229,7 @@ void SettingsDialog::bindUi()
     m_sourcesButton = ui->btn_sources;
 
     // ---------------------------------------------------------- 外观
-    // 每次打开设置页都重扫 resources/themes：用户新放的主题无需重启即可选择。
-    ThemeManager::instance().refreshUserThemes();
+    // 主题完全内置，设置页只按内置表填充下拉框。
     for (const ThemeInfo &theme : ThemeManager::instance().themes())
         m_theme->addItem(theme.name, theme.id);
 

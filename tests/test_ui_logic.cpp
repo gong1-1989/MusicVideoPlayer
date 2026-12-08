@@ -148,7 +148,7 @@ private slots:
     void listSelectionTextColorMatchesThemeSurface();
     /// 长标题在列表里放不下时，当前行必须真的横向滚动。
     void marqueeScrollsOverlongRowWithoutFocus();
-    void userThemeJsonIsDiscoveredAndRemoved();
+    void externalThemeFilesAreIgnored();
     void customIconFileOverridesBuiltin();
     void comboPopupUsesDarkPaletteInsteadOfSystemWhite();
     void playlistSaveFailureKeepsDirtyAndRetries();
@@ -619,10 +619,11 @@ void UiLogicTest::themeFontScaleChangesFixedPixelSizes()
              QStringLiteral("QWidget { font-size: 10px; } QLabel { font-size: 12px; }"));
 }
 
-void UiLogicTest::userThemeJsonIsDiscoveredAndRemoved()
+void UiLogicTest::externalThemeFilesAreIgnored()
 {
-    // 主题发现走 exe 目录 resources/themes；测试直接在测试程序目录建临时主题，
-    // 用完删除，避免污染真实安装目录。
+    // 主题完全内置：即使程序目录放了合法的主题 JSON+QSS，也不能进主题表和设置页
+    // 下拉框。这条用例锁住“不再读取外部文件”的契约，防止哪天又把 loadUserThemes
+    // 加回来，让旧包里遗留的 light/sakura 文件在运行时复活。
     const QString themeDir = QDir(QCoreApplication::applicationDirPath())
                                  .filePath(QStringLiteral("resources/themes"));
     QVERIFY(QDir().mkpath(themeDir));
@@ -649,54 +650,40 @@ void UiLogicTest::userThemeJsonIsDiscoveredAndRemoved()
     json.close();
 
     ThemeManager &manager = ThemeManager::instance();
-    manager.refreshUserThemes();
-
-    QString accent;
-    QString name;
-    int borderAlpha = -1;
+    bool found = false;
     for (const ThemeInfo &theme : manager.themes()) {
-        if (theme.id != id)
-            continue;
-        accent = theme.accentColor.name();
-        name = theme.name;
-        borderAlpha = theme.stageBorder.alpha();
+        if (theme.id == id)
+            found = true;
+        // 内置主题的 QSS 只能来自 qrc；出现磁盘路径就说明又开始读外部文件了。
+        QVERIFY2(theme.qssPath.startsWith(QStringLiteral(":/themes/")),
+                 qPrintable(QStringLiteral("主题 %1 引用了外部样式：%2")
+                                .arg(theme.id, theme.qssPath)));
     }
-    QCOMPARE(name, QStringLiteral("测试主题"));
-    QCOMPARE(accent, QStringLiteral("#38d6ff"));
-    // #AARRGGBB：alpha 必须在前，否则会变成 RGB 值或被判为非法颜色。
-    QCOMPARE(borderAlpha, 0x3C);
-    // 自定义主题的 QSS 在磁盘上，apply 必须能直接读到。
-    QVERIFY(manager.apply(id));
-    QCOMPARE(manager.current().id, id);
+    QVERIFY2(!found, "外部主题 JSON 不应被加载");
 
-    // 设置页打开时会重扫目录，下拉框必须出现新主题，否则用户根本选不到。
+    // 未注册的 id 不能应用出“半成品主题”，find() 必须回落到 dark。
+    QVERIFY(manager.apply(id));
+    QCOMPARE(manager.current().id, QStringLiteral("dark"));
+
     {
         SettingsDialog dialog;
         QComboBox *combo = dialog.findChild<QComboBox *>(QStringLiteral("combo_theme"));
         QVERIFY(combo != nullptr);
-        QVERIFY(combo->findText(QStringLiteral("测试主题")) >= 0);
+        QCOMPARE(combo->count(), ThemeManager::instance().themes().size());
+        QVERIFY(combo->findText(QStringLiteral("测试主题")) < 0);
     }
 
     QFile::remove(qssPath);
     QFile::remove(jsonPath);
-    manager.refreshUserThemes();
-
-    bool stillThere = false;
-    for (const ThemeInfo &theme : manager.themes()) {
-        if (theme.id == id)
-            stillThere = true;
-    }
-    QVERIFY(!stillThere);
-    // 清掉测试写入的全局样式，避免影响后续用例的调色板断言。
+    // 用例自己在程序目录建了 themes/，跑完把空目录也清掉，别在 build 目录留垃圾。
+    QDir().rmdir(themeDir);
     if (qApp != nullptr)
         qApp->setStyleSheet(QString());
 }
-
 void UiLogicTest::dreamThemesAreRegistered()
 {
-    // 内置主题表必须包含两套新增配色，否则发布包即使带了 QSS 也选不到。
+    // 内置主题表必须包含两套新增配色；主题全在 qrc，不再重扫外部目录。
     ThemeManager &manager = ThemeManager::instance();
-    manager.refreshUserThemes();
 
     QString blueName;
     QString pinkName;
@@ -757,8 +744,8 @@ void UiLogicTest::marqueeScrollsOverlongRowWithoutFocus()
     view.resize(320, 200);
     // 真实程序里 QSS 会给 item 加 padding 和 margin，委托的文本矩形计算必须
     // 在这种样式下也成立；只在裸样式下测会漏掉 QSS 接管 SE_ItemViewItemText 的情况。
-    QFile qssFile(QDir(QCoreApplication::applicationDirPath())
-                      .filePath(QStringLiteral("resources/themes/dark.qss")));
+    // 主题已完全内置，QSS 只存在于 qrc，测试二进制链接了同一份主题资源。
+    QFile qssFile(QStringLiteral(":/themes/dark.qss"));
     if (qssFile.open(QIODevice::ReadOnly))
         qApp->setStyleSheet(QString::fromUtf8(qssFile.readAll()));
     QStandardItemModel model;

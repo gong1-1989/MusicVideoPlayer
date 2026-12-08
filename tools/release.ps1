@@ -491,7 +491,7 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 )
 
 $required = @('MusicVideoPlayer.exe', 'mvp_updater.exe', 'source-probe-cli.exe', 'Qt6Core.dll',
-              'resources/themes/dark.qss', 'resources/ui-icons.json', 'resources/README.md')
+              'resources/ui-icons.json', 'resources/README.md')
 foreach ($name in $required) {
     if (-not (Test-Path -LiteralPath (Join-Path $staging $name))) {
         throw "发布目录缺少必要文件：$name"

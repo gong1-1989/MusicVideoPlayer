@@ -1,9 +1,0 @@
-{
-  "id": "amber",
-  "name": "深色·暮金琥珀",
-  "qss": "amber.qss",
-  "fadeColor": "#1A1210",
-  "accentColor": "#FFA94D",
-  "stageBorder": "#3CFFA94D",
-  "stagePalette": 3
-}

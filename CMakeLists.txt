@@ -452,15 +452,28 @@ set_tests_properties(mvp_ui_logic PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscr
 endif() # BUILD_TESTING
 
 # 主题样式表嵌入资源，ThemeManager 从 :/themes/<id>.qss 加载
+# 主题已完全内置：这里列出的 QSS 是唯一来源，运行时不读 exe 旁任何主题文件。
+set(MVP_THEME_QSS
+    resources/themes/dark.qss
+    resources/themes/amber.qss
+    resources/themes/blue.qss
+    resources/themes/pink.qss
+)
 qt_add_resources(MusicVideoPlayer "app_themes"
     PREFIX "/themes"
     BASE "resources/themes"
-    FILES
-        resources/themes/dark.qss
-        resources/themes/amber.qss
-        resources/themes/blue.qss
-        resources/themes/pink.qss
+    FILES ${MVP_THEME_QSS}
 )
+
+# 测试进程也要能解析 :/themes/<id>.qss：主题改走内置资源后，测试二进制
+# 没有这份 qrc 就一个主题都应用不了，主题相关用例会全部失败。
+if(BUILD_TESTING)
+    qt_add_resources(mvp_ui_tests "app_themes_test"
+        PREFIX "/themes"
+        BASE "resources/themes"
+        FILES ${MVP_THEME_QSS}
+    )
+endif()
 
 # 运行时窗口图标与启动页共用同一份 PNG，避免各处再画一个近似图标
 qt_add_resources(MusicVideoPlayer "app_icons"
@@ -469,16 +482,11 @@ qt_add_resources(MusicVideoPlayer "app_icons"
     FILES resources/icons/app-icon.png
 )
 
-# 用户外观目录：主题 JSON/QSS、自定义图标、说明文档。
-# 构建后复制到程序目录，开发机上改 QSS 立即生效；安装时随发布包一起落地。
+# 用户外观目录：自定义图标、说明文档。主题已完全内置进 qrc，
+# 不再向程序目录复制 themes，避免旧版遗留的 json/qss 被误认为可自定义。
 add_custom_command(TARGET MusicVideoPlayer POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory
-            "$<TARGET_FILE_DIR:MusicVideoPlayer>/resources/themes"
-    COMMAND ${CMAKE_COMMAND} -E make_directory
             "$<TARGET_FILE_DIR:MusicVideoPlayer>/resources/icons"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-            "${CMAKE_CURRENT_SOURCE_DIR}/resources/themes"
-            "$<TARGET_FILE_DIR:MusicVideoPlayer>/resources/themes"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui-icons.json"
             "$<TARGET_FILE_DIR:MusicVideoPlayer>/resources/ui-icons.json"
@@ -579,10 +587,7 @@ install(DIRECTORY licenses DESTINATION .)
 # 应用本体以 MIT 发布，许可证正文随包放在发布目录根下，与关于页文案对应。
 install(FILES LICENSE DESTINATION .)
 
-# 外观资源必须进包：用户拿到就能改主题和图标，而不是只有 exe 里的一份副本。
-# 仅复制说明、JSON、QSS 与应用图标，避免把构建用的大尺寸素材塞进发布包。
-install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/resources/themes"
-    DESTINATION "${CMAKE_INSTALL_BINDIR}/resources")
+# 外观资源只随包分发图标与说明；主题完全内置在 exe 的 qrc 里，不再发 themes 目录。
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons"
     DESTINATION "${CMAKE_INSTALL_BINDIR}/resources"
     FILES_MATCHING PATTERN "app-icon.png")
