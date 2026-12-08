@@ -58,6 +58,7 @@
 #include <QListView>
 #include <QLabel>
 #include <QListWidget>
+#include <QPalette>
 #include <QMainWindow>
 #include <QMessageBox>
 #include <QPlainTextEdit>
@@ -235,6 +236,7 @@ private slots:
     void themeFontScaleChangesFixedPixelSizes();
     void dreamThemesAreRegistered();
     void listSelectionTextColorMatchesThemeSurface();
+    void themeSemanticColorsFollowSurface();
     /// 长标题在列表里放不下时，当前行必须真的横向滚动。
     void marqueeScrollsOverlongCurrentRow();
     void externalThemeFilesAreIgnored();
@@ -828,6 +830,53 @@ void UiLogicTest::listSelectionTextColorMatchesThemeSurface()
                                 .arg(id, text.name())));
     }
     // 恢复默认主题，避免影响后续依赖深色调色板的用例。
+    QVERIFY(manager.apply(QStringLiteral("dark")));
+    if (qApp != nullptr)
+        qApp->setStyleSheet(QString());
+}
+
+void UiLogicTest::themeSemanticColorsFollowSurface()
+{
+    // 状态色过去是写死的十六进制，四套主题共用一套 One Dark 调色板；
+    // 现在每套主题各有一组语义色，并且必须经 readableOnSurface 校正亮度。
+    // 这里对四套主题逐个验证：状态色有效、彼此可区分、亮度落在当前底色一侧，
+    // 同时确认全局 QPalette 跟着主题走（QSS 覆盖不到的地方靠它兜底）。
+    ThemeManager &manager = ThemeManager::instance();
+    for (const ThemeInfo &theme : manager.themes()) {
+        QVERIFY2(manager.apply(theme.id),
+                 qPrintable(QStringLiteral("无法应用主题：") + theme.id));
+        const QColor error = manager.semanticError();
+        const QColor warning = manager.semanticWarning();
+        const QColor success = manager.semanticSuccess();
+        const QColor info = manager.semanticInfo();
+        const QColor conflict = manager.semanticConflict();
+        for (const QColor &color : {error, warning, success, info, conflict}) {
+            QVERIFY2(color.isValid(),
+                     qPrintable(QStringLiteral("主题 %1 缺少语义色").arg(theme.id)));
+        }
+        QVERIFY2(error != success, qPrintable(theme.id));
+        QVERIFY2(info != warning, qPrintable(theme.id));
+
+        const bool lightSurface = theme.fadeColor.lightness() >= 128;
+        for (const QColor &color : {error, warning, success, info, conflict}) {
+            if (lightSurface) {
+                QVERIFY2(color.lightness() < 130,
+                         qPrintable(QStringLiteral("浅色主题 %1 的状态色过亮：%2")
+                                        .arg(theme.id, color.name())));
+            } else {
+                QVERIFY2(color.lightness() > 150,
+                         qPrintable(QStringLiteral("深色主题 %1 的状态色过暗：%2")
+                                        .arg(theme.id, color.name())));
+            }
+        }
+
+        if (qApp != nullptr) {
+            const QPalette palette = qApp->palette();
+            QCOMPARE(palette.color(QPalette::Window), theme.fadeColor);
+            QCOMPARE(palette.color(QPalette::Highlight), theme.accentColor);
+            QCOMPARE(palette.color(QPalette::WindowText), theme.textColor);
+        }
+    }
     QVERIFY(manager.apply(QStringLiteral("dark")));
     if (qApp != nullptr)
         qApp->setStyleSheet(QString());

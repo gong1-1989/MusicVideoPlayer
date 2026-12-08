@@ -2655,56 +2655,56 @@ bool StreamProxy::cacheHasRoom(qint64 bytes, const QString &keepKey, bool diskBa
         return true;
 
     const qint64 need = qMax<qint64>(bytes, 0);
-    auto memoryEntryCount = [this]() {
-        int count = 0;
-        for (const auto &entry : std::as_const(m_cache)) {
-            if (!entry->diskBacked)
-                ++count;
-        }
-        return count;
-    };
-    auto memoryBytes = [this]() {
-        qint64 total = 0;
-        for (const auto &entry : std::as_const(m_cache)) {
-            if (!entry->diskBacked)
-                total += StreamCacheStore::bytes(*entry);
-        }
-        return total;
-    };
-    auto evictOldestInactive = [this, &keepKey]() {
-        QString oldestKey;
-        qint64 oldest = std::numeric_limits<qint64>::max();
-        for (auto it = m_cache.cbegin(); it != m_cache.cend(); ++it) {
-            if (it.key() == keepKey || it.value()->diskBacked)
-                continue;
-            bool active = false;
-            for (const QPointer<QTcpSocket> &client : std::as_const(it.value()->clients)) {
-                if (!client.isNull() && client->state() == QAbstractSocket::ConnectedState) {
-                    active = true;
-                    break;
-                }
-            }
-            if (active)
-                continue;
-            if (it.value()->lastUsedMs < oldest) {
-                oldest = it.value()->lastUsedMs;
-                oldestKey = it.key();
-            }
-        }
-        if (oldestKey.isEmpty())
-            return false;
-        dropCacheEntry(oldestKey);
+    qint64 totalBytes = 0;
+    int entryCount = 0;
+    for (const auto &entry : std::as_const(m_cache)) {
+        if (entry->diskBacked)
+            continue;
+        totalBytes += StreamCacheStore::bytes(*entry);
+        ++entryCount;
+    }
+    if (entryCount < kMaxCacheEntries && totalBytes + need <= kMaxCacheTotalBytes)
         return true;
+
+    // 一次遍历收集可淘汰候选并按最久未用排序，再线性淘汰；
+    // 过去每淘汰一条就全表重扫一次，条目上限 256 时最坏是 O(n²)。
+    struct Victim
+    {
+        QString key;
+        qint64 bytes;
+        qint64 lastUsedMs;
     };
+    QList<Victim> victims;
+    victims.reserve(entryCount);
+    for (auto it = m_cache.cbegin(); it != m_cache.cend(); ++it) {
+        const QSharedPointer<CacheEntry> &entry = it.value();
+        if (it.key() == keepKey || entry->diskBacked)
+            continue;
+        bool active = false;
+        for (const QPointer<QTcpSocket> &client : std::as_const(entry->clients)) {
+            if (!client.isNull() && client->state() == QAbstractSocket::ConnectedState) {
+                active = true;
+                break;
+            }
+        }
+        if (active)
+            continue;
+        victims.append({it.key(), StreamCacheStore::bytes(*entry), entry->lastUsedMs});
+    }
+    std::sort(victims.begin(), victims.end(), [](const Victim &lhs, const Victim &rhs) {
+        return lhs.lastUsedMs < rhs.lastUsedMs;
+    });
 
     // 满额时立即淘汰最久未使用的空闲分片，而不是拒绝新分片后干等 30 分钟。
     // 30 分钟只负责清理长期不用的条目；所有条目都在被播放器读取时才放弃缓存。
-    while (memoryEntryCount() >= kMaxCacheEntries
-           || memoryBytes() + need > kMaxCacheTotalBytes) {
-        if (!evictOldestInactive())
-            return false;
+    for (const Victim &victim : std::as_const(victims)) {
+        if (entryCount < kMaxCacheEntries && totalBytes + need <= kMaxCacheTotalBytes)
+            break;
+        totalBytes -= victim.bytes;
+        --entryCount;
+        dropCacheEntry(victim.key);
     }
-    return true;
+    return entryCount < kMaxCacheEntries && totalBytes + need <= kMaxCacheTotalBytes;
 }
 
 /// @brief 按最久未使用顺序淘汰缓存，保留 keepKey。
@@ -2746,32 +2746,43 @@ void StreamProxy::pruneCache(const QString &keepKey)
         dropCacheEntry(key);
     }
 
-    while (memoryEntries > kMaxCacheEntries || totalBytes > kMaxCacheTotalBytes) {
-        QString oldestKey;
-        qint64 oldest = std::numeric_limits<qint64>::max();
-        for (auto it = m_cache.cbegin(); it != m_cache.cend(); ++it) {
-            if (it.key() == keepKey)
-                continue;
-            bool active = false;
-            for (const QPointer<QTcpSocket> &client : std::as_const(it.value()->clients)) {
-                if (!client.isNull() && client->state() == QAbstractSocket::ConnectedState) {
-                    active = true;
-                    break;
-                }
-            }
-            if (active)
-                continue;
-            if (it.value()->lastUsedMs < oldest) {
-                oldest = it.value()->lastUsedMs;
-                oldestKey = it.key();
+    // 与 cacheHasRoom 同一策略：先一次性排出最久未用候选，再按需线性淘汰，
+    // 避免“淘汰一条、全表重扫一次”的 O(n²) 行为。
+    struct Victim
+    {
+        QString key;
+        qint64 bytes = 0;
+        qint64 lastUsedMs = 0;
+        bool diskBacked = false;
+    };
+    QList<Victim> victims;
+    victims.reserve(m_cache.size());
+    for (auto it = m_cache.cbegin(); it != m_cache.cend(); ++it) {
+        if (it.key() == keepKey)
+            continue;
+        const QSharedPointer<CacheEntry> &entry = it.value();
+        bool active = false;
+        for (const QPointer<QTcpSocket> &client : std::as_const(entry->clients)) {
+            if (!client.isNull() && client->state() == QAbstractSocket::ConnectedState) {
+                active = true;
+                break;
             }
         }
-        if (oldestKey.isEmpty())
+        if (active)
+            continue;
+        victims.append({it.key(), entry->diskBacked ? 0 : StreamCacheStore::bytes(*entry),
+                        entry->lastUsedMs, entry->diskBacked});
+    }
+    std::sort(victims.begin(), victims.end(), [](const Victim &lhs, const Victim &rhs) {
+        return lhs.lastUsedMs < rhs.lastUsedMs;
+    });
+    for (const Victim &victim : std::as_const(victims)) {
+        if (memoryEntries <= kMaxCacheEntries && totalBytes <= kMaxCacheTotalBytes)
             break;
-        if (!m_cache.value(oldestKey)->diskBacked) {
-            totalBytes -= StreamCacheStore::bytes(*m_cache.value(oldestKey));
+        if (!victim.diskBacked) {
+            totalBytes -= victim.bytes;
             --memoryEntries;
         }
-        dropCacheEntry(oldestKey);
+        dropCacheEntry(victim.key);
     }
 }

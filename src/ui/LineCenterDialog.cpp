@@ -251,11 +251,9 @@ void LineCenterDialog::updateRow(int row)
                                 formatStamp(line.state.lastFailureAtMs),
                                 line.state.lastError.isEmpty() ? tr("无") : line.state.lastError));
     if (line.state.lastFailureAtMs > line.state.lastSuccessAtMs)
-        result->setForeground(ThemeManager::instance().readableOnSurface(
-            QColor(QStringLiteral("#e06c75"))));
+        result->setForeground(ThemeManager::instance().semanticError());
     else if (line.state.lastSuccessAtMs > 0)
-        result->setForeground(ThemeManager::instance().readableOnSurface(
-            QColor(QStringLiteral("#98c379"))));
+        result->setForeground(ThemeManager::instance().semanticSuccess());
     m_table->setItem(row, kColumnResult, result);
 
     auto *address = readOnlyItem(line.addressText);
@@ -265,8 +263,7 @@ void LineCenterDialog::updateRow(int row)
     auto *lock = readOnlyItem(locked ? tr("已锁定") : QString());
     lock->setTextAlignment(Qt::AlignCenter);
     if (locked)
-        lock->setForeground(ThemeManager::instance().readableOnSurface(
-            QColor(QStringLiteral("#61afef"))));
+        lock->setForeground(ThemeManager::instance().semanticInfo());
     m_table->setItem(row, kColumnLock, lock);
 }
 
@@ -312,10 +309,8 @@ void LineCenterDialog::setStatus(const QString &text, bool warning)
         return;
     m_status->setText(text);
     m_status->setStyleSheet(
-        warning ? QStringLiteral("color:%1;").arg(
-                      ThemeManager::instance()
-                          .readableOnSurface(QColor(QStringLiteral("#e06c75")))
-                          .name())
+        warning ? QStringLiteral("color:%1;")
+                      .arg(ThemeManager::instance().semanticError().name())
                 : QString());
 }
 

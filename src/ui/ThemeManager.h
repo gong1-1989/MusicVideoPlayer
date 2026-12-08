@@ -21,6 +21,18 @@ struct ThemeInfo {
     /// 音乐动感视图的配色序号（0..3）。主题是唯一入口：界面样式和动感
     /// 视图配色同属一套主题，设置页不再单列一个“舞台配色”下拉。
     int stagePalette = 0;
+    /// 全局文字色：与各主题 QSS 的 QWidget 文本色一致，用于 QPalette。
+    QColor textColor;
+    /// 面板/输入框底色：QPalette Window/Base/Button 的派生基准。
+    QColor panelColor;
+    /// 语义色（异常/警告/成功/提示/冲突）。过去在对话框里写死十六进制，
+    /// 只有亮度被校正、色相固定在 One Dark 调色板，四套主题下不成套；
+    /// 现在每套主题各有一组，界面统一从 ThemeManager 取。
+    QColor errorColor;
+    QColor warningColor;
+    QColor successColor;
+    QColor infoColor;
+    QColor conflictColor;
 };
 
 class QComboBox;
@@ -55,6 +67,15 @@ public:
     /// 状态色过去在对话框里写死十六进制，浅色主题下会因亮度不合适而发灰或刺眼；
     /// 这里只改 HSL 的亮度、保留色相与饱和度，深底提亮、浅底压暗。
     QColor readableOnSurface(const QColor &base) const;
+
+    /// 当前主题的语义色（已按底色校正可读性）：异常、警告、成功、提示、冲突。
+    /// @note 界面不要再直接写 `#e06c75` 之类的十六进制；新增状态色时先加进
+    ///       ThemeInfo，由四套主题各自给值，否则浅色主题会沿用深色调。
+    QColor semanticError() const;
+    QColor semanticWarning() const;
+    QColor semanticSuccess() const;
+    QColor semanticInfo() const;
+    QColor semanticConflict() const;
 
     /// 按主题给 QComboBox 弹层直接写入调色板/局部样式。
     /// QSS 的 QComboBox QAbstractItemView 在部分平台上命不中弹层，弹层会回落到

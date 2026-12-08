@@ -39,6 +39,7 @@
 #include "net/NetLimits.h"
 #include "stream/StreamTokenRegistry.h"
 #include "util/Aes128Cbc.h"
+#include "util/ByteFormat.h"
 #include "util/HeaderPolicy.h"
 #include "util/HtmlText.h"
 #include "util/MediaExtensions.h"
@@ -1027,6 +1028,8 @@ private slots:
     void playbackSeekStepClampsToMediaBounds();
     void sourceConfigJsonRoundTrip();
     void sourceRegistryKeepsLongTermSeedsOnly();
+    void seedSourcesShareMaccmsFieldMapping();
+    void byteFormatUsesSingleUnitScale();
     void sourceConfigSecretsNotPlaintext();
     void sourceConfigRejectsIncompleteConfig();
     void sourceConfigNormalizesTimeout();
@@ -2175,6 +2178,50 @@ void CoreLogicTest::sourceRegistryKeepsLongTermSeedsOnly()
         qunsetenv("MVP_DATA_DIR");
     else
         qputenv("MVP_DATA_DIR", oldDataDir);
+}
+
+void CoreLogicTest::seedSourcesShareMaccmsFieldMapping()
+{
+    // 预置源里 14 个内置影视源共用一份字段映射（JSON 中的 ${MACCMS_VOD_FIELDS}
+    // 占位符在解析前被替换）。这里锁住替换结果：一旦占位符没有被替换，或映射
+    // 被改成别的字段名，内置影视源会静默搜不到内容，光看配置有效性查不出来。
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QByteArray oldDataDir = qgetenv("MVP_DATA_DIR");
+    qputenv("MVP_DATA_DIR", temp.path().toUtf8());
+
+    SourceRegistry registry;
+    QVERIFY2(registry.load(), qPrintable(registry.lastError()));
+
+    const SourceConfig video = registry.sourceById(QStringLiteral("web_360zy"));
+    QCOMPARE(video.fields.value(QStringLiteral("id")), QStringLiteral("vod_id"));
+    QCOMPARE(video.fields.value(QStringLiteral("streamUrl")), QStringLiteral("vod_play_url"));
+    QCOMPARE(video.fields.value(QStringLiteral("posterUrl")), QStringLiteral("vod_pic"));
+
+    // 所有字段值里都不能残留占位符文本；否则说明替换漏掉了一条。
+    for (const SourceConfig &seed : registry.sources()) {
+        for (const QString &value : seed.fields) {
+            QVERIFY2(!value.contains(QStringLiteral("MACCMS_VOD_FIELDS")), qPrintable(seed.id));
+        }
+        QVERIFY2(!seed.urlTemplate.contains(QStringLiteral("MACCMS_VOD_FIELDS")),
+                 qPrintable(seed.id));
+    }
+    qputenv("MVP_DATA_DIR", oldDataDir);
+}
+
+void CoreLogicTest::byteFormatUsesSingleUnitScale()
+{
+    // 缓存页、更新设置页、更新下载器共用 ByteFormat；这里锁住单位与小数位口径，
+    // 避免某一处又退回“0 MB”或“1023.0 B”之类的旧写法。
+    QCOMPARE(ByteFormat::formatBytes(0), QStringLiteral("0 B"));
+    QCOMPARE(ByteFormat::formatBytes(-1), QStringLiteral("0 B"));
+    QCOMPARE(ByteFormat::formatBytes(1), QStringLiteral("1 B"));
+    QCOMPARE(ByteFormat::formatBytes(1023), QStringLiteral("1023 B"));
+    QCOMPARE(ByteFormat::formatBytes(1024), QStringLiteral("1.0 KB"));
+    QCOMPARE(ByteFormat::formatBytes(1536), QStringLiteral("1.5 KB"));
+    QCOMPARE(ByteFormat::formatBytes(1024LL * 1024), QStringLiteral("1.0 MB"));
+    QCOMPARE(ByteFormat::formatBytes(1024LL * 1024 * 1024), QStringLiteral("1.00 GB"));
+    QCOMPARE(ByteFormat::formatBytes(3LL * 1024 * 1024 * 1024), QStringLiteral("3.00 GB"));
 }
 
 void CoreLogicTest::sourceConfigSecretsNotPlaintext()

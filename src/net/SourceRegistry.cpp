@@ -29,6 +29,21 @@ constexpr qint64 kMaxSourceFileBytes = 16 * 1024 * 1024;
 /// 才默认启用。同一站点的主接口与 /from/xxx/ 优化通道返回同一批数据，只保留主接口，
 /// 避免搜索结果重复。
 /// 网易云完全由配置描述，fee 过滤规则也在配置里，用户可自行修改。
+/// @brief 内置 maccms 影视源共用的字段映射。
+/// @note 预置 JSON 用 ${MACCMS_VOD_FIELDS} 占位，解析前替换成这一段：14 个内置影视源
+///       的映射只保留一份，改字段不会漏改其中几个而让解析行为悄悄分叉。
+const char *kMaccmsVodFields = R"JSON({
+          "id": "vod_id",
+          "title": "vod_name",
+          "artist": "vod_actor",
+          "posterUrl": "vod_pic",
+          "year": "vod_year",
+          "area": "vod_area",
+          "genre": "type_name",
+          "description": "vod_blurb",
+          "streamUrl": "vod_play_url"
+        })JSON";
+
 const char *kSeedSources = R"JSON(
 [
   {
@@ -119,17 +134,7 @@ const char *kSeedSources = R"JSON(
     "url": "https://360zy.com/api.php/provide/vod/?ac=detail&wd={keyword}",
     "itemsPath": "list",
     "streamKind": "episodes",
-    "fields": {
-      "id": "vod_id",
-      "title": "vod_name",
-      "artist": "vod_actor",
-      "posterUrl": "vod_pic",
-      "year": "vod_year",
-      "area": "vod_area",
-      "genre": "type_name",
-      "description": "vod_blurb",
-      "streamUrl": "vod_play_url"
-    }
+    "fields": ${MACCMS_VOD_FIELDS}
   },
   {
     "id": "web_bdzy",
@@ -141,17 +146,7 @@ const char *kSeedSources = R"JSON(
     "url": "https://api.apibdzy.com/api.php/provide/vod/?ac=detail&wd={keyword}",
     "itemsPath": "list",
     "streamKind": "episodes",
-    "fields": {
-      "id": "vod_id",
-      "title": "vod_name",
-      "artist": "vod_actor",
-      "posterUrl": "vod_pic",
-      "year": "vod_year",
-      "area": "vod_area",
-      "genre": "type_name",
-      "description": "vod_blurb",
-      "streamUrl": "vod_play_url"
-    }
+    "fields": ${MACCMS_VOD_FIELDS}
   },
   {
     "id": "web_hhzy",
@@ -163,17 +158,7 @@ const char *kSeedSources = R"JSON(
     "url": "https://hhzyapi.com/api.php/provide/vod/?ac=detail&wd={keyword}",
     "itemsPath": "list",
     "streamKind": "episodes",
-    "fields": {
-      "id": "vod_id",
-      "title": "vod_name",
-      "artist": "vod_actor",
-      "posterUrl": "vod_pic",
-      "year": "vod_year",
-      "area": "vod_area",
-      "genre": "type_name",
-      "description": "vod_blurb",
-      "streamUrl": "vod_play_url"
-    }
+    "fields": ${MACCMS_VOD_FIELDS}
   },
   {
     "id": "web_hnzy",
@@ -185,17 +170,7 @@ const char *kSeedSources = R"JSON(
     "url": "https://www.hongniuzy2.com/api.php/provide/vod/?ac=detail&wd={keyword}",
     "itemsPath": "list",
     "streamKind": "episodes",
-    "fields": {
-      "id": "vod_id",
-      "title": "vod_name",
-      "artist": "vod_actor",
-      "posterUrl": "vod_pic",
-      "year": "vod_year",
-      "area": "vod_area",
-      "genre": "type_name",
-      "description": "vod_blurb",
-      "streamUrl": "vod_play_url"
-    }
+    "fields": ${MACCMS_VOD_FIELDS}
   },
   {
     "id": "web_zuid",
@@ -207,17 +182,7 @@ const char *kSeedSources = R"JSON(
     "url": "https://api.zuidapi.com/api.php/provide/vod/?ac=detail&wd={keyword}",
     "itemsPath": "list",
     "streamKind": "episodes",
-    "fields": {
-      "id": "vod_id",
-      "title": "vod_name",
-      "artist": "vod_actor",
-      "posterUrl": "vod_pic",
-      "year": "vod_year",
-      "area": "vod_area",
-      "genre": "type_name",
-      "description": "vod_blurb",
-      "streamUrl": "vod_play_url"
-    }
+    "fields": ${MACCMS_VOD_FIELDS}
   },
   {
     "id": "web_wujin",
@@ -229,17 +194,7 @@ const char *kSeedSources = R"JSON(
     "url": "https://api.wujinapi.com/api.php/provide/vod/?ac=detail&wd={keyword}",
     "itemsPath": "list",
     "streamKind": "episodes",
-    "fields": {
-      "id": "vod_id",
-      "title": "vod_name",
-      "artist": "vod_actor",
-      "posterUrl": "vod_pic",
-      "year": "vod_year",
-      "area": "vod_area",
-      "genre": "type_name",
-      "description": "vod_blurb",
-      "streamUrl": "vod_play_url"
-    }
+    "fields": ${MACCMS_VOD_FIELDS}
   },
   {
     "id": "web_jyzy1",
@@ -251,17 +206,7 @@ const char *kSeedSources = R"JSON(
     "url": "https://jyzy1.com/api.php/provide/vod/?ac=detail&wd={keyword}",
     "itemsPath": "list",
     "streamKind": "episodes",
-    "fields": {
-      "id": "vod_id",
-      "title": "vod_name",
-      "artist": "vod_actor",
-      "posterUrl": "vod_pic",
-      "year": "vod_year",
-      "area": "vod_area",
-      "genre": "type_name",
-      "description": "vod_blurb",
-      "streamUrl": "vod_play_url"
-    }
+    "fields": ${MACCMS_VOD_FIELDS}
   },
   {
     "id": "web_jyzy2",
@@ -273,17 +218,7 @@ const char *kSeedSources = R"JSON(
     "url": "https://jyzy2.com/api.php/provide/vod/?ac=detail&wd={keyword}",
     "itemsPath": "list",
     "streamKind": "episodes",
-    "fields": {
-      "id": "vod_id",
-      "title": "vod_name",
-      "artist": "vod_actor",
-      "posterUrl": "vod_pic",
-      "year": "vod_year",
-      "area": "vod_area",
-      "genre": "type_name",
-      "description": "vod_blurb",
-      "streamUrl": "vod_play_url"
-    }
+    "fields": ${MACCMS_VOD_FIELDS}
   },
   {
     "id": "web_jyzy3",
@@ -295,17 +230,7 @@ const char *kSeedSources = R"JSON(
     "url": "https://jyzy3.com/api.php/provide/vod/?ac=detail&wd={keyword}",
     "itemsPath": "list",
     "streamKind": "episodes",
-    "fields": {
-      "id": "vod_id",
-      "title": "vod_name",
-      "artist": "vod_actor",
-      "posterUrl": "vod_pic",
-      "year": "vod_year",
-      "area": "vod_area",
-      "genre": "type_name",
-      "description": "vod_blurb",
-      "streamUrl": "vod_play_url"
-    }
+    "fields": ${MACCMS_VOD_FIELDS}
   },
   {
     "id": "web_lzizy1",
@@ -317,17 +242,7 @@ const char *kSeedSources = R"JSON(
     "url": "https://lzizy1.com/api.php/provide/vod/?ac=detail&wd={keyword}",
     "itemsPath": "list",
     "streamKind": "episodes",
-    "fields": {
-      "id": "vod_id",
-      "title": "vod_name",
-      "artist": "vod_actor",
-      "posterUrl": "vod_pic",
-      "year": "vod_year",
-      "area": "vod_area",
-      "genre": "type_name",
-      "description": "vod_blurb",
-      "streamUrl": "vod_play_url"
-    }
+    "fields": ${MACCMS_VOD_FIELDS}
   },
   {
     "id": "web_lzizy2",
@@ -339,17 +254,7 @@ const char *kSeedSources = R"JSON(
     "url": "https://lzizy2.com/api.php/provide/vod/?ac=detail&wd={keyword}",
     "itemsPath": "list",
     "streamKind": "episodes",
-    "fields": {
-      "id": "vod_id",
-      "title": "vod_name",
-      "artist": "vod_actor",
-      "posterUrl": "vod_pic",
-      "year": "vod_year",
-      "area": "vod_area",
-      "genre": "type_name",
-      "description": "vod_blurb",
-      "streamUrl": "vod_play_url"
-    }
+    "fields": ${MACCMS_VOD_FIELDS}
   },
   {
     "id": "web_lzizy3",
@@ -361,17 +266,7 @@ const char *kSeedSources = R"JSON(
     "url": "https://lzizy3.com/api.php/provide/vod/?ac=detail&wd={keyword}",
     "itemsPath": "list",
     "streamKind": "episodes",
-    "fields": {
-      "id": "vod_id",
-      "title": "vod_name",
-      "artist": "vod_actor",
-      "posterUrl": "vod_pic",
-      "year": "vod_year",
-      "area": "vod_area",
-      "genre": "type_name",
-      "description": "vod_blurb",
-      "streamUrl": "vod_play_url"
-    }
+    "fields": ${MACCMS_VOD_FIELDS}
   },
   {
     "id": "web_lzizy4",
@@ -383,17 +278,7 @@ const char *kSeedSources = R"JSON(
     "url": "https://lzizy4.com/api.php/provide/vod/?ac=detail&wd={keyword}",
     "itemsPath": "list",
     "streamKind": "episodes",
-    "fields": {
-      "id": "vod_id",
-      "title": "vod_name",
-      "artist": "vod_actor",
-      "posterUrl": "vod_pic",
-      "year": "vod_year",
-      "area": "vod_area",
-      "genre": "type_name",
-      "description": "vod_blurb",
-      "streamUrl": "vod_play_url"
-    }
+    "fields": ${MACCMS_VOD_FIELDS}
   },
   {
     "id": "web_lzizy5",
@@ -405,17 +290,7 @@ const char *kSeedSources = R"JSON(
     "url": "https://lzizy5.com/api.php/provide/vod/?ac=detail&wd={keyword}",
     "itemsPath": "list",
     "streamKind": "episodes",
-    "fields": {
-      "id": "vod_id",
-      "title": "vod_name",
-      "artist": "vod_actor",
-      "posterUrl": "vod_pic",
-      "year": "vod_year",
-      "area": "vod_area",
-      "genre": "type_name",
-      "description": "vod_blurb",
-      "streamUrl": "vod_play_url"
-    }
+    "fields": ${MACCMS_VOD_FIELDS}
   },
   {
     "id": "itunes",
@@ -483,7 +358,11 @@ const QVector<SourceConfig> &seedSources()
     static const QVector<SourceConfig> configs = [] {
         QVector<SourceConfig> parsed;
         QJsonParseError parseError{};
-        const QJsonDocument seed = QJsonDocument::fromJson(QByteArray(kSeedSources), &parseError);
+        // 先替换共用字段映射占位符，再按普通 JSON 解析：预置源文件保持可读，
+        // 也不会因为“字段对象写两遍”而出现两份不一致的映射。
+        QByteArray seedJson(kSeedSources);
+        seedJson.replace("${MACCMS_VOD_FIELDS}", kMaccmsVodFields);
+        const QJsonDocument seed = QJsonDocument::fromJson(seedJson, &parseError);
         if (parseError.error != QJsonParseError::NoError)
             return parsed;
         for (const QJsonValue &entry : seed.array()) {

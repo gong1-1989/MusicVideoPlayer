@@ -262,11 +262,9 @@ void CacheCenterWidget::rebuildRows()
                                                                      : tr("音乐")));
         auto *status = readOnlyItem(statusText(entry));
         if (entry.damaged) {
-            status->setForeground(ThemeManager::instance().readableOnSurface(
-                QColor(QStringLiteral("#e06c75"))));
+            status->setForeground(ThemeManager::instance().semanticError());
         } else if (!entry.complete) {
-            status->setForeground(ThemeManager::instance().readableOnSurface(
-                QColor(QStringLiteral("#d19a66"))));
+            status->setForeground(ThemeManager::instance().semanticWarning());
         }
         m_table->setItem(row, kColumnStatus, status);
         m_table->setItem(row, kColumnSize, readOnlyItem(formatBytes(entry.bytes)));
@@ -581,10 +579,8 @@ void CacheCenterWidget::setStatus(const QString &text, bool warning)
 {
     m_status->setText(text);
     m_status->setStyleSheet(
-        warning ? QStringLiteral("color:%1;").arg(
-                      ThemeManager::instance()
-                          .readableOnSurface(QColor(QStringLiteral("#e06c75")))
-                          .name())
+        warning ? QStringLiteral("color:%1;")
+                      .arg(ThemeManager::instance().semanticError().name())
                 : QString());
 }
 

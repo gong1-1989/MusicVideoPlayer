@@ -37,6 +37,49 @@ QString rgbaCss(const QColor &color, int alphaPercent)
         .arg(color.blue())
         .arg(qBound(0, alphaPercent, 100));
 }
+/// @brief 按主题生成全局 QPalette。
+/// @note 只负责 QSS 覆盖不到的绘制：滚动条箭头、未命中选择器的容器底、
+///       部分仍按调色板绘制的原生控件。颜色全部由 ThemeInfo 派生，
+///       不再维护第二份配色表，切主题时不会出现残留的系统浅色底。
+QPalette buildPalette(const ThemeInfo &theme, const QColor &selectionText)
+{
+    const bool lightSurface = theme.fadeColor.lightness() >= 128;
+    const QColor window = theme.fadeColor;
+    const QColor base = theme.panelColor.isValid()
+                            ? theme.panelColor
+                            : window.lighter(lightSurface ? 106 : 118);
+    const QColor button = window.lighter(lightSurface ? 102 : 112);
+    const QColor text = theme.textColor.isValid()
+                            ? theme.textColor
+                            : (lightSurface ? QColor(0x2b, 0x3b, 0x45)
+                                            : QColor(0xdf, 0xe4, 0xff));
+    const QColor disabledText = blendColor(text, window, 0.55);
+
+    QPalette palette;
+    palette.setColor(QPalette::Window, window);
+    palette.setColor(QPalette::WindowText, text);
+    palette.setColor(QPalette::Base, base);
+    palette.setColor(QPalette::AlternateBase, base.lighter(lightSurface ? 97 : 108));
+    palette.setColor(QPalette::Text, text);
+    palette.setColor(QPalette::Button, button);
+    palette.setColor(QPalette::ButtonText, text);
+    palette.setColor(QPalette::ToolTipBase, base);
+    palette.setColor(QPalette::ToolTipText, text);
+    palette.setColor(QPalette::Highlight, theme.accentColor);
+    palette.setColor(QPalette::HighlightedText, selectionText);
+    palette.setColor(QPalette::Link, theme.accentColor);
+    palette.setColor(QPalette::PlaceholderText, blendColor(text, window, 0.45));
+
+    for (QPalette::ColorRole role :
+         {QPalette::WindowText, QPalette::Text, QPalette::ButtonText}) {
+        palette.setColor(QPalette::Disabled, role, disabledText);
+    }
+    palette.setColor(QPalette::Disabled, QPalette::Base, blendColor(base, window, 0.25));
+    palette.setColor(QPalette::Disabled, QPalette::Button, blendColor(button, window, 0.25));
+    palette.setColor(QPalette::Disabled, QPalette::Highlight,
+                     blendColor(theme.accentColor, window, 0.55));
+    return palette;
+}
 
 } // namespace
 
@@ -70,16 +113,32 @@ QVector<ThemeInfo> ThemeManager::builtinThemes()
     return {
         {QStringLiteral("dark"), QStringLiteral("深色·夜潮青紫"),
          QStringLiteral(":/themes/dark.qss"), QColor(0x10, 0x12, 0x26),
-         QColor(0x6f, 0xe6, 0xff), QColor(120, 170, 235, 60), 0},
+         QColor(0x6f, 0xe6, 0xff), QColor(120, 170, 235, 60), 0,
+         QColor(0xdf, 0xe4, 0xff), QColor(0x17, 0x1a, 0x30),
+         QColor(0xe0, 0x6c, 0x75), QColor(0xd1, 0x9a, 0x66),
+         QColor(0x98, 0xc3, 0x79), QColor(0x61, 0xaf, 0xef),
+         QColor(0xff, 0x6b, 0x92)},
         {QStringLiteral("amber"), QStringLiteral("深色·暮金琥珀"),
          QStringLiteral(":/themes/amber.qss"), QColor(0x1a, 0x12, 0x10),
-         QColor(0xff, 0xa9, 0x4d), QColor(255, 169, 77, 60), 1},
+         QColor(0xff, 0xa9, 0x4d), QColor(255, 169, 77, 60), 1,
+         QColor(0xf5, 0xea, 0xd9), QColor(0x24, 0x1a, 0x15),
+         QColor(0xe8, 0x70, 0x6a), QColor(0xe0, 0xa9, 0x5c),
+         QColor(0x9f, 0xca, 0x72), QColor(0x6f, 0xb3, 0xe8),
+         QColor(0xff, 0x8f, 0x9f)},
         {QStringLiteral("blue"), QStringLiteral("浅色·冰川蓝"),
          QStringLiteral(":/themes/blue.qss"), QColor(0xe8, 0xf7, 0xff),
-         QColor(0x21, 0x78, 0xac), QColor(33, 120, 172, 70), 0},
+         QColor(0x21, 0x78, 0xac), QColor(33, 120, 172, 70), 0,
+         QColor(0x2b, 0x3b, 0x45), QColor(0xff, 0xff, 0xff),
+         QColor(0xc9, 0x45, 0x5a), QColor(0xa9, 0x75, 0x1f),
+         QColor(0x3d, 0x8b, 0x57), QColor(0x2f, 0x74, 0xc0),
+         QColor(0xd1, 0x47, 0x7f)},
         {QStringLiteral("pink"), QStringLiteral("浅色·樱粉"),
          QStringLiteral(":/themes/pink.qss"), QColor(0xff, 0xf6, 0xfa),
-         QColor(0xe8, 0x5f, 0xae), QColor(232, 95, 174, 70), 1},
+         QColor(0xe8, 0x5f, 0xae), QColor(232, 95, 174, 70), 1,
+         QColor(0x48, 0x28, 0x38), QColor(0xff, 0xff, 0xff),
+         QColor(0xc9, 0x4a, 0x63), QColor(0xb0, 0x78, 0x1f),
+         QColor(0x3f, 0x8f, 0x66), QColor(0x4a, 0x74, 0xb8),
+         QColor(0xe8, 0x5f, 0xae)},
     };
 }
 
@@ -148,6 +207,36 @@ QColor ThemeManager::readableOnSurface(const QColor &base) const
     return color;
 }
 
+/// @brief 当前主题的异常色（已校正可读性）。
+QColor ThemeManager::semanticError() const
+{
+    return readableOnSurface(current().errorColor);
+}
+
+/// @brief 当前主题的警告色（已校正可读性）。
+QColor ThemeManager::semanticWarning() const
+{
+    return readableOnSurface(current().warningColor);
+}
+
+/// @brief 当前主题的成功色（已校正可读性）。
+QColor ThemeManager::semanticSuccess() const
+{
+    return readableOnSurface(current().successColor);
+}
+
+/// @brief 当前主题的提示色（已校正可读性）。
+QColor ThemeManager::semanticInfo() const
+{
+    return readableOnSurface(current().infoColor);
+}
+
+/// @brief 当前主题的冲突色（已校正可读性），用于快捷键重复等需要拉开层次的状态。
+QColor ThemeManager::semanticConflict() const
+{
+    return readableOnSurface(current().conflictColor);
+}
+
 /// @brief 加载指定主题的 QSS，按当前字号缩放后应用到 QApplication。
 /// @return 样式文件缺失或读取失败返回 false，并保留当前样式。
 /// @note 只有成功读到 QSS 才更新 m_currentId 并发出 themeChanged，避免
@@ -167,6 +256,10 @@ bool ThemeManager::apply(const QString &id)
     // 先切 m_currentId，随后补下拉框弹层时 applyComboBoxTheme 才能取到新主题。
     m_currentId = theme.id;
     if (qApp != nullptr) {
+        // QSS 只管 QSS 能表达的部分；滚动条箭头、部分原生绘制的控件、
+        // 未被选择器命中的容器底仍读 QPalette，过去一直沿用系统浅色调色板，
+        // 深色主题下会出现白块，这里按主题重建一份全局调色板。
+        qApp->setPalette(buildPalette(theme, listSelectionTextColor()));
         qApp->setStyleSheet(styleSheet);
         // 全局 QSS 对 QComboBoxPrivateContainer 的命中在不同平台不一致；
         // 对已存在的下拉框逐个补写弹层调色板，运行时新建的由 eventFilter 兜底。

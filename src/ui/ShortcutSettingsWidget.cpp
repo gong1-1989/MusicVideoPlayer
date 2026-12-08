@@ -208,9 +208,7 @@ void ShortcutSettingsWidget::refreshConflictHint()
             AppShortcuts::conflictMessage(duplicate).replace(QLatin1Char('\n'),
                                                              QStringLiteral("；"))));
         m_hint->setStyleSheet(
-            QStringLiteral("color:%1;").arg(
-                ThemeManager::instance()
-                    .readableOnSurface(QColor(QStringLiteral("#ff6b92")))
-                    .name()));
+            QStringLiteral("color:%1;")
+                .arg(ThemeManager::instance().semanticConflict().name()));
     }
 }
