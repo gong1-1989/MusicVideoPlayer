@@ -707,12 +707,13 @@ void UiLogicTest::dreamThemesAreRegistered()
             pinkAccent = theme.accentColor.name();
         }
     }
-    QCOMPARE(blueName, QStringLiteral("蓝色梦幻"));
-    QCOMPARE(pinkName, QStringLiteral("粉色梦幻"));
+    QCOMPARE(blueName, QStringLiteral("浅色·冰川蓝"));
+    QCOMPARE(pinkName, QStringLiteral("浅色·樱粉"));
     QCOMPARE(blueAccent, QStringLiteral("#2178ac"));
     QCOMPARE(pinkAccent, QStringLiteral("#e85fae"));
-    // dark/light 仍是默认回退项，新增主题不能挤掉旧 id。
+    // 只保留四套主题：dark/amber/blue/pink；dark 仍是默认回退项。
     QVERIFY(manager.themes().first().id == QStringLiteral("dark"));
+    QCOMPARE(manager.themes().size(), 4);
 
     if (qApp != nullptr)
         qApp->setStyleSheet(QString());
@@ -723,15 +724,14 @@ void UiLogicTest::listSelectionTextColorMatchesThemeSurface()
     // 粉色、轻快明亮与浅蓝天空主题的列表选中底色都是浅色，跑马灯选中文字
     // 必须改用深色；深色主题仍保持浅色文字。这个用例防止再退回固定 HighlightedText。
     ThemeManager &manager = ThemeManager::instance();
-    for (const QString &id : {QStringLiteral("pink"), QStringLiteral("light"),
-                              QStringLiteral("blue")}) {
+    for (const QString &id : {QStringLiteral("pink"), QStringLiteral("blue")}) {
         QVERIFY2(manager.apply(id), qPrintable(QStringLiteral("无法应用主题：") + id));
         const QColor text = manager.listSelectionTextColor();
         QVERIFY2(text.lightness() < 90,
                  qPrintable(QStringLiteral("浅色主题 %1 的选中文字过亮：%2")
                                 .arg(id, text.name())));
     }
-    for (const QString &id : {QStringLiteral("dark")}) {
+    for (const QString &id : {QStringLiteral("dark"), QStringLiteral("amber")}) {
         QVERIFY2(manager.apply(id), qPrintable(QStringLiteral("无法应用主题：") + id));
         const QColor text = manager.listSelectionTextColor();
         QVERIFY2(text.lightness() > 220,

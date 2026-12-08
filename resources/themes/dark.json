@@ -1,9 +1,10 @@
 {
   "id": "dark",
-  "name": "夜潮青紫",
+  "name": "深色·夜潮青紫",
   "qss": "dark.qss",
   "fadeColor": "#101226",
   "accentColor": "#6FE6FF",
   "stageBorder": "#3C78AAEB",
   "stagePalette": 0
 }
+

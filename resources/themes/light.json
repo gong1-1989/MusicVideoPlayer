@@ -1,9 +1,0 @@
-{
-  "id": "light",
-  "name": "轻快明亮梦幻",
-  "qss": "light.qss",
-  "fadeColor": "#FDFCFF",
-  "accentColor": "#6A4BFF",
-  "stageBorder": "#467D82DC",
-  "stagePalette": 0
-}

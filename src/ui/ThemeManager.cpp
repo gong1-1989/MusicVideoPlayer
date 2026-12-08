@@ -99,32 +99,21 @@ ThemeManager::ThemeManager()
 /// @brief 内置主题基线：QSS 全在 qrc 里，保证用户目录被删空也能正常启动。
 QVector<ThemeInfo> ThemeManager::builtinThemes()
 {
-    // 四套深色“舞台”主题共用 dark.qss：差异只在强调色和动感视图配色，
-    // 这样主题下拉里选一套就等于界面 + 动感视图一起换，不需要第二个入口。
-    // fadeColor 与 dark 保持一致：QSS 静态底色写死在 dark.qss 里，改底色会让
-    // 歌词面板渐隐和样式表画面出现接缝。
+    // 只保留四套完整主题：深色冷、深色暖、浅色冷、浅色暖。每套都有自己的
+    // QSS（底色、边框、按钮、悬停全配套），动感视图配色由 stagePalette 指定。
     return {
-        {QStringLiteral("dark"), QStringLiteral("夜潮青紫"),
+        {QStringLiteral("dark"), QStringLiteral("深色·夜潮青紫"),
          QStringLiteral(":/themes/dark.qss"), QColor(0x10, 0x12, 0x26),
          QColor(0x6f, 0xe6, 0xff), QColor(120, 170, 235, 60), 0},
-        {QStringLiteral("sakura"), QStringLiteral("夜樱粉霓"),
-         QStringLiteral(":/themes/dark.qss"), QColor(0x10, 0x12, 0x26),
-         QColor(0xff, 0x96, 0xdc), QColor(255, 150, 220, 60), 1},
-        {QStringLiteral("mint"), QStringLiteral("深海薄荷"),
-         QStringLiteral(":/themes/dark.qss"), QColor(0x10, 0x12, 0x26),
-         QColor(0x5c, 0xf0, 0xd6), QColor(92, 240, 214, 60), 2},
-        {QStringLiteral("amber"), QStringLiteral("暮金琥珀"),
-         QStringLiteral(":/themes/dark.qss"), QColor(0x10, 0x12, 0x26),
-         QColor(0xff, 0xce, 0x8c), QColor(255, 206, 140, 60), 3},
-        {QStringLiteral("blue"), QStringLiteral("蓝色梦幻"),
+        {QStringLiteral("amber"), QStringLiteral("深色·暮金琥珀"),
+         QStringLiteral(":/themes/amber.qss"), QColor(0x1a, 0x12, 0x10),
+         QColor(0xff, 0xa9, 0x4d), QColor(255, 169, 77, 60), 3},
+        {QStringLiteral("blue"), QStringLiteral("浅色·冰川蓝"),
          QStringLiteral(":/themes/blue.qss"), QColor(0xe8, 0xf7, 0xff),
          QColor(0x21, 0x78, 0xac), QColor(33, 120, 172, 70), 0},
-        {QStringLiteral("light"), QStringLiteral("轻快明亮梦幻"),
-         QStringLiteral(":/themes/light.qss"), QColor(0xfd, 0xfc, 0xff),
-         QColor(0x6a, 0x4b, 0xff), QColor(120, 130, 220, 70), 0},
-        {QStringLiteral("pink"), QStringLiteral("粉色梦幻"),
+        {QStringLiteral("pink"), QStringLiteral("浅色·樱粉"),
          QStringLiteral(":/themes/pink.qss"), QColor(0xff, 0xf6, 0xfa),
-         QColor(0xe8, 0x5f, 0xae), QColor(232, 95, 174, 70), 0},
+         QColor(0xe8, 0x5f, 0xae), QColor(232, 95, 174, 70), 1},
     };
 }
 
@@ -360,7 +349,7 @@ void ThemeManager::applyComboBoxTheme(QComboBox *combo) const
                               : (dark ? 210 : 330);
 
     // 弹层不再写死深紫/白紫，而是从当前主题的 fadeColor + accentColor 推导，
-    // 这样蓝色梦幻、粉色梦幻以及用户自定义主题都不会出现“主界面换了、弹层没换”。
+    // 这样冰川蓝、樱粉以及用户自定义主题都不会出现“主界面换了、弹层没换”。
     const QColor background = dark ? theme.fadeColor.lighter(112) : theme.fadeColor;
     const QColor text = QColor::fromHslF(accentHue / 360.0,
                                          dark ? 0.38 : 0.24,
@@ -433,7 +422,14 @@ void ThemeManager::applyComboBoxTheme(QComboBox *combo) const
 /// @brief 按 AppSettings 中保存的主题 id 应用主题。
 bool ThemeManager::applySaved()
 {
-    return apply(AppSettings::themeId());
+    const QString saved = AppSettings::themeId();
+    const bool ok = apply(saved);
+    // 主题被裁撤后（旧的 light、sakura、mint）find() 会回落到首套，
+    // 顺手把设置改写成回落后的 id，避免设置页长期显示与实际不一致。
+    const QString resolved = find(saved).id;
+    if (!resolved.isEmpty() && resolved != saved)
+        AppSettings::setThemeId(resolved);
+    return ok;
 }
 
 /// @brief 给窗口原生标题栏套用当前主题的明暗与配色。

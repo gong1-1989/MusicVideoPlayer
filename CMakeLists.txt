@@ -455,8 +455,8 @@ qt_add_resources(MusicVideoPlayer "app_themes"
     BASE "resources/themes"
     FILES
         resources/themes/dark.qss
+        resources/themes/amber.qss
         resources/themes/blue.qss
-        resources/themes/light.qss
         resources/themes/pink.qss
 )
 

@@ -1,9 +1,0 @@
-{
-  "id": "sakura",
-  "name": "夜樱粉霓",
-  "qss": "dark.qss",
-  "fadeColor": "#101226",
-  "accentColor": "#FF96DC",
-  "stageBorder": "#3CFF96DC",
-  "stagePalette": 1
-}

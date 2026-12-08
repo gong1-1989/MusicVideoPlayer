@@ -14,7 +14,7 @@
 namespace AppSettings {
 
 // ---------------------------------------------------------------- 外观
-QString themeId();                 ///< "dark" / "blue" / "light" / "pink"
+QString themeId();                 ///< "dark" / "amber" / "blue" / "pink"
 void setThemeId(const QString &id);
 /// 界面基础字号（px），默认 13，范围 9..20；ThemeManager 会把 QSS 里的
 /// 11/12/13px 按相对差值同步调整，音乐动感视图也直接读取它。
