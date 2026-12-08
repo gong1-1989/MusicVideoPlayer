@@ -579,11 +579,20 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
         painter.drawEllipse(subCore, subRadius, subRadius);
         painter.setBrush(Qt::NoBrush);
 
+        // 副光也给自己一道同心细环：主光有“核—壳—冕”三环，副光裸着会像两套语言。
+        // 只取 0.55R 一圈、极低 alpha，够读成“球体”而不抢主光。
+        painter.setPen(QPen(light ? withAlpha(QColor(170, 150, 240), 10)
+                                  : withAlpha(pal.subB, 30),
+                            1.0));
+        painter.drawEllipse(subCore, subRadius * 0.55, subRadius * 0.55);
+        painter.setPen(Qt::NoPen);
+
         // 三圈递减描边做“气层”：半径逐级外扩、alpha 逐级衰减，
         // 等效于极淡的辉光，但完全由描边构成，不引入模糊核。
-        static const double auraK[3] = {1.06, 1.22, 1.44};
-        static const int auraA[3] = {26, 15, 8};
-        for (int i = 0; i < 3; ++i) {
+        // 第四道 1.66R 只负责把光“托”到画布外，alpha 5，肉眼几乎只感到边界更远。
+        static const double auraK[4] = {1.06, 1.22, 1.44, 1.66};
+        static const int auraA[4] = {26, 15, 8, 5};
+        for (int i = 0; i < 4; ++i) {
             painter.setPen(QPen(light ? withAlpha(QColor(110, 120, 200), auraA[i] / 2)
                                       : withAlpha(pal.glowMid, auraA[i]),
                                 1.0));
@@ -754,6 +763,17 @@ void MusicVisualWidget::drawSpectrum(QPainter &painter, const QRectF &rect)
         mixColors(m_lightTheme ? m_accent : pal.accent, QColor(224, 244, 255), 0.55);
     painter.setPen(QPen(withAlpha(lineColor, m_lightTheme ? 34 : qRound(26 + energy * 24)), 1.0));
     painter.drawLine(QPointF(left, baseY), QPointF(left + span, baseY));
+
+    // 点阵两端收束刻度：两条 1px 短竖，把悬空的点阵“夹”住，
+    // 观感上从“一串珠子”变成一把有起止的刻度尺。不配方点——
+    // 方点在这一带会被读成噪点而不是刻度。
+    const QColor tickColor = m_lightTheme ? withAlpha(QColor(96, 116, 206), 95)
+                                          : withAlpha(pal.accent, 110);
+    painter.setPen(QPen(tickColor, 1.0));
+    painter.drawLine(QPointF(left - 10.0, baseY - 6.0), QPointF(left - 10.0, baseY + 6.0));
+    painter.drawLine(QPointF(left + span + 10.0, baseY - 6.0),
+                     QPointF(left + span + 10.0, baseY + 6.0));
+    painter.setPen(Qt::NoPen);
 
     // 光点：半径读电平，内部再分“光晕 + 实体”两层；峰值用同色细环慢一拍回落。
     const qreal dotY = baseY - rect.height() * 0.021;
@@ -948,6 +968,13 @@ void MusicVisualWidget::drawTrackInfo(QPainter &painter, const QRectF &rect, int
                         1.0));
     painter.drawLine(QPointF(spineX - 3.0, spineTop),
                      QPointF(spineX - 3.0, spineTop + spineH));
+
+    // 顶端 T 形收口：6px 横线压住色带起点，避免色带“从空气里冒出来”；
+    // 底部仍靠 alpha 渐隐收尾，一收一放，读成刻度尺的两端。
+    painter.setPen(QPen(withAlpha(m_lightTheme ? QColor(84, 130, 200) : spinePal.arcA, 150),
+                        1.0));
+    painter.drawLine(QPointF(spineX - 1.0, spineTop),
+                     QPointF(spineX + spineW + 1.0, spineTop));
 }
 
 /// @brief 绘制右侧右对齐的歌词块，当前行换成冰蓝并加下划线。
