@@ -2051,6 +2051,9 @@ void IntegrationTest::downloadManagerKeepsRecordWhenPendingCacheCleanupFails()
         QCOMPARE(manager.jobs().size(), 1);
         QVERIFY(!manager.jobs().constFirst().cleanupCachePath.isEmpty());
         QVERIFY(QFileInfo::exists(pending.filePath));
+        // 界面据此在“已完成”行加“（清理中…）”后缀并禁用“移除记录”。
+        QVERIFY(manager.isCacheCleanupPending(pending.id));
+        QCOMPARE(manager.cacheCleanupPendingCount(), 1);
 
         // 解除占用后再次移除：后台删除成功，记录才被删；用户下载目录
         // 里的成品文件始终不能被删。
@@ -2058,6 +2061,8 @@ void IntegrationTest::downloadManagerKeepsRecordWhenPendingCacheCleanupFails()
         QVERIFY(!manager.removeJob(pending.id));
         QTRY_VERIFY_WITH_TIMEOUT(manager.jobs().isEmpty(), 4000);
         QVERIFY(QFileInfo::exists(pending.filePath));
+        QVERIFY(!manager.isCacheCleanupPending(pending.id));
+        QCOMPARE(manager.cacheCleanupPendingCount(), 0);
         manager.shutdownForExit();
     }
     QFile::remove(pending.filePath);

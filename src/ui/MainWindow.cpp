@@ -970,12 +970,14 @@ void MainWindow::closeEvent(QCloseEvent *event)
     m_screenWake.setActive(false);
     m_player->stop();
     // 临时条目不会写入播放列表，退出后没有再次命中的可能。先关掉流转代理，
-    // 释放它对 media-cache 文件的长期句柄，再按模型里的 previewOnly 条目
-    // 同步删除播放/歌词缓存，避免每次试听都留下孤儿缓存。
+    // 释放它对 media-cache 文件的长期句柄，再把这些条目的播放/歌词缓存
+    // 交给后台线程清理，避免每次试听都留下孤儿缓存。
     m_player->shutdownStreamProxy();
-    const int cleanedPreviewCaches = m_playlists->cleanupPreviewCaches();
-    if (cleanedPreviewCaches > 0)
-        MVP_LOG_INFO(lcWindow) << "已清理临时条目缓存数" << cleanedPreviewCaches;
+    // 临时条目的缓存改成后台投递，关窗不再逐条递归删目录；退出前
+    // CacheIoService 会先把队列排空再停线程。
+    const int queuedPreviewCaches = m_playlists->cleanupPreviewCaches();
+    if (queuedPreviewCaches > 0)
+        MVP_LOG_INFO(lcWindow) << "已投递临时条目缓存清理数" << queuedPreviewCaches;
 
     m_settings->save();
     QMainWindow::closeEvent(event);

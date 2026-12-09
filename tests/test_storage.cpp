@@ -6,6 +6,7 @@
 #include "download/DownloadJob.h"
 #include "download/DownloadManager.h"
 #include "download/DownloadPaths.h"
+#include "cache/CacheIoService.h"
 #include "cache/MediaCache.h"
 #include "net/HttpClient.h"
 #include "net/SourceRegistry.h"
@@ -14,6 +15,7 @@
 
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
@@ -97,6 +99,8 @@ private slots:
     void mediaCacheScanTreeCountsMarkers();
     void mediaCacheVideoKeyReusesAcrossWebUrl();
     void mediaCacheDuplicatePlanKeepsBestCopy();
+    /// 后台删除在退出排空时不再等重试间隔：句柄被占也一轮就回报。
+    void cacheWorkerDrainSkipsRemainingRetries();
 
 private:
     QTemporaryDir m_tempDir;
@@ -1363,6 +1367,55 @@ void StorageTest::mediaCacheDuplicatePlanKeepsBestCopy()
 
     QVERIFY(MediaCache::removeCachePath(smallPath));
     QVERIFY(MediaCache::removeCachePath(largePath));
+}
+
+/// @brief 退出排空时，删除重试链只做一轮就回报。
+/// @note 关窗时如果还按 500 ms × 10 次等间隔重试，用户会看到窗口卡住；
+///       beginDrain() 之后必须立刻收尾。这里用一个被本进程占住的文件制造
+///       “必然删不掉”，断言耗时不随 attempts 增长，且结果仍是失败回报。
+void StorageTest::cacheWorkerDrainSkipsRemainingRetries()
+{
+    const QString root = MediaCache::rootDir();
+    const QString bodyPath = root + QStringLiteral("/排空测试/media");
+    QVERIFY(QDir().mkpath(QFileInfo(bodyPath).absolutePath()));
+    {
+        QFile body(bodyPath);
+        QVERIFY(body.open(QIODevice::WriteOnly));
+        QVERIFY(body.write(QByteArray(64, 'd')) == 64);
+    }
+
+    // 保持句柄：Windows 上删除会失败，重试链才会真正跑起来。
+    QFile hold(bodyPath);
+    QVERIFY(hold.open(QIODevice::ReadOnly));
+
+    CacheIoWorker worker;
+    QString lastRequest;
+    bool lastOk = true;
+    QObject::connect(&worker, &CacheIoWorker::removalFinished,
+                     [&lastRequest, &lastOk](const QString &id, bool ok, const QString &) {
+                         lastRequest = id;
+                         lastOk = ok;
+                     });
+
+    // 先跑一遍正常重试，确认“占住句柄”确实会失败并进入重试路径。
+    QElapsedTimer timer;
+    timer.start();
+    worker.removeCaches(QStringLiteral("drain-normal"), bodyPath, MediaItem(), false, 2, 50);
+    QVERIFY(timer.elapsed() >= 50);
+    QCOMPARE(lastRequest, QStringLiteral("drain-normal"));
+    QVERIFY(!lastOk);
+
+    // 进入排空状态后再跑同样的 10 次重试：必须一轮结束，不再等间隔。
+    worker.beginDrain();
+    timer.restart();
+    worker.removeCaches(QStringLiteral("drain-exit"), bodyPath, MediaItem(), true, 10, 500);
+    QVERIFY2(timer.elapsed() < 400,
+             qPrintable(QStringLiteral("排空后仍耗时 %1 ms").arg(timer.elapsed())));
+    QCOMPARE(lastRequest, QStringLiteral("drain-exit"));
+    QVERIFY(!lastOk);
+
+    hold.close();
+    QVERIFY(MediaCache::removeCachePath(bodyPath));
 }
 
 QTEST_GUILESS_MAIN(StorageTest)

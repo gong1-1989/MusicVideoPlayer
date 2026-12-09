@@ -8,6 +8,8 @@
 #include <QString>
 #include <QStringList>
 
+#include <atomic>
+
 class QThread;
 
 /// 缓存目录的后台 I/O 工作对象，始终运行在 CacheIoService 持有的线程里。
@@ -35,6 +37,9 @@ public:
     /// 删除一组缓存正文路径（缓存中心“合并重复副本”）。
     void removePaths(const QString &requestId, const QStringList &paths,
                      int attempts, int intervalMs);
+    /// 通知后台“进程要退出了”：正在重试的删除不再等下一次间隔，只把手上
+    /// 这一轮做完就回报；由 CacheIoService::shutdown() 在停线程前调用。
+    void beginDrain();
 
 signals:
     void directorySizesReady(const QHash<QString, qint64> &sizes);
@@ -42,6 +47,10 @@ signals:
                         int partialMarkers, int resumeMarkers);
     /// 一次删除请求的最终结果；requestId 由调用方给出，用于把结果对回自己的记录。
     void removalFinished(const QString &requestId, bool ok, const QString &detail);
+
+private:
+    /// 退出中标志：为真时所有重试链只做一轮就收尾，避免关窗时还等 5 秒重试。
+    std::atomic<bool> m_draining{false};
 };
 
 /// 缓存后台 I/O 的进程级单例。

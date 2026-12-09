@@ -97,6 +97,11 @@ public:
     void shutdownForExit();
 
     bool removeJob(const QString &id);
+    /// 该任务的播放缓存是否正在后台清理：为真时记录会保留到清理成功，
+    /// 界面据此显示“清理中”，避免用户点了移除却看不到任何变化。
+    bool isCacheCleanupPending(const QString &id) const;
+    /// 正在后台清理缓存的任务数，用于列表汇总文案。
+    int cacheCleanupPendingCount() const;
     /// 暂停正在下载/转封装/暂存复制的任务，或冻结排队中的任务；两者都保留
     /// 已下载进度，之后可继续。排队任务不会在并发槽位空出后自动开始。
     bool pauseJob(const QString &id);

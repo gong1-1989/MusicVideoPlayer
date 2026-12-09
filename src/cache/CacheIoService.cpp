@@ -42,15 +42,22 @@ void CacheIoWorker::scanTree(const QString &root)
                         stats.partialMarkers, stats.resumeMarkers);
 }
 
+void CacheIoWorker::beginDrain()
+{
+    m_draining.store(true, std::memory_order_relaxed);
+}
+
 /// @brief 在后台线程删除条目挂着的缓存，Windows 文件占用时按间隔重试。
 /// @note 重试间隔用 QThread::msleep 阻塞本工作线程，而不是界面定时器：
 ///       删除本来就要等播放器释放句柄，占用界面线程的定时器链会让整窗
 ///       在每次删集时抖动。三条清理互相独立，某一条已经成功就不再重复删。
+///       进程退出时 beginDrain() 会把重试链收成一轮，保证关窗不被间隔拖住。
 void CacheIoWorker::removeCaches(const QString &requestId, const QString &managedPath,
                                  const MediaItem &item, bool withLyrics,
                                  int attempts, int intervalMs)
 {
-    const int total = qMax(1, attempts);
+    const bool draining = m_draining.load(std::memory_order_relaxed);
+    const int total = draining ? 1 : qMax(1, attempts);
     bool pathOk = managedPath.isEmpty();
     bool mediaOk = !item.isValid();
     bool lyricsOk = !(withLyrics && item.isValid());
@@ -65,6 +72,10 @@ void CacheIoWorker::removeCaches(const QString &requestId, const QString &manage
         if (!lyricsOk)
             lyricsOk = LyricsCache::removeForItem(item);
         if (pathOk && mediaOk && lyricsOk)
+            break;
+        // 退出流程里连着删多个临时条目：一轮删不掉的（句柄还在）不再等间隔，
+        // 直接报失败，剩下的交给下次启动后的清理机会。
+        if (m_draining.load(std::memory_order_relaxed))
             break;
     }
 
@@ -90,7 +101,7 @@ void CacheIoWorker::removePaths(const QString &requestId, const QStringList &pat
                                 int attempts, int intervalMs)
 {
     QStringList pending = paths;
-    const int total = qMax(1, attempts);
+    const int total = m_draining.load(std::memory_order_relaxed) ? 1 : qMax(1, attempts);
     for (int attempt = 0; attempt < total && !pending.isEmpty(); ++attempt) {
         if (attempt > 0 && intervalMs > 0)
             QThread::msleep(static_cast<unsigned long>(intervalMs));
@@ -100,6 +111,8 @@ void CacheIoWorker::removePaths(const QString &requestId, const QStringList &pat
                 still.append(path);
         }
         pending = still;
+        if (m_draining.load(std::memory_order_relaxed))
+            break;
     }
     if (!pending.isEmpty()) {
         MVP_LOG_WARNING(lcCacheIo) << "缓存副本多次重试仍未删除" << pending.size() << "个";
@@ -207,11 +220,22 @@ void CacheIoService::removePaths(const QString &requestId, const QStringList &pa
                               Qt::QueuedConnection);
 }
 
+/// @brief 停线程前把已投递的统计/删除跑完，最多等 5 秒。
+/// @note 顺序很重要：先置退出中标志（正在重试的删除只做一轮），再把
+///       "退出事件循环"作为队列末项投递。Qt 的排队调用是 FIFO，排在它前面的
+///       删除会先执行完，然后线程才退出——这样退出前投递的删除不会像旧实现
+///       那样被丢弃，用户也不会为了等重试间隔卡住关窗。
 void CacheIoService::shutdown()
 {
     if (m_thread == nullptr || !m_thread->isRunning())
         return;
-    m_thread->quit();
-    if (!m_thread->wait(3000))
-        MVP_LOG_WARNING(lcCacheIo) << "缓存 I/O 线程未在 3 秒内退出";
+    if (m_worker != nullptr)
+        m_worker->beginDrain();
+    QThread *thread = m_thread;
+    QMetaObject::invokeMethod(m_worker, [thread] { thread->quit(); }, Qt::QueuedConnection);
+    if (!thread->wait(5000)) {
+        MVP_LOG_WARNING(lcCacheIo) << "缓存 I/O 线程未在 5 秒内退出，强制结束";
+        thread->quit();
+        thread->wait(1000);
+    }
 }

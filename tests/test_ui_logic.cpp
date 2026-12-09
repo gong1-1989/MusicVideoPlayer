@@ -1248,10 +1248,12 @@ void UiLogicTest::previewItemNeverPersistsUnlessPromoted()
                                    QStringLiteral(".mp3")));
     QVERIFY(LyricsCache::store(preview, QByteArrayLiteral("[00:00.00]试听")));
     QVERIFY(QFileInfo::exists(cachePath));
+    // 删除已投递到后台缓存线程：返回值是投递条数，落地要等回调，
+    // 这样退出流程不会在界面线程里同步删除几十个条目。
     QCOMPARE(controller.cleanupPreviewCaches(), 1);
-    QVERIFY(!QFileInfo::exists(cachePath));
+    QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(cachePath), 4000);
     QByteArray cachedLyrics;
-    QVERIFY(!LyricsCache::load(preview, &cachedLyrics));
+    QTRY_VERIFY_WITH_TIMEOUT(!LyricsCache::load(preview, &cachedLyrics), 4000);
 
     // 用户把同一内容加入搜索列表：预览行提升为永久条目并立即保存，
     // 同时把已经过期的签名直链刷新成新地址。

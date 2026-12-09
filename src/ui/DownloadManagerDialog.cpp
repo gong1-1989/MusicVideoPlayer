@@ -367,8 +367,13 @@ void DownloadManagerDialog::rebuild()
         m_summary->setText(tr("未完成 %1 个 · 总速度 %2")
                                .arg(active.size())
                                .arg(speedText(totalSpeed)));
-        m_completedSummary->setText(tr("已完成 %1 个 · 可打开文件或移除记录")
-                                        .arg(completed.size()));
+        const int pendingCleanup = m_manager->cacheCleanupPendingCount();
+        m_completedSummary->setText(
+            pendingCleanup > 0
+                ? tr("已完成 %1 个 · %2 个正在清理播放缓存")
+                      .arg(completed.size())
+                      .arg(pendingCleanup)
+                : tr("已完成 %1 个 · 可打开文件或移除记录").arg(completed.size()));
 
         QTreeWidgetItem *currentRow = nullptr;
         auto addJob = [this, &currentRow](QTreeWidget *tree, const DownloadJob &job,
@@ -376,8 +381,12 @@ void DownloadManagerDialog::rebuild()
             auto *row = new QTreeWidgetItem(tree);
             row->setData(0, Qt::UserRole, job.id);
             row->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-            row->setText(0, job.item.title);
-            row->setToolTip(0, job.item.title);
+            // 已完成记录的缓存清理是异步的：这里直接反映“清理中”，
+            // 用户在列表上就能看到点击移除后的进展。
+            const QString name = withProgress ? job.item.title
+                                             : completedDisplayName(job);
+            row->setText(0, name);
+            row->setToolTip(0, name);
             const QString path = QFileInfo(job.filePath).absoluteFilePath();
 
             if (withProgress) {
@@ -490,6 +499,17 @@ void DownloadManagerDialog::refreshJobs()
     for (const DownloadJob &job : jobs) {
         if (job.status == DownloadJob::Status::Completed) {
             ++completedCount;
+            // 已完成记录只可能因为“缓存清理中”这一件事变化：清理开始时加后缀，
+            // 清理成功、记录被移除时整表会重建。这里只更新名称，避免每轮刷新
+            // 都去碰大小与路径列。
+            QTreeWidgetItem *row = m_jobRows.value(job.id, nullptr);
+            if (row != nullptr) {
+                const QString name = completedDisplayName(job);
+                if (row->text(0) != name) {
+                    row->setText(0, name);
+                    row->setToolTip(0, name);
+                }
+            }
             continue;
         }
         ++activeCount;
@@ -542,8 +562,13 @@ void DownloadManagerDialog::refreshJobs()
     m_summary->setText(tr("未完成 %1 个 · 总速度 %2")
                            .arg(activeCount)
                            .arg(speedText(totalSpeed)));
-    m_completedSummary->setText(tr("已完成 %1 个 · 可打开文件或移除记录")
-                                    .arg(completedCount));
+    const int pendingCleanup = m_manager->cacheCleanupPendingCount();
+    m_completedSummary->setText(
+        pendingCleanup > 0
+            ? tr("已完成 %1 个 · %2 个正在清理播放缓存")
+                  .arg(completedCount)
+                  .arg(pendingCleanup)
+            : tr("已完成 %1 个 · 可打开文件或移除记录").arg(completedCount));
 
     // 只有状态变化才会影响按钮可用性和页签里的未完成计数；纯进度/速度
     // 变化不碰这两个函数，避免它们再遍历一次全部任务。
@@ -614,8 +639,14 @@ void DownloadManagerDialog::updateCompletedButtons()
     if (m_completedOpenFolder != nullptr)
         m_completedOpenFolder->setEnabled(single != nullptr
                                           && !single->filePath.isEmpty());
-    if (m_completedRemove != nullptr)
-        m_completedRemove->setEnabled(!ids.isEmpty());
+    if (m_completedRemove != nullptr) {
+        // 全部选中项都在清理缓存时不能再来一次：记录要等后台回报后才会消失，
+        // 重复点击只会重复提示“正在后台清理”。
+        const int pending = pendingCleanupCount(ids);
+        m_completedRemove->setEnabled(!ids.isEmpty() && pending < ids.size());
+        m_completedRemove->setToolTip(
+            pending > 0 ? tr("播放缓存正在后台清理，完成后记录会自动移除") : QString());
+    }
 
     bool hasCompleted = false;
     if (m_manager != nullptr) {
@@ -628,6 +659,29 @@ void DownloadManagerDialog::updateCompletedButtons()
     }
     if (m_completedClear != nullptr)
         m_completedClear->setEnabled(hasCompleted);
+}
+
+/// @brief 已完成记录的名称；后台清理缓存期间追加“清理中”。
+/// @note 这条记录此时既不能打开文件也不该被再次移除，名称上直接说明状态，
+///       比只给状态栏一行文案更容易被注意到。
+QString DownloadManagerDialog::completedDisplayName(const DownloadJob &job) const
+{
+    if (m_manager != nullptr && m_manager->isCacheCleanupPending(job.id))
+        return tr("%1（清理中…）").arg(job.item.title);
+    return job.item.title;
+}
+
+/// @brief 选中集合里正在后台清理缓存的任务数。
+int DownloadManagerDialog::pendingCleanupCount(const QStringList &ids) const
+{
+    if (m_manager == nullptr)
+        return 0;
+    int pending = 0;
+    for (const QString &id : ids) {
+        if (m_manager->isCacheCleanupPending(id))
+            ++pending;
+    }
+    return pending;
 }
 
 /// @brief 更新两个页签上的实时计数。
@@ -977,8 +1031,14 @@ void DownloadManagerDialog::showCompletedContextMenu(const QPoint &pos)
     if (!ids.isEmpty()) {
         if (!menu.actions().isEmpty())
             menu.addSeparator();
-        connect(menu.addAction(tr("移除记录")), &QAction::triggered, this,
-                &DownloadManagerDialog::removeSelected);
+        const int pending = pendingCleanupCount(ids);
+        auto *remove = menu.addAction(pending >= ids.size() && !ids.isEmpty()
+                                          ? tr("移除记录（清理中…）")
+                                          : tr("移除记录"));
+        remove->setEnabled(pending < ids.size());
+        if (pending > 0)
+            remove->setToolTip(tr("播放缓存正在后台清理，完成后记录会自动移除"));
+        connect(remove, &QAction::triggered, this, &DownloadManagerDialog::removeSelected);
     }
     if (hasCompleted) {
         if (!menu.actions().isEmpty())

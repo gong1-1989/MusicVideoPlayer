@@ -53,6 +53,11 @@
 - 删除缓存彻底移出界面线程：下载完成清理、删除记录、播放列表播完清缓存、缓存中心“合并重复”四处改投质押后台服务，删除请求带 id 回报并对已删项跳过重删；缓存中心合并期间禁用重复提交，删除记录在后台清理成功后才消失。
 - 界面层与缓存层解耦：缓存值类型（条目快照/树统计/续传现场/旁车状态）抽到 `cache/CacheTypes.h`，界面只依赖数据结构；界面需要的查询、置顶、删一条、删一条目、完整缓存与 HLS 续传前缀统一经 `cache/CacheAccess.h` 转发，`src/ui` 不再直接包含 `MediaCache.h` / `LyricsCache.h`，改缓存目录布局不再连带重编界面层。
 - 补一条分层回归：扫描 `src/ui` 源码，一旦重新包含缓存实现头即失败，防止约定回退。
+- 退出流程也走后台删除：`PlaylistController::cleanupPreviewCaches()` 不再在界面线程同步删临时条目缓存，改为逐条投递 `CacheIoService` 并返回投递数；关窗时删除不再拖住界面。
+- `CacheIoService` 增加退出排空：`beginDrain()` 让排队中的删除只做一轮就回报、不再等 500 ms 间隔；`shutdown()` 先把排空请求排在队列末尾再退线程，退出前已投递的删除不会丢，最长等 5 s。
+- 下载管理显示“清理中”：`DownloadManager` 新增 `isCacheCleanupPending()` / `cacheCleanupPendingCount()`；已完成的记录在缓存清理未落地时行名带“（清理中…）”、汇总显示“N 个正在清理播放缓存”、“移除记录”按钮与右键项禁用并给提示，清理成功后整表刷新。
+- 回收 `CacheAccess::removeItemNow`（改后台投递后已无调用方，留着会诱导界面层再同步删）。
+- 补两条回归：后台删除进入排空状态后重试链只跑一轮（句柄被占也只耗时数十毫秒）、待清理标记在投递后为真且清理成功后归零；`previewItemNeverPersistsUnlessPromoted` 改为等待后台删除落地。
 
 ## v1.1.12 - 2026-12-04
 

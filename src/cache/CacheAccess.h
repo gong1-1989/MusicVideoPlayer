@@ -34,9 +34,6 @@ QVector<QString> duplicatePathsToRemove();
 /// 按正文路径同步删一条缓存；被播放占用或路径不受管理时返回 false，
 /// 调用方应改走 CacheIoService 的后台重试。
 bool removePathNow(const QString &cachePath);
-/// 同步删掉一个条目的缓存；`withLyrics` 为真时连歌词缓存一起删。
-/// @param lyricsOk 可选输出：歌词缓存是否删成功（正文结果由返回值给出）。
-bool removeItemNow(const MediaItem &item, bool withLyrics, bool *lyricsOk = nullptr);
 /// 只删歌词缓存（单文件、几十 KB，不值得为它投递后台线程）。
 bool removeLyricsNow(const MediaItem &item);
 /// 条目已完成的缓存正文路径；没有完整缓存时返回空。

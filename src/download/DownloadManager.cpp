@@ -665,6 +665,20 @@ void DownloadManager::shutdownForExit()
     saveNow();
 }
 
+/// @brief 该任务的播放缓存是否正在后台清理。
+/// @note 两个集合都可能命中：`m_cacheCleanupInFlight` 是刚投递、还没回报的；
+///       `m_deleteAfterCleanup` 是用户已点移除、等回报后删记录的。界面两者都要
+///       显示“清理中”，否则用户会以为点击没有生效。
+bool DownloadManager::isCacheCleanupPending(const QString &id) const
+{
+    return m_cacheCleanupInFlight.contains(id) || m_deleteAfterCleanup.contains(id);
+}
+
+int DownloadManager::cacheCleanupPendingCount() const
+{
+    return m_cacheCleanupInFlight.size();
+}
+
 /// @brief 删除任务及其半成品文件。
 /// @return 删除成功或任务不存在返回 true。
 /// @note 正在下载的任务先取消，避免文件句柄仍被占用。
@@ -691,6 +705,10 @@ bool DownloadManager::removeJob(const QString &id)
             m_deleteAfterCleanup.insert(id);
             if (!m_cacheCleanupTimer->isActive())
                 m_cacheCleanupTimer->start();
+            // 让界面按定时器节流刷新一次：列表要能显示“清理中”，
+            // 并在清理成功后自动消失。直接 emit 会在当前 removeJob 调用栈里
+            // 触发整表重建，容易和调用方的选中状态打架。
+            scheduleNotify();
             emit statusMessage(tr("正在后台清理播放缓存，完成后自动移除记录"));
             return false;
         }

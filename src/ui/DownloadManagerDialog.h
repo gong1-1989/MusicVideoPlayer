@@ -66,6 +66,11 @@ private:
     QTreeWidget *taskTreeForCurrentPage() const;
     const DownloadJob *selectedJob() const;
     const DownloadJob *jobById(const QString &id) const;
+    /// 已完成记录在列表里显示的名称：播放缓存还在后台清理时追加“清理中”，
+    /// 让用户明白该记录为什么还没消失。
+    QString completedDisplayName(const DownloadJob &job) const;
+    /// 选中项里还有多少条正在后台清理缓存（用于禁用“移除记录”）。
+    int pendingCleanupCount(const QStringList &ids) const;
     QStringList selectedIdsIn(const QTreeWidget *tree) const;
     QStringList selectedIds() const;
     QStringList selectedUserPausedIds() const;

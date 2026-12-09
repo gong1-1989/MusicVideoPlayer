@@ -1882,14 +1882,18 @@ void PlaylistController::restoreSelection(MediaType type, const QVector<MediaIte
         selection->setCurrentIndex(first, QItemSelectionModel::NoUpdate);
 }
 
-/// @brief 退出前清理所有临时条目的播放缓存与歌词缓存。
-/// @return 成功清理的条目数。
+/// @brief 退出前把临时条目的播放缓存与歌词缓存交给后台清理。
+/// @return 已投递到后台的条目数。
 /// @note 临时条目只存在内存模型，保存时会被 persistentItems() 过滤，
-///       因此退出后不可能再命中它的磁盘缓存；这里必须同步清掉，
-///       否则每次试听都会在 Data/media-cache 与 Data/lyrics-cache 留下孤儿。
+///       因此退出后不可能再命中它的磁盘缓存；必须清掉，否则每次试听都会在
+///       Data/media-cache 与 Data/lyrics-cache 留下孤儿。
+///       这里不再在界面线程递归删：关窗时同步删整集分片目录会让最后一帧
+///       停住好几秒。改为每种目录各投一次后台任务，只做一轮尝试；进程退出前
+///       CacheIoService::shutdown() 会先排空队列再停线程，删不掉的（句柄还在）
+///       留给下次启动，不会为了等重试间隔拖住关窗。
 int PlaylistController::cleanupPreviewCaches()
 {
-    int cleaned = 0;
+    int queued = 0;
     const MediaType types[] = {MediaType::Music, MediaType::Video};
     for (MediaType type : types) {
         PlaylistModel *model = modelFor(type);
@@ -1901,19 +1905,15 @@ int PlaylistController::cleanupPreviewCaches()
             if (!item.previewOnly)
                 continue;
 
+            // 先放开播放器对缓存文件的句柄，否则后台第一轮删除必然失败。
             m_player->releaseStreamCacheForItem(item);
-            bool lyricsRemoved = false;
-            const bool mediaRemoved = CacheAccess::removeItemNow(item, true, &lyricsRemoved);
-            if (lyricsRemoved && mediaRemoved) {
-                ++cleaned;
-            } else {
-                MVP_LOG_WARNING(lcPlaylist) << "临时条目缓存清理失败：" << item.title
-                                      << "歌词" << lyricsRemoved
-                                      << "播放缓存" << mediaRemoved;
-            }
+            CacheIoService::instance()->removeCaches(
+                QStringLiteral("exit:preview:") + item.displayName(), QString(), item, true,
+                1, 0);
+            ++queued;
         }
     }
-    return cleaned;
+    return queued;
 }
 
 /// @brief 停止播放后清理条目的歌词缓存与播放缓存，文件被占用时重试。

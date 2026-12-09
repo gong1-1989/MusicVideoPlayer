@@ -37,16 +37,6 @@ bool removePathNow(const QString &cachePath)
     return MediaCache::removeCachePath(cachePath);
 }
 
-bool removeItemNow(const MediaItem &item, bool withLyrics, bool *lyricsOk)
-{
-    // 两项都要尝试：歌词删成了而正文被占用时，调用方仍应拿到正文失败的结果，
-    // 并据此决定是否投递后台重试。
-    const bool lyricsRemoved = withLyrics ? LyricsCache::removeForItem(item) : true;
-    if (lyricsOk != nullptr)
-        *lyricsOk = lyricsRemoved;
-    return MediaCache::removeForItem(item);
-}
-
 bool removeLyricsNow(const MediaItem &item)
 {
     return LyricsCache::removeForItem(item);

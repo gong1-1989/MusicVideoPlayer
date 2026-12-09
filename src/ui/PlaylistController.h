@@ -79,10 +79,11 @@ public:
     bool storageBlocked() const { return m_storageBlocked; }
     bool hasUnsavedChanges() const { return m_dirty; }
     void ensurePlaylist();
-    /// 退出前清理模型里全部临时条目的播放缓存与歌词缓存。
+    /// 退出前把模型里全部临时条目的播放缓存与歌词缓存交给后台清理。
     /// 临时条目不会写入 playlists.json，退出后没有再次命中的可能；
     /// 不清理就会留下用户看不见的孤儿缓存。
-    /// @return 成功清理的条目数；播放缓存仍被占用时计入失败并保留原文件。
+    /// @return 已投递到后台的条目数；实际删除结果由后台回报，删不掉的
+    ///         文件（句柄仍被占用）留给下次启动处理，不阻塞关窗。
     int cleanupPreviewCaches();
 
     /// 搜索结果试听：已存在则定位，不存在则临时加入内存模型（不立即持久化）
