@@ -52,6 +52,9 @@ public:
     bool selectedItem(MediaItem *item, int *sourceRow = nullptr) const;
     /// 按源行定位并选中：视频会展开所属剧集分组，保证当前播放项可见。
     void selectSourceRow(MediaType type, int row);
+    /// 扁平模型源行到视图 index 的映射（视频会映射到折叠树里的子项）。
+    /// @return 行号无效或该类型的列表不是播放器的当前列表时返回无效 index。
+    QModelIndex indexForSourceRow(MediaType type, int row) const;
     /// 视图 index 到扁平模型源行的映射；视频分组节点返回第一集行号。
     int sourceRowForIndex(MediaType type, const QModelIndex &index) const;
     /// 视频折叠树的分组父节点；用于区分“单击展开/收起”和“双击播放单集”。
@@ -140,6 +143,8 @@ protected:
 
 private:
     void bindView(QAbstractItemView *view, PlaylistModel *model, MediaType type);
+    /// 源行到视图 index 的无条件映射（不看播放器当前列表），供选中/恢复使用。
+    QModelIndex viewIndexFor(MediaType type, int row) const;
     /// 文件夹导入扫描：只收允许的本地后缀和播放器专用后缀（后者仍由
     /// addLocalFiles 统一拦截提示），并按数字感知的自然顺序排序。
     QStringList localFolderFiles(MediaType type, const QString &folder) const;

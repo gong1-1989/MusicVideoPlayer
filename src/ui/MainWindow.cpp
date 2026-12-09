@@ -396,9 +396,13 @@ MainWindow::MainWindow(QWidget *parent)
     connect(ui->tab_media, &QTabWidget::currentChanged, m_transport,
             [this](int) { m_transport->adoptActiveTabRate(); });
 
-    // 列表里长名字默认被省略号截断，改成悬停/当前行横向滚动
-    ui->list_music->setItemDelegate(new MarqueeDelegate(ui->list_music));
-    ui->list_video->setItemDelegate(new MarqueeDelegate(ui->list_video));
+    // 列表里长名字默认被省略号截断，改成播放行/悬停行横向滚动。
+    // 播放行由下面 currentItemChanged 单独同步：用户点选别的行时
+    // currentIndex 会让位给被点的行，只认 currentIndex 会让播放行停住。
+    m_musicMarquee = new MarqueeDelegate(ui->list_music);
+    m_videoMarquee = new MarqueeDelegate(ui->list_video);
+    ui->list_music->setItemDelegate(m_musicMarquee);
+    ui->list_video->setItemDelegate(m_videoMarquee);
 
     m_player->mediaPlayer()->setVideoSink(ui->videoWidget->sink());
 
@@ -620,6 +624,20 @@ void MainWindow::setupConnections()
                 // 视频列表是折叠树：按源行映射到分组子项，并自动展开所属剧集。
                 ui->tab_media->setCurrentIndex(item.type == MediaType::Music ? 0 : 1);
                 m_playlists->selectSourceRow(item.type, row);
+                // 跑马灯的“播放行”必须单独同步：currentIndex 会随后续点选变化。
+                if (item.type == MediaType::Music) {
+                    if (m_videoMarquee != nullptr)
+                        m_videoMarquee->setPlayingIndex(QModelIndex());
+                    if (m_musicMarquee != nullptr)
+                        m_musicMarquee->setPlayingIndex(
+                            m_playlists->indexForSourceRow(MediaType::Music, row));
+                } else {
+                    if (m_musicMarquee != nullptr)
+                        m_musicMarquee->setPlayingIndex(QModelIndex());
+                    if (m_videoMarquee != nullptr)
+                        m_videoMarquee->setPlayingIndex(
+                            m_playlists->indexForSourceRow(MediaType::Video, row));
+                }
             });
 
     connect(ui->list_music, &QAbstractItemView::doubleClicked, this,
@@ -1484,6 +1502,11 @@ void MainWindow::clearPlaybackUi()
 {
     // 播放条自己负责把进度、时间和歌词清零
     m_transport->clear();
+    // 没有播放条目了，跑马灯不应再让任何一行继续滚。
+    if (m_musicMarquee != nullptr)
+        m_musicMarquee->setPlayingIndex(QModelIndex());
+    if (m_videoMarquee != nullptr)
+        m_videoMarquee->setPlayingIndex(QModelIndex());
     // 当前条目被删除后不会再有状态回落信号，状态行和缓存进度必须一起复位。
     if (m_status != nullptr) {
         m_status->finishProgress();

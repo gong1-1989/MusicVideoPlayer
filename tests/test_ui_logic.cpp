@@ -243,6 +243,8 @@ private slots:
     void uiSourcesAvoidCacheImplementationHeaders();
     /// 长标题在列表里放不下时，当前行必须真的横向滚动。
     void marqueeScrollsOverlongCurrentRow();
+    /// 用户点选别的行后，正在播放的长标题必须继续滚。
+    void marqueeKeepsPlayingRowScrollingAfterUserSelectsAnotherRow();
     void externalThemeFilesAreIgnored();
     void customIconFileOverridesBuiltin();
     void comboPopupUsesDarkPaletteInsteadOfSystemWhite();
@@ -2750,6 +2752,65 @@ void UiLogicTest::videoStageClipsSurfaceToRoundedCorners()
     const QColor squareCorner = squareFrame.pixelColor(2, 2);
     QVERIFY2(squareCorner.lightness() < 60,
              qPrintable(QString::number(squareCorner.lightness())));
+}
+
+void UiLogicTest::marqueeKeepsPlayingRowScrollingAfterUserSelectsAnotherRow()
+{
+    // 用户播放长标题后点选列表里别的行：正在播放的那一行必须继续滚。
+    // 只认 currentIndex 的版本在这里会整列静止，表现出来就是“跑马灯没了”。
+    QFile qssFile(QStringLiteral(":/themes/dark.qss"));
+    if (qssFile.open(QIODevice::ReadOnly))
+        qApp->setStyleSheet(QString::fromUtf8(qssFile.readAll()));
+
+    QStandardItemModel model;
+    model.appendRow(new QStandardItem(
+        QStringLiteral("正在播放的很长很长的歌曲名称用来验证只有播放行在横向滚动")));
+    model.appendRow(new QStandardItem(
+        QStringLiteral("用户点选另一行之后当前行换成这一条同样很长的歌曲名称")));
+
+    QListView view;
+    view.resize(320, 160);
+    view.setModel(&model);
+    MarqueeDelegate delegate(&view);
+    view.setItemDelegate(&delegate);
+    view.show();
+    QTest::qWait(60);
+
+    // 播放行由主窗同步；随后模拟用户点选第二行，currentIndex 让位给被点的行。
+    delegate.setPlayingIndex(model.index(0, 0));
+    view.setCurrentIndex(model.index(1, 0));
+    QTest::qWait(150);
+
+    const QImage before = view.viewport()->grab().toImage();
+    QTest::qWait(800);
+    const QImage after = view.viewport()->grab().toImage();
+    QCOMPARE(after.size(), before.size());
+
+    const auto changedPixels = [&before, &after](const QRect &rect) {
+        int changed = 0;
+        for (int y = qMax(0, rect.top()); y <= qMin(before.height() - 1, rect.bottom()); ++y) {
+            const QRgb *rowA = reinterpret_cast<const QRgb *>(before.constScanLine(y));
+            const QRgb *rowB = reinterpret_cast<const QRgb *>(after.constScanLine(y));
+            for (int x = qMax(0, rect.left()); x <= qMin(before.width() - 1, rect.right()); ++x) {
+                const int delta = qAbs(qRed(rowA[x]) - qRed(rowB[x]))
+                                + qAbs(qGreen(rowA[x]) - qGreen(rowB[x]))
+                                + qAbs(qBlue(rowA[x]) - qBlue(rowB[x]));
+                if (delta > 24)
+                    ++changed;
+            }
+        }
+        return changed;
+    };
+
+    const int playingChanged = changedPixels(view.visualRect(model.index(0, 0)));
+    const int selectedChanged = changedPixels(view.visualRect(model.index(1, 0)));
+    QVERIFY2(playingChanged > 200,
+             qPrintable(QStringLiteral("播放行没有继续滚动，变化像素只有 %1")
+                            .arg(playingChanged)));
+    // 被点选的行只是选中态，不能跟着滚：它既不是播放行也不在悬停。
+    QVERIFY2(selectedChanged < 40,
+             qPrintable(QStringLiteral("被点选的行不应该滚动，却变化了 %1 像素")
+                            .arg(selectedChanged)));
 }
 
 QTEST_MAIN(UiLogicTest)

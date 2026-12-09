@@ -13,6 +13,7 @@
 
 class PlaylistModel;
 class PlaylistController;
+class MarqueeDelegate;
 class SearchCoordinator;
 class SearchPanelController;
 class SearchWindow;
@@ -162,6 +163,9 @@ private:
     qint64 m_volumePopupHideMs = 0;
     QLabel *m_volumeLabel = nullptr;
     MusicVisualWidget *m_musicVisual = nullptr;
+    /// 两个列表的跑马灯委托：切歌时同步“正在播放行”，用户点选别的行不影响它。
+    MarqueeDelegate *m_musicMarquee = nullptr;
+    MarqueeDelegate *m_videoMarquee = nullptr;
     HlsCacheCoordinator *m_hlsCache = nullptr;
     /// 左侧播放列表/右侧播放区的可拖动分隔条；见 setupSidebarSplitter()。
     QSplitter *m_sidebarSplitter = nullptr;

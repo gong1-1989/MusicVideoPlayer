@@ -340,20 +340,42 @@ bool PlaylistController::selectedItem(MediaItem *item, int *sourceRow) const
 
 void PlaylistController::selectSourceRow(MediaType type, int row)
 {
+    const QModelIndex index = viewIndexFor(type, row);
+    if (!index.isValid())
+        return;
     if (type == MediaType::Music) {
-        m_ui.musicView->setCurrentIndex(m_musicModel->index(row));
-        m_ui.musicView->scrollTo(m_musicModel->index(row), QAbstractItemView::EnsureVisible);
+        m_ui.musicView->setCurrentIndex(index);
+        m_ui.musicView->scrollTo(index, QAbstractItemView::EnsureVisible);
         return;
     }
 
-    const QModelIndex index = m_videoTreeModel->indexForSourceRow(row);
-    if (!index.isValid())
-        return;
     // 当前播放的集数必须可见：如果它被折叠在剧头下，先展开父节点。
     if (index.parent().isValid())
         m_ui.videoView->expand(index.parent());
     m_ui.videoView->setCurrentIndex(index);
     m_ui.videoView->scrollTo(index, QAbstractItemView::EnsureVisible);
+}
+
+/// @brief 源行到视图 index 的无条件映射。
+QModelIndex PlaylistController::viewIndexFor(MediaType type, int row) const
+{
+    PlaylistModel *model = type == MediaType::Video ? m_videoModel : m_musicModel;
+    if (model == nullptr || row < 0 || row >= model->size())
+        return QModelIndex();
+    if (type == MediaType::Video && m_videoTreeModel != nullptr)
+        return m_videoTreeModel->indexForSourceRow(row);
+    return model->index(row);
+}
+
+/// @brief 扁平模型源行到视图 index 的映射，仅在该列表正在播放时有效。
+/// @note 搜索结果试听/临时列表的行号套到播放列表上会指向无关条目，
+///       之前正是这样把“播放行”算到别的行甚至直接清空当前行。
+QModelIndex PlaylistController::indexForSourceRow(MediaType type, int row) const
+{
+    PlaylistModel *model = type == MediaType::Video ? m_videoModel : m_musicModel;
+    if (model == nullptr || m_player == nullptr || m_player->playlist() != model)
+        return QModelIndex();
+    return viewIndexFor(type, row);
 }
 
 /// @brief 从 Data/playlists.json 恢复两个列表，并按需迁移旧版 QSettings 数据。
