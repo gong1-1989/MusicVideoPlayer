@@ -46,6 +46,8 @@
 #include <QComboBox>
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
+#include <QItemSelection>
 #include <QFile>
 #include <QFileInfo>
 #include <QFrame>
@@ -254,6 +256,8 @@ private slots:
     void addSearchItemsAddsWholeCollectionInOneBatch();
     void playlistSplitsCollectionsWhenSearchKeyIsReused();
     void playlistReordersRowsAndBatchRemovesSelection();
+    /// 一次删几十条：界面线程里不能再按条目做上千次磁盘探测。
+    void playlistBatchRemoveManyItemsStaysResponsive();
     void playlistBatchDownloadExpandsVideoSeries();
     void downloadedItemSwitchesPlaylistToLocalSource();
     void proprietaryVideoFilesAreRejectedWithHint();
@@ -1526,6 +1530,82 @@ void UiLogicTest::playlistReordersRowsAndBatchRemovesSelection()
     QCOMPARE(saved.size(), 2);
     QCOMPARE(saved.at(0).title, QStringLiteral("歌曲0"));
     QCOMPARE(saved.at(1).title, QStringLiteral("歌曲3"));
+
+    player.shutdownStreamProxy();
+    if (oldDataDir.isEmpty())
+        qunsetenv("MVP_DATA_DIR");
+    else
+        qputenv("MVP_DATA_DIR", oldDataDir);
+}
+
+/// @brief 一次删几十条：界面线程里不能再按条目做上千次磁盘探测。
+/// @note 旧实现每删一条都要为播放缓存和歌词缓存各扫 1000 个候选位 × 2 次
+///       存在性探测，几十条叠加是数万次系统调用，用户实测卡 5 秒以上。
+///       这里用 40 条带真实歌词缓存与播放缓存的条目压一遍，钉住耗时。
+void UiLogicTest::playlistBatchRemoveManyItemsStaysResponsive()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QByteArray oldDataDir = qgetenv("MVP_DATA_DIR");
+    qputenv("MVP_DATA_DIR", temp.path().toUtf8());
+
+    PlaybackController player;
+    QTabWidget tabs;
+    QListView *musicView = new QListView;
+    QTreeView *videoView = new QTreeView;
+    tabs.addTab(musicView, QStringLiteral("音乐"));
+    tabs.addTab(videoView, QStringLiteral("视频"));
+    PlaylistController controller(&player, PlaylistUi{musicView, videoView, &tabs});
+    controller.setDestructiveConfirmationEnabled(false);
+
+    QVector<MediaItem> songs;
+    songs.reserve(40);
+    for (int i = 0; i < 40; ++i) {
+        MediaItem song;
+        song.type = MediaType::Music;
+        song.title = QStringLiteral("批量歌曲%1").arg(i);
+        song.url = QUrl(QStringLiteral("https://example.com/bulk-%1.mp3").arg(i));
+        song.lyricUrl = QUrl(QStringLiteral("https://example.com/bulk-%1.lrc").arg(i));
+        song.online = true;
+        songs.append(song);
+    }
+    controller.addSearchItems(songs, MediaType::Music);
+    QCOMPARE(controller.musicModel()->size(), 40);
+
+    // 每条都留一份真实歌词缓存与播放缓存：删除时才会真正走到磁盘定位。
+    for (const MediaItem &song : songs) {
+        QVERIFY(LyricsCache::store(song, QByteArrayLiteral("[00:00.00]批量")));
+        const QString cachePath = MediaCache::filePathForItem(song);
+        QVERIFY(!cachePath.isEmpty());
+        QVERIFY(QDir().mkpath(QFileInfo(cachePath).absolutePath()));
+        QFile body(cachePath);
+        QVERIFY(body.open(QIODevice::WriteOnly));
+        QVERIFY(body.write(QByteArray(16, 'b')) == 16);
+        body.close();
+        QVERIFY(MediaCache::writeState(cachePath, MediaCache::cacheIdentity(song), song.url,
+                                       QByteArrayLiteral("audio/mpeg"), 16, true,
+                                       QStringLiteral(".mp3")));
+    }
+
+    QItemSelectionModel *selection = musicView->selectionModel();
+    QVERIFY(selection != nullptr);
+    selection->select(QItemSelection(controller.musicModel()->index(0),
+                                    controller.musicModel()->index(39)),
+                      QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+
+    QElapsedTimer timer;
+    timer.start();
+    controller.removeSelectedRows(MediaType::Music);
+    const qint64 elapsed = timer.elapsed();
+    qInfo("批量删除 40 条（含两种缓存）耗时 %lld ms", static_cast<long long>(elapsed));
+    QVERIFY2(elapsed < 900,
+             qPrintable(QStringLiteral("批量删除 40 条耗时 %1 ms").arg(elapsed)));
+    QCOMPARE(controller.musicModel()->size(), 0);
+    QVERIFY(PlaylistStore::load(MediaType::Music).isEmpty());
+
+    // 缓存清理由后台线程完成：等它落地再确认没有残留歌词。
+    QByteArray lyrics;
+    QTRY_VERIFY_WITH_TIMEOUT(!LyricsCache::load(songs.first(), &lyrics), 4000);
 
     player.shutdownStreamProxy();
     if (oldDataDir.isEmpty())

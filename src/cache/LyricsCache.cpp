@@ -15,6 +15,7 @@
 #include <QJsonObject>
 #include <QLoggingCategory>
 #include <QSaveFile>
+#include <QSet>
 #include <QStringList>
 #include <QUrl>
 
@@ -71,6 +72,22 @@ QString hashedPath(const MediaItem &item)
            + QStringLiteral("__") + digest;
 }
 
+/// @brief 歌词缓存目录的现有文件名集合：一次列举替代上千次候选位探测。
+/// @note 旧实现给 1001 个候选位各做两次 QFileInfo，删一条没有歌词缓存的
+///       条目就是两千次系统调用；批量删条目、每首歌开始时读取歌词都走这条
+///       路径，正是“删十来条卡五秒”的主要来源。
+QSet<QString> lyricEntryNames()
+{
+    const QStringList names = QDir(LyricsCache::rootDir())
+                                  .entryList(QDir::AllEntries | QDir::NoDotAndDotDot,
+                                             QDir::Name);
+    QSet<QString> set;
+    set.reserve(names.size());
+    for (const QString &name : names)
+        set.insert(name);
+    return set;
+}
+
 /// 找当前条目实际占用的歌词正文。创建候选和读取现有必须分开：
 /// 创建时遇到“无正文无 JSON”的空位就停，读取时只有身份匹配才算命中。
 QString existingPath(const MediaItem &item)
@@ -78,8 +95,17 @@ QString existingPath(const MediaItem &item)
     if (!LyricsCache::isEligible(item))
         return QString();
     const QString identity = lyricIdentity(item);
+    const QString base = MediaCache::entryBaseName(item);
+    // 只列举一次歌词目录，用名字集合判断候选位是否存在；不再为每个候选位
+    // 做两次 stat（1000 个候选 × 2 次探测，一条就是两千次系统调用）。
+    const QSet<QString> names = lyricEntryNames();
     for (int index = 0; index < 1000; ++index) {
-        const QString path = candidatePath(item, index);
+        const QString name = index <= 0
+                                 ? base
+                                 : base + QStringLiteral(" (%1)").arg(index + 1);
+        if (!names.contains(name))
+            continue;
+        const QString path = LyricsCache::rootDir() + QLatin1Char('/') + name;
         const QFileInfo dataInfo(path);
         if (!dataInfo.exists() || !dataInfo.isFile())
             continue;
@@ -263,14 +289,27 @@ bool removeForItem(const MediaItem &item)
     // 其中“有正文但没有 JSON”的孤儿文件无法通过 existingPath() 定位，
     // 删除条目时必须一并清理，否则会永久占位并把后续写入推到更后面的序号。
     const QString identity = lyricIdentity(item);
+    const QString base = MediaCache::entryBaseName(item);
     bool ok = true;
+    // 一次列举歌词目录，用名字集合判断候选位是否存在：旧实现给 1001 个候选
+    // 位各做两次存在性探测，删一条没有歌词缓存的条目就是两千次系统调用。
+    const QSet<QString> names = lyricEntryNames();
     QStringList paths;
     paths.reserve(1001);
-    for (int index = 0; index < 1000; ++index)
-        paths.append(candidatePath(item, index));
+    for (int index = 0; index < 1000; ++index) {
+        const QString name = index <= 0
+                                 ? base
+                                 : base + QStringLiteral(" (%1)").arg(index + 1);
+        if (!names.contains(name) && !names.contains(name + QStringLiteral(".json")))
+            continue;
+        paths.append(LyricsCache::rootDir() + QLatin1Char('/') + name);
+    }
     // 短哈希兜底路径不在候选序列里，但 store() 可能把正文写进去；
     // 不把它列进删除范围就会留下永远无法命中的孤儿。
-    paths.append(hashedPath(item));
+    const QString hashed = hashedPath(item);
+    if (names.contains(QFileInfo(hashed).fileName())
+        || names.contains(QFileInfo(hashed).fileName() + QStringLiteral(".json")))
+        paths.append(hashed);
     for (const QString &path : paths) {
         const bool bodyExists = QFileInfo::exists(path);
         const QString meta = path + QStringLiteral(".json");

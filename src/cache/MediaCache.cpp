@@ -21,6 +21,7 @@
 #include <QPair>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QStringList>
 #include <QUrlQuery>
 
@@ -301,6 +302,36 @@ QString candidateName(const QString &base, int index)
     return index <= 0 ? base : base + QStringLiteral(" (%1)").arg(index + 1);
 }
 
+/// @brief 缓存根下现有条目名集合：一次目录列举替代上千次“候选位是否存在”探测。
+/// @note 删除/解析要为每条候选位判断是否存在与旁车，旧实现每个候选位两次
+///       QFileInfo，删一条根本没有缓存的条目也要跑 2000 次系统调用；批量删
+///       十来个条目叠加就是数万次 stat，界面直接停住五秒以上。列举一次几百个
+///       名字的代价远低于逐位探测，且结果对整次操作一致。
+QSet<QString> rootEntryNames(const QString &root)
+{
+    const QStringList names =
+        QDir(root).entryList(QDir::AllEntries | QDir::NoDotAndDotDot, QDir::Name);
+    QSet<QString> set;
+    set.reserve(names.size());
+    for (const QString &name : names)
+        set.insert(name);
+    return set;
+}
+
+/// @brief 旁车元数据是否是一份完整缓存。
+/// @note 只有“身份相同 + 已完整”才允许走候选 0 快路径：同一条目可能存在
+///       多份副本，其中一份还是半成品，绕过稳定键扫描会挑到半成品重下。
+bool completeStateMatches(const QString &bodyPath, const QString &identity,
+                          const QString &cacheKey)
+{
+    MediaCache::State state;
+    if (!MediaCache::readState(bodyPath, &state) || !state.complete)
+        return false;
+    if (state.identity == identity)
+        return true;
+    return !cacheKey.isEmpty() && state.cacheKey == cacheKey;
+}
+
 /// @brief 在已有目录里按稳定缓存键查找，返回命中目录的正文路径。
 /// @note 同一集换播放页后标题/候选目录名也可能变，单靠“当前标题”的候选
 ///       序列找不到旧目录，会误建 " (2)"。这里按稳定键扫一层目录兜底。
@@ -342,6 +373,16 @@ QString resolvedCachePath(const MediaItem &item)
     const QString cacheKey = MediaCache::videoCacheKey(item);
     // 旧缓存没有 cacheKey；用 identity 还原标题作为一次性兼容依据。
     const QString itemTitleKey = compactCacheToken(item.title);
+
+    // 绝大多数条目就落在候选 0：先读一次旁车确认归属，命中就不再为“改名兼容”
+    // 列举整层缓存目录。那次扫描要给每个目录读一遍 JSON，而播放结束释放句柄、
+    // 删除条目都会按条目调用，几十条叠加足以把界面拖住几秒。
+    const QString primaryBody = root + QLatin1Char('/') + base
+                                + (item.type == MediaType::Video
+                                       ? QStringLiteral("/media")
+                                       : QString());
+    if (completeStateMatches(primaryBody, identity, cacheKey))
+        return primaryBody;
 
     // 稳定键命中已有目录时直接复用，不再依赖当前标题生成的候选名。
     const QString stablePath = pathByStableKey(root, cacheKey);
@@ -432,8 +473,15 @@ QString removalPathForItem(const MediaItem &item)
     const QString identity = MediaCache::cacheIdentity(item);
     const QString cacheKey = MediaCache::videoCacheKey(item);
 
+    // 只列举一次缓存根，用名字集合判断候选位是否存在，绝不逐位 stat：
+    // 删除入口几乎每次都从候选 0 找起，而“没有缓存”的条目以前要跑满
+    // 1000 个候选位 × 2 次存在性探测，一条就是两千次系统调用。
+    const QSet<QString> existingNames = rootEntryNames(root);
+
     for (int index = 0; index < 1000; ++index) {
         const QString name = candidateName(base, index);
+        if (!existingNames.contains(name))
+            continue; // 目录/文件根本不存在，无需再探测正文与旁车
         QString path;
         if (item.type == MediaType::Video) {
             path = root + QLatin1Char('/') + name + QStringLiteral("/media");

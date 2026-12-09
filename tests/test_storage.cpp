@@ -7,6 +7,7 @@
 #include "download/DownloadManager.h"
 #include "download/DownloadPaths.h"
 #include "cache/CacheIoService.h"
+#include "cache/LyricsCache.h"
 #include "cache/MediaCache.h"
 #include "net/HttpClient.h"
 #include "net/SourceRegistry.h"
@@ -101,6 +102,8 @@ private slots:
     void mediaCacheDuplicatePlanKeepsBestCopy();
     /// 后台删除在退出排空时不再等重试间隔：句柄被占也一轮就回报。
     void cacheWorkerDrainSkipsRemainingRetries();
+    /// 同名副本很多时，删除仍必须是一次目录列举，不能退回到逐位探测。
+    void cacheRemovalAvoidsThousandSlotProbe();
 
 private:
     QTemporaryDir m_tempDir;
@@ -1418,6 +1421,52 @@ void StorageTest::cacheWorkerDrainSkipsRemainingRetries()
     QVERIFY(MediaCache::removeCachePath(bodyPath));
 }
 
-QTEST_GUILESS_MAIN(StorageTest)
+/// @brief 同名副本很多时，删除仍然只能是一次目录列举。
+/// @note 旧实现为每个候选位做两次存在性探测（正文 + 旁车），歌词缓存同样
+///       扫 1001 个候选位：删一条没有缓存的条目就是几千次系统调用，用户
+///       在播放列表里删十来个条目时界面会停住五秒以上。这里用 60 个同名
+///       副本 + 20 条无缓存条目把它钉住：单条删除必须保持毫秒级。
+void StorageTest::cacheRemovalAvoidsThousandSlotProbe()
+{
+    const QString root = MediaCache::rootDir();
+    const QString staleBase = QStringLiteral("压力条目");
+    for (int index = 2; index <= 60; ++index) {
+        const QString folder =
+            root + QStringLiteral("/%1 (%2)").arg(staleBase).arg(index);
+        QVERIFY(QDir().mkpath(folder));
+        QFile body(folder + QStringLiteral("/media"));
+        QVERIFY(body.open(QIODevice::WriteOnly));
+        QVERIFY(body.write(QByteArray(8, 'x')) == 8);
+    }
 
+    QVector<MediaItem> items;
+    items.reserve(20);
+    for (int index = 0; index < 20; ++index) {
+        MediaItem item;
+        item.type = MediaType::Music;
+        item.title = QStringLiteral("压力歌曲 %1").arg(index);
+        item.url = QUrl(QStringLiteral("https://example.com/stress-%1.mp3").arg(index));
+        item.online = true;
+        item.lyricUrl = QUrl(QStringLiteral("https://example.com/stress-%1.lrc").arg(index));
+        items.append(item);
+    }
+
+    QElapsedTimer timer;
+    timer.start();
+    for (const MediaItem &item : items) {
+        MediaCache::removeForItem(item);
+        LyricsCache::removeForItem(item);
+    }
+    const qint64 elapsed = timer.elapsed();
+    qInfo("删除 20 条无缓存条目耗时 %lld ms", static_cast<long long>(elapsed));
+    QVERIFY2(elapsed < 400,
+             qPrintable(QStringLiteral("删除 20 条无缓存条目耗时 %1 ms").arg(elapsed)));
+
+    for (int index = 2; index <= 60; ++index) {
+        QVERIFY(QDir(root + QStringLiteral("/%1 (%2)").arg(staleBase).arg(index))
+                    .removeRecursively());
+    }
+}
+
+QTEST_GUILESS_MAIN(StorageTest)
 #include "test_storage.moc"

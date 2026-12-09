@@ -37,11 +37,6 @@ bool removePathNow(const QString &cachePath)
     return MediaCache::removeCachePath(cachePath);
 }
 
-bool removeLyricsNow(const MediaItem &item)
-{
-    return LyricsCache::removeForItem(item);
-}
-
 QString completeFileForItem(const MediaItem &item, const QUrl &preResolutionUrl)
 {
     return MediaCache::completeFileForItem(item, preResolutionUrl);

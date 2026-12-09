@@ -4,7 +4,6 @@
 #include "util/Logging.h"
 #include "util/MediaExtensions.h"
 
-#include "cache/CacheAccess.h"
 #include "cache/CacheIoService.h"
 #include "core/PlaybackController.h"
 #include "core/PlaylistModel.h"
@@ -1921,17 +1920,15 @@ int PlaylistController::cleanupPreviewCaches()
 /// @note 影视条目的删除会递归清掉整集分片目录，负载重且在 Windows 上常因
 ///       播放器仍持有句柄而失败；重试链交给 CacheIoService 在后台线程跑
 ///       （500ms × 10 次），界面线程不再被删除和等待拖住。
+///       歌词缓存也一并交给后台：旧实现在界面线程同步删歌词，为找孤儿要给
+///       1001 个候选位各做两次存在性探测，删十来条就是上万次系统调用，
+///       正是批量删除卡五秒的来源。
 void PlaylistController::removeCacheAfterPlayback(const MediaItem &item)
 {
-    // 歌词和播放缓存同属一个条目：删除列表条目后两者都没有再命中的可能。
-    // 歌词正文较小、不依赖播放器句柄，先删；失败也不阻塞播放缓存的删除重试。
-    if (!CacheAccess::removeLyricsNow(item))
-        MVP_LOG_WARNING(lcPlaylist) << "歌词缓存删除失败：" << item.title;
-
-    // 播放缓存（影视条目可能是整集分片目录）交给后台线程删：请求 id 里带条目
-    // 名称只是给失败日志用，真正的完成判定仍是后台回报的 ok。
+    // 连续删多个条目时只投递请求，不在界面线程做任何磁盘探测；请求 id 里带
+    // 条目名称只是给失败日志用，真正的完成判定仍是后台回报的 ok。
     CacheIoService::instance()->removeCaches(
-        QStringLiteral("playlist:") + item.displayName(), QString(), item, false, 10, 500);
+        QStringLiteral("playlist:") + item.displayName(), QString(), item, true, 10, 500);
 }
 
 /// @brief 批量删除选中条目：先释放播放器与缓存句柄，从后往前删，
