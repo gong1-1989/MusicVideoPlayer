@@ -21,8 +21,8 @@ class QNetworkReply;
 /// 判定口径：
 /// - 搜索页必须能解析出条目（锚文本含关键词或落在详情目录下）；
 /// - 详情页必须能用 PageMediaExtractor 取到明确后缀的音频地址；
-/// - 探测阶段只抓前两条详情页，验证“搜得到、也拿得到音频”，
-///   完整条码留给保存后的“测试”按钮，避免探测卡住。
+/// - 探测阶段只抓前两条详情页，并对第一条做一次轻量可播校验（Range 只取首字节），
+///   避免把 403 防盗链/过期签名的地址当成“可用源”落库。
 class MusicWebProvider : public SearchProviderBase
 {
     Q_OBJECT
@@ -60,10 +60,17 @@ public:
 private:
     void fetchSearch();
     void handleSearch(const QString &html, const QUrl &base, bool ok, const QString &error);
+    /// 详情页抓取：3 路并发（探测期 2 路），按索引回填，结果仍按搜索页顺序输出。
+    void pumpDetails();
     void fetchDetail(int index);
     void handleDetail(int index, const QString &html, const QUrl &base, bool ok,
                       const QString &error);
-    void deliver(const Entry &entry, const QUrl &media);
+    /// 探测期的轻量可播校验：Range 只取首字节，确认不是 403/HTML 登录页。
+    void verifyMedia(int index, const Entry &entry, const QUrl &media, const QUrl &referer);
+    void completeDetail(int index, const Entry &entry, const QUrl &media,
+                        const QString &failure);
+    void flushSlots();
+    MediaItem makeItem(const Entry &entry, const QUrl &media) const;
     void finish(const QString &error);
     void emitProgress();
 
@@ -76,10 +83,16 @@ private:
     int m_limit = 10;
     bool m_validationMode = false;
     int m_detailBudget = 0;         ///< 本次最多抓几条详情页（探测阶段为 2）
+    int m_verifyBudget = 0;         ///< 本次最多做几次可播校验（只有探测期 > 0）
 
     QVector<Entry> m_entries;
     QVector<MediaItem> m_items;
-    int m_cursor = 0;
+    /// 按索引记录每条详情页的结局：0 未完成、1 已取到音频、2 失败。
+    QVector<char> m_slotState;
+    QVector<MediaItem> m_slotItems;
+    int m_nextDetail = 0;           ///< 下一个要发起的详情页索引
+    int m_inFlight = 0;             ///< 在途详情页请求数
+    int m_flushCursor = 0;          ///< 已连续输出到第几条
     QString m_firstFailure;         ///< 第一条详情失败原因，整源无果时上报
 
     QUrl m_searchUrl;

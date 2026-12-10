@@ -8,6 +8,7 @@
 #include "net/MaccmsWebProvider.h"
 #include "net/MusicWebProvider.h"
 #include "net/NetLimits.h"
+#include "util/HtmlEncoding.h"
 #include "util/NetworkAddressPolicy.h"
 
 #include <QCryptographicHash>
@@ -32,15 +33,26 @@ constexpr int kBudgetMs = 24000;        // 整轮探测的总时限
 constexpr int kBudgetMsMusic = 32000;   // 音乐接口更多，且多数快速 404
 constexpr int kBudgetMsAuto = 40000;    // 自动识别（两种类型都试）的时限
 constexpr int kRequestTimeoutMs = 6000; // 单次请求超时
+// 候选多、预算固定时，按“剩余时间 / 剩余候选”均分；低于这个值就不再压，
+// 否则慢站每条只给几百毫秒，等于必然失败。
+constexpr int kCandidateMinTimeoutMs = 2500;
 constexpr int kWebValidationTimeoutMs = 8000; // 网页型影视只做轻量试搜
 // 网页型音乐要抓搜索页 + 两条详情页，给 12 秒（详情页大多 1~2 秒回）。
 constexpr int kMusicWebValidationTimeoutMs = 12000;
+// 网页型试搜最多做几次：入口模板可能有 2~3 条、关键词还会换一次，
+// 不封顶的话单站能跑到几分钟，批量探测会被一条卡住。
+constexpr int kMusicWebValidationMax = 4;
 // 导航搜索页只用来补一个表单，不属于核心探测步骤，给 6 秒就够；
 // 超时后按“没找到入口”继续走，不能拖住整轮探测。
 constexpr int kMusicWebNavTimeoutMs = 6000;
-// 网页型音乐的试搜关键词。用它而不是“音乐/歌曲”：搜索页一定把它当曲名，
-// 结果页才能看出“按关键词搜”是否真的生效。
-constexpr const char *kMusicWebKeyword = "夜曲";
+// 网页型音乐的试搜关键词。先用中文曲名：国内站一定把它当歌名搜，
+// 结果页才能看出“按关键词搜”是否真的生效；搜空再换一个英文词
+// （部分站只对英文词有结果，或必须完整曲名才返回）。
+const QStringList &musicWebKeywords()
+{
+    static const QStringList list = {QStringLiteral("夜曲"), QStringLiteral("love")};
+    return list;
+}
 // 内置路径影视 10 条、音乐 11 条，首页还可能抓到 /from/xxx/ 等非标准接口。
 // 上限必须给首页线索留出余量，否则后面的内置路径根本没机会被尝试。
 constexpr int kMaxAttempts = 16;
@@ -1041,6 +1053,106 @@ QStringList searchPageCandidates(const QString &html, const QUrl &baseUrl)
     return out;
 }
 
+/// 首页里的同域 JS bundle：SPA 音乐站的搜索框由脚本渲染，首页 HTML 里
+/// 既没有表单也没有“搜索”链接，但接口路径常常写死在 bundle 里。
+QStringList scriptCandidates(const QString &html, const QUrl &baseUrl)
+{
+    static const QRegularExpression scriptRe(
+        QStringLiteral("(?is)<script[^>]+src\\s*=\\s*[\"']([^\"']+)[\"']"));
+    QStringList out;
+    QRegularExpressionMatchIterator it = scriptRe.globalMatch(html);
+    while (it.hasNext() && out.size() < 2) {
+        const QString src = it.next().captured(1).trimmed();
+        if (src.isEmpty() || src.startsWith(QLatin1String("data:")))
+            continue;
+        const QUrl url = baseUrl.resolved(QUrl(src));
+        if (!url.isValid() || url.host().isEmpty())
+            continue;
+        if (url.host().compare(baseUrl.host(), Qt::CaseInsensitive) != 0)
+            continue;
+        const QString path = url.path().toLower();
+        if (!path.endsWith(QLatin1String(".js")))
+            continue;
+        // 第三方库（jquery/vendor/bootstrap）里不会有站点自己的搜索路径。
+        if (path.contains(QLatin1String("jquery")) || path.contains(QLatin1String("vendor"))
+            || path.contains(QLatin1String("bootstrap")) || path.contains(QLatin1String("polyfill")))
+            continue;
+        const QString key = url.toString();
+        if (!out.contains(key))
+            out.append(key);
+    }
+    return out;
+}
+
+/// 从 JS 文本里猜搜索模板：只认带 search/sousuo 的短路径。
+/// 猜错只会多一次失败的试搜，不会落成坏源——最终仍以试搜验证为准。
+QStringList searchTemplatesInScript(const QString &js, const QUrl &jsUrl)
+{
+    static const QRegularExpression quoted(
+        QStringLiteral("[\"']([^\"'\\s<>]{4,160})[\"']"));
+    static const QStringList keywordParams = {
+        QStringLiteral("keyword="), QStringLiteral("key="), QStringLiteral("wd="),
+        QStringLiteral("kw="),     QStringLiteral("q="),   QStringLiteral("word="),
+        QStringLiteral("searchword="), QStringLiteral("name="),
+    };
+    QStringList out;
+    QRegularExpressionMatchIterator it = quoted.globalMatch(js);
+    while (it.hasNext() && out.size() < 2) {
+        QString raw = it.next().captured(1).trimmed();
+        const QString lower = raw.toLower();
+        if (!(lower.contains(QLatin1String("search")) || lower.contains(QLatin1String("sousuo"))
+              || lower.contains(QLatin1String("/ss"))))
+            continue;
+        if (lower.endsWith(QLatin1String(".js")) || lower.endsWith(QLatin1String(".css"))
+            || lower.endsWith(QLatin1String(".png")) || lower.endsWith(QLatin1String(".jpg"))
+            || lower.endsWith(QLatin1String(".gif")) || lower.endsWith(QLatin1String(".svg")))
+            continue;
+        if (lower.contains(QLatin1String("${")) || raw.contains(QLatin1Char(' ')))
+            continue;
+        bool replaced = false;
+        for (const QString &param : keywordParams) {
+            const int at = lower.indexOf(param);
+            if (at < 0)
+                continue;
+            // 值可能是空串（`?keyword=`）：把参数名之后到下一个 & 的部分换成占位符。
+            const int valueStart = at + param.size();
+            int valueEnd = raw.indexOf(QLatin1Char('&'), valueStart);
+            if (valueEnd < 0)
+                valueEnd = raw.size();
+            raw = raw.left(valueStart) + QStringLiteral("{keyword}") + raw.mid(valueEnd);
+            replaced = true;
+            break;
+        }
+        if (!replaced) {
+            // 没有关键词参数：只对像“接口/页面”的路径补一个 keyword 参数。
+            if (!(lower.contains(QLatin1String("/api/")) || lower.contains(QLatin1String("/ajax/"))
+                  || lower.endsWith(QLatin1String(".php")) || lower.endsWith(QLatin1String(".html"))))
+                continue;
+            raw += raw.contains(QLatin1Char('?')) ? QStringLiteral("&keyword={keyword}")
+                                                  : QStringLiteral("?keyword={keyword}");
+        }
+        // 手工拼回地址：QUrl 会把 {keyword} 转成 %7Bkeyword%7D，模板就失效了。
+        QString pathPart = raw;
+        QString queryPart;
+        const int qm = pathPart.indexOf(QLatin1Char('?'));
+        if (qm >= 0) {
+            queryPart = pathPart.mid(qm + 1);
+            pathPart = pathPart.left(qm);
+        }
+        const QUrl resolved = pathPart.startsWith(QLatin1String("http"))
+                                  ? QUrl(pathPart)
+                                  : jsUrl.resolved(QUrl(pathPart));
+        if (!resolved.isValid() || resolved.host().isEmpty())
+            continue;
+        QString templateUrl = resolved.toString(QUrl::RemoveQuery | QUrl::RemoveFragment);
+        if (!queryPart.isEmpty())
+            templateUrl += QLatin1Char('?') + queryPart;
+        if (!out.contains(templateUrl))
+            out.append(templateUrl);
+    }
+    return out;
+}
+
 } // namespace
 
 /// @brief 从首页 HTML 里发现搜索入口，产出含 {keyword} 的地址模板。
@@ -1223,6 +1335,12 @@ void Prober::start(const QUrl &site, MediaType hintType, const QStringList &extr
     m_musicWebPossible = false;
     m_musicWebTried = false;
     m_musicWebTemplateIndex = 0;
+    m_musicWebKeywordIndex = 0;
+    m_musicWebValidationCount = 0;
+    m_musicWebJsCandidates.clear();
+    m_musicWebJsIndex = 0;
+    m_musicWebJsPending = false;
+    ++m_musicWebJsToken; // 作废上一轮还在途的 JS 线索回调
     // 导航搜索页的跟进状态同样要清空：复用同一个 Prober 时，上一站的
     // “在途”标记会让本轮误以为还有一次机会，白等 6 秒。
     m_musicWebNavPending = false;
@@ -1282,12 +1400,32 @@ void Prober::cancel()
     }
 }
 
+/// @brief 本轮探测的总预算：自动识别要试两种类型、音乐接口也比影视多，给得略宽。
+int Prober::budgetMs() const
+{
+    if (m_auto)
+        return kBudgetMsAuto;
+    return m_type == MediaType::Music ? kBudgetMsMusic : kBudgetMs;
+}
+
+/// @brief 给网页型音乐源预留的试搜时间；没有这一步要做就不预留。
+int Prober::reserveMs() const
+{
+    if (m_musicWebPossible && !m_musicWebTried)
+        return kMusicWebValidationTimeoutMs;
+    return 0;
+}
+
 /// @brief 是否还有剩余请求预算。
 bool Prober::budgetLeft() const
 {
-    // 自动识别要试两种类型的候选，音乐接口也比影视多，给的时间略多
-    const int budget = m_auto ? kBudgetMsAuto : (m_type == MediaType::Music ? kBudgetMsMusic : kBudgetMs);
-    return m_clock.elapsed() < budget;
+    return m_clock.elapsed() < budgetMs();
+}
+
+/// @brief 候选阶段还能用的预算（已扣掉网页源的预留时间）。
+int Prober::candidateBudgetLeftMs() const
+{
+    return budgetMs() - reserveMs() - int(m_clock.elapsed());
 }
 
 /// @brief 记录一次候选请求结果，供最终失败诊断使用。
@@ -1339,7 +1477,7 @@ void Prober::fetchHome()
                 HttpClient::readAllLimited(reply, NetLimits::kHtmlBytes, &tooLarge);
             if (HttpClient::isHttpSuccess(reply) && !tooLarge) {
                 m_homeOk = true;
-                const QString html = QString::fromUtf8(raw);
+                const QString html = HtmlEncoding::decode(raw);
                 const QRegularExpression titleRe(QStringLiteral("(?is)<title[^>]*>(.*?)</title>"));
                 const QRegularExpressionMatch match = titleRe.match(html);
                 if (match.hasMatch()) {
@@ -1365,6 +1503,15 @@ void Prober::fetchHome()
                             m_musicWebPossible = true; // 还有一次机会，先别判死
                             m_musicWebNavIndex = 0;
                             fetchSearchPageHint(QUrl(m_musicWebNavCandidates.at(0)));
+                        } else {
+                            // 导航里也没有“搜索”链接：搜索框可能是 JS 渲染的，
+                            // 扫一眼同域 bundle 里写死的搜索路径。
+                            m_musicWebJsCandidates = scriptCandidates(html, m_site);
+                            if (!m_musicWebJsCandidates.isEmpty()) {
+                                m_musicWebPossible = true;
+                                m_musicWebJsIndex = 0;
+                                fetchJsHint(QUrl(m_musicWebJsCandidates.at(0)));
+                            }
                         }
                     }
                 }
@@ -1524,7 +1671,9 @@ void Prober::probeNextCandidate()
         fail(diagnoseFailure());
         return;
     }
-    if (!budgetLeft()) {
+    // 候选阶段不能把预算吃干净：网页型音乐源（最后一个兜底）需要 12 秒试搜，
+    // 用 budgetLeft() 判断的话，站点往往在这里就“超时失败”，首页入口根本没跑。
+    if (candidateBudgetLeftMs() <= 0) {
         if (m_webFallbackPossible && !m_webFallbackTried) {
             tryWebFallback();
             return;
@@ -1543,6 +1692,13 @@ void Prober::probeNextCandidate()
         tryWebFallback();
         return;
     }
+    // 每个候选分到的时间：候选有 16–30 条，固定 6 秒一定超出预算，
+    // 后面几条连一次机会都没有。按“剩余时间 / 剩余候选”均分，
+    // 下限 2.5 秒（接口在局域网/普通宽带上多数 <1 秒就返回）。
+    const int remainingCandidates = qMax(1, qMin(m_candidates.size(), maxAttempts) - candidateIndex);
+    const int timeoutMs =
+        qBound(kCandidateMinTimeoutMs, candidateBudgetLeftMs() / remainingCandidates,
+               kRequestTimeoutMs);
     const MediaType candidateType = m_candidateTypes.value(candidateIndex, m_type);
     // 音乐真实验证用的是 love/jazz，而不是中文“音乐/歌曲”：
     // 国际音乐 API（iTunes/Audius/ccMixter）对英文基准词更稳定，
@@ -1567,7 +1723,7 @@ void Prober::probeNextCandidate()
     // 用 QPointer 跟住旧对象，并带上本轮代次，复用 Prober 后旧定时器直接失效。
     const int generation = m_runGeneration;
     QPointer<QNetworkReply> guard(reply);
-    QTimer::singleShot(kRequestTimeoutMs, this, [this, guard, generation] {
+    QTimer::singleShot(timeoutMs, this, [this, guard, generation] {
         if (generation != m_runGeneration || guard.isNull())
             return;
         if (m_activeReply == guard.data()) {
@@ -1674,7 +1830,7 @@ Prober::ReplyClass Prober::classifyReply(QNetworkReply *reply, const QString &pr
     }
 
     // 先按正文形态归类，避免把所有非 JSON 响应都笼统说成“返回网页”。
-    const QString prefix = QString::fromUtf8(payload.left(512)).trimmed();
+    const QString prefix = HtmlEncoding::decode(payload.left(512)).trimmed();
     const QString lowerPrefix = prefix.toLower();
     if (prefix.contains(QStringLiteral("未授权"))
         || prefix.contains(QStringLiteral("已到期"))
@@ -1994,7 +2150,7 @@ void Prober::fetchSearchPageHint(const QUrl &pageUrl)
                 return;
             self->m_musicWebNavPending = false;
             if (!raw.isEmpty()) {
-                const QString html = QString::fromUtf8(raw);
+                const QString html = HtmlEncoding::decode(raw);
                 const QStringList found = discoverSearchTemplates(html, pageUrl, true);
                 for (const QString &tpl : found) {
                     if (!self->m_musicWebTemplates.contains(tpl))
@@ -2018,6 +2174,81 @@ void Prober::fetchSearchPageHint(const QUrl &pageUrl)
         NetLimits::kHtmlBytes, m_origin);
 }
 
+/// @brief 跟一个同域 JS bundle，从里面找搜索接口路径；最多跟两个文件。
+void Prober::fetchJsHint(const QUrl &jsUrl)
+{
+    if (m_finished || m_musicWebJsPending || !NetworkAddressPolicy::isHttpMediaUrl(jsUrl))
+        return;
+    m_musicWebJsPending = true;
+    const int generation = m_runGeneration;
+    const int token = ++m_musicWebJsToken;
+
+    QHash<QString, QString> headers;
+    headers.insert(QStringLiteral("Referer"), m_origin.toString() + QLatin1Char('/'));
+
+    // 线索补充只是“最后再试一次”，6 秒没回来就按“没找到入口”继续。
+    QTimer::singleShot(kMusicWebNavTimeoutMs, this, [this, generation, token] {
+        if (m_finished || generation != m_runGeneration || token != m_musicWebJsToken)
+            return;
+        m_musicWebJsPending = false;
+        if (m_musicWebJsIndex + 1 < m_musicWebJsCandidates.size()) {
+            ++m_musicWebJsIndex;
+            fetchJsHint(QUrl(m_musicWebJsCandidates.at(m_musicWebJsIndex)));
+            return;
+        }
+        m_musicWebPossible = !m_musicWebTemplates.isEmpty();
+        // 只有探测已经走到兜底（deferred）时才继续；否则候选还在跑，不能提前收尾。
+        if (!m_musicWebPossible && m_musicWebDeferred) {
+            m_musicWebDeferred = false;
+            tryMusicWebFallback();
+        }
+    });
+
+    QPointer<Prober> self(this);
+    m_http->fetch(
+        jsUrl, QByteArray(), headers,
+        [self, generation, token, jsUrl](QNetworkReply *reply) {
+            QByteArray raw;
+            if (reply != nullptr) {
+                if (!self.isNull() && token == self->m_musicWebJsToken)
+                    raw = HttpClient::readAllLimited(reply, NetLimits::kJsonBytes);
+                reply->deleteLater();
+            }
+            if (self.isNull() || self->m_finished || generation != self->m_runGeneration)
+                return;
+            if (token != self->m_musicWebJsToken)
+                return;
+            self->m_musicWebJsPending = false;
+            if (!raw.isEmpty()) {
+                const QStringList found =
+                    searchTemplatesInScript(HtmlEncoding::decode(raw), jsUrl);
+                for (const QString &tpl : found) {
+                    if (!self->m_musicWebTemplates.contains(tpl))
+                        self->m_musicWebTemplates.append(tpl);
+                }
+            }
+            self->m_musicWebPossible = !self->m_musicWebTemplates.isEmpty();
+            if (self->m_musicWebPossible) {
+                if (self->m_musicWebDeferred) {
+                    self->m_musicWebDeferred = false;
+                    self->tryMusicWebFallback();
+                }
+                return;
+            }
+            if (self->m_musicWebJsIndex + 1 < self->m_musicWebJsCandidates.size()) {
+                ++self->m_musicWebJsIndex;
+                self->fetchJsHint(QUrl(self->m_musicWebJsCandidates.at(self->m_musicWebJsIndex)));
+                return;
+            }
+            // 线索用尽：等候选跑完再走兜底，避免把还在探测的候选提前判死。
+            if (self->m_musicWebDeferred) {
+                self->m_musicWebDeferred = false;
+                self->tryMusicWebFallback();
+            }
+        },
+        NetLimits::kJsonBytes, m_origin);
+}
+
 /// @brief 接口型探查全部失败时，用首页发现的搜索入口尝试网页型音乐源。
 void Prober::tryMusicWebFallback()
 {
@@ -2025,7 +2256,7 @@ void Prober::tryMusicWebFallback()
         return;
     // 导航搜索页还在路上：记下来等它回来再重入，不能把“搜索在二级页”的站
     // 直接判成不可搜。
-    if (m_musicWebNavPending) {
+    if (m_musicWebNavPending || m_musicWebJsPending) {
         m_musicWebDeferred = true;
         return;
     }
@@ -2042,6 +2273,20 @@ void Prober::tryMusicWebFallback()
     }
     const QString tpl = m_musicWebTemplates.at(m_musicWebTemplateIndex++);
 
+    startMusicWebValidation(tpl);
+}
+
+/// @brief 用给定搜索入口模板做一次网页型音乐试搜。
+void Prober::startMusicWebValidation(const QString &tpl)
+{
+    // 入口模板 × 关键词会组合出多次试搜；不封顶时单站能跑几分钟，
+    // 批量探测会被一条慢站拖住整批。
+    if (m_musicWebValidationCount >= kMusicWebValidationMax) {
+        m_musicWebTried = true;
+        fail(diagnoseFailure());
+        return;
+    }
+    ++m_musicWebValidationCount;
     QUrl origin = m_origin;
     if (!origin.isValid() || origin.host().isEmpty())
         origin = originOf(m_site);
@@ -2078,7 +2323,10 @@ void Prober::tryMusicWebFallback()
         return;
     }
 
-    // 轻量试搜：搜索页 + 前两条详情页，验证“搜得到、也能拿到音频地址”。
+    const QString keyword =
+        musicWebKeywords().value(m_musicWebKeywordIndex, musicWebKeywords().first());
+
+    // 轻量试搜：搜索页 + 前两条详情页；探测期还会对第一条音频地址做可播校验。
     MusicWebProvider *provider = new MusicWebProvider(config, m_http, this);
     m_musicWebValidator = provider;
     provider->setValidationMode(true);
@@ -2115,12 +2363,20 @@ void Prober::tryMusicWebFallback()
                 recordAttempt(tpl, 0,
                               error.isEmpty() ? tr("网页型音乐试搜没有结果")
                                               : tr("网页型音乐试搜失败：%1").arg(error));
+                // 关键词搜空时换一个词再试同一条入口：有些站对中文词没结果、
+                // 或必须完整曲名才返回，直接判死会把能听的站漏掉。
+                if (error.contains(QStringLiteral("没有解析到"))
+                    && m_musicWebKeywordIndex + 1 < musicWebKeywords().size()) {
+                    ++m_musicWebKeywordIndex;
+                    startMusicWebValidation(tpl);
+                    return;
+                }
+                m_musicWebKeywordIndex = 0;
                 tryMusicWebFallback();
             });
 
-    provider->search(QString::fromUtf8(kMusicWebKeyword), 3);
+    provider->search(keyword, 3);
 }
-
 /// @brief 接受网页型音乐源并携带试搜样本返回。
 void Prober::acceptMusicWebConfig(const SourceConfig &config, const QVector<MediaItem> &items)
 {

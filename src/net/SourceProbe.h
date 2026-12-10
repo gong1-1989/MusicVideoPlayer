@@ -117,6 +117,10 @@ private:
     /// 接口型探查失败后，尝试“网页型音乐源”：用首页发现的搜索入口试搜，
     /// 命中且能拿到音频地址才生成源配置。
     void tryMusicWebFallback();
+    /// 用给定搜索入口模板做一次网页型音乐试搜；中文关键词搜空时换英文关键词再试。
+    void startMusicWebValidation(const QString &tpl);
+    /// 首页没有搜索入口时，抓同域 JS bundle 里写死的搜索路径。
+    void fetchJsHint(const QUrl &jsUrl);
     /// 首页没有静态搜索入口时，跟一个导航里的“搜索”页再找一次表单；
     /// 结果只补进 m_musicWebTemplates，不改变已有模板的顺序。
     void fetchSearchPageHint(const QUrl &pageUrl);
@@ -129,6 +133,10 @@ private:
     void done(const Result &result);
 
     bool budgetLeft() const;
+    /// 本轮总预算、为网页源预留的时间、候选阶段可用预算（已扣预留）。
+    int budgetMs() const;
+    int reserveMs() const;
+    int candidateBudgetLeftMs() const;
     void recordAttempt(const QString &url, int status, const QString &note);
 
     HttpClient *m_http;
@@ -154,6 +162,15 @@ private:
     QStringList m_musicWebNavCandidates;
     /// 每次跟进导航页自增一次：上一个候选的超时定时器和迟到响应靠它作废。
     int m_musicWebNavToken = 0;
+    /// 网页型音乐试搜用的关键词下标：第一个搜空时换一个再试。
+    int m_musicWebKeywordIndex = 0;
+    /// 本轮已经做了几次网页型试搜（模板数 × 关键词数必须封顶）。
+    int m_musicWebValidationCount = 0;
+    /// 首页没有静态入口时，扫描同域 JS bundle 找搜索路径。
+    QStringList m_musicWebJsCandidates;
+    int m_musicWebJsIndex = 0;
+    bool m_musicWebJsPending = false;
+    int m_musicWebJsToken = 0;
 
     QStringList m_candidates;
     QVector<MediaType> m_candidateTypes;

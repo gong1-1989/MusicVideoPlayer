@@ -6,6 +6,7 @@
 #include "net/HttpClient.h"
 #include "net/NetLimits.h"
 #include "util/HeaderPolicy.h"
+#include "util/HtmlEncoding.h"
 #include "util/HtmlText.h"
 #include "util/MediaExtensions.h"
 #include "util/NetworkAddressPolicy.h"
@@ -38,40 +39,6 @@ const char *kDetailPattern =
 /// 播放页地址（带线路 sid 的三种写法）
 const char *kPlayPattern =
     R"([^"]*?(?:/vodplay/\d+-\d+-\d+\.html|/play/\d+/\d+/\d+\.html|/play/\d+-\d+-\d+\.html|/vod-play-id-\d+-sid-\d+-pid-\d+\.html))";
-
-bool looksBinary(const QByteArray &raw)
-{
-    // 采集站的页面偶尔是 GBK，先看声明再决定用哪套解码器
-    const QByteArray head = raw.left(2048).toLower();
-    return head.contains("charset=gb") || head.contains("charset=\"gb")
-           || head.contains("gb2312") || head.contains("gbk");
-}
-
-QString decodeHtml(const QByteArray &raw)
-{
-    if (raw.isEmpty())
-        return QString();
-    // 先认 BOM：UTF-16 页面按 UTF-8 解会整页乱码，靠 charset 又可能没写。
-    if (raw.startsWith("\xEF\xBB\xBF"))
-        return QString::fromUtf8(raw.mid(3));
-    if (raw.startsWith("\xFF\xFE") || raw.startsWith("\xFE\xFF")) {
-        const bool littleEndian = raw.startsWith("\xFF\xFE");
-        QStringDecoder decoder(littleEndian ? "UTF-16LE" : "UTF-16BE");
-        return decoder.decode(raw.mid(2));
-    }
-    if (looksBinary(raw)) {
-        QStringDecoder decoder("GB18030");
-        return decoder.decode(raw);
-    }
-    const QString utf8 = QString::fromUtf8(raw);
-    // 声明 utf-8 但正文实际是 GBK 的站点不少：出现替换字符时按 GB18030 再解一次，
-    // 避免把整站中文变成 U+FFFD。
-    if (utf8.contains(QChar(0xFFFD))) {
-        QStringDecoder decoder("GB18030");
-        return decoder.decode(raw);
-    }
-    return utf8;
-}
 
 QString decodeEntities(const QString &raw)
 {
@@ -633,7 +600,7 @@ void MaccmsWebProvider::requestHtml(
                           return;
                       }
                       reply->deleteLater();
-                      callback(true, decodeHtml(raw));
+                      callback(true, HtmlEncoding::decode(raw));
                   }, NetLimits::kHtmlBytes, sourceOrigin());
 }
 
@@ -663,7 +630,7 @@ void MaccmsWebProvider::fetchRoot()
                               const QByteArray raw = HttpClient::readAllLimited(
                                   reply, NetLimits::kHtmlBytes, &tooLarge);
                               if (!tooLarge && !raw.isEmpty())
-                                  self->m_rootLength = decodeHtml(raw).size();
+                                  self->m_rootLength = HtmlEncoding::decode(raw).size();
                           }
                           reply->deleteLater();
                       }
@@ -851,7 +818,7 @@ void MaccmsWebProvider::trySearch(int strategy)
                 fail(tr("请求失败"));
                 return;
             }
-            self->afterSearch(decodeHtml(raw), 3);
+            self->afterSearch(HtmlEncoding::decode(raw), 3);
         });
         break;
     }
@@ -883,7 +850,7 @@ void MaccmsWebProvider::trySearch(int strategy)
                 fail(tr("请求失败"));
                 return;
             }
-            self->afterSearch(decodeHtml(raw), 4);
+            self->afterSearch(HtmlEncoding::decode(raw), 4);
         });
         break;
     }

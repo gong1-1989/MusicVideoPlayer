@@ -42,6 +42,7 @@
 #include "util/Aes128Cbc.h"
 #include "util/ByteFormat.h"
 #include "util/HeaderPolicy.h"
+#include "util/HtmlEncoding.h"
 #include "util/HtmlText.h"
 #include "util/MediaExtensions.h"
 #include "util/NetworkAddressPolicy.h"
@@ -1063,6 +1064,7 @@ private slots:
     void headerPolicyMatchesCompactedNames();
     void networkAddressPolicyBlocksPrivateMediaTargets();
     void htmlTextPoliciesPreserveSiteDifferences();
+    void htmlEncodingDecodesGbFamily();
     void pageMediaExtractorReadsPlayerConfig();
     void pageMediaExtractorScansAllCandidates();
     void pageMediaExtractorReadsAudioPages();
@@ -3249,6 +3251,31 @@ void CoreLogicTest::htmlTextPoliciesPreserveSiteDifferences()
              QStringLiteral("&#x4E07;"));
     QCOMPARE(HtmlText::decodeEntities(QStringLiteral("&apos;"), mapper),
              QStringLiteral("&apos;"));
+}
+
+void CoreLogicTest::htmlEncodingDecodesGbFamily()
+{
+    // 未声明编码的 GBK 页面：按 UTF-8 解会出现替换字符，必须回退 GBK。
+    // 国内老音乐站大量是这种页面，解成乱码会让“首页搜索入口”“歌名 - 歌手”
+    // 全部匹配失败，探测被误判成“站点不可搜”。
+    // 下面这串是 CP936 编码的“夜曲 - 周杰伦 在线试听”，刻意不用
+    // QStringEncoder("GB18030")：本项目的 Qt 构建没有 ICU，构造出来是无效编码器。
+    const QByteArray raw =
+        QByteArrayLiteral("\xD2\xB9\xC7\xFA\x20\x2D\x20\xD6\xDC\xBD\xDC\xC2\xD7"
+                          "\x20\xD4\xDA\xCF\xDF\xCA\xD4\xCC\xFD");
+    QCOMPARE(raw.size(), 22);
+    QCOMPARE(HtmlEncoding::decode(raw), QStringLiteral("夜曲 - 周杰伦 在线试听"));
+
+    // 声明了 gb2312 的页面直接按 GBK 解，不依赖替换字符触发。
+    const QByteArray declared =
+        QByteArrayLiteral("<html><head><meta charset=\"gb2312\">") + raw;
+    QCOMPARE(HtmlEncoding::decode(declared),
+             QStringLiteral("<html><head><meta charset=\"gb2312\">") + QStringLiteral("夜曲 - 周杰伦 在线试听"));
+
+    // UTF-8 页面保持原样，单个坏字节不能触发整页 GBK 重解。
+    QCOMPARE(HtmlEncoding::decode(QStringLiteral("歌曲").toUtf8()), QStringLiteral("歌曲"));
+    QCOMPARE(HtmlEncoding::decode(QByteArrayLiteral("\xE4\xB8\x80\xFF")), QStringLiteral("一\uFFFD"));
+    QCOMPARE(HtmlEncoding::decode(QByteArray()), QString());
 }
 
 void CoreLogicTest::pageMediaExtractorReadsPlayerConfig()

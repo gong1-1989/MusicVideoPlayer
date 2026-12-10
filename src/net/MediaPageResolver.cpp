@@ -4,6 +4,7 @@
 #include "net/HttpClient.h"
 #include "net/NetLimits.h"
 #include "util/HeaderPolicy.h"
+#include "util/HtmlEncoding.h"
 #include "util/MediaExtensions.h"
 #include "util/NetworkAddressPolicy.h"
 #include "util/PageMediaExtractor.h"
@@ -256,7 +257,7 @@ void MediaPageResolver::finishResolve(QNetworkReply *reply, const MediaItem &ori
         return;
     }
 
-    const QUrl media = PageMediaExtractor::extractMediaUrl(QString::fromUtf8(body), finalUrl);
+    const QUrl media = PageMediaExtractor::extractMediaUrl(HtmlEncoding::decode(body), finalUrl);
     if (media.isEmpty()) {
         // 部分站点直接返回媒体流而没有后缀；浏览器播放页本身是 HTML，
         // 真正的媒体地址解析不到时明确失败，避免再把 HTML 交给播放器。

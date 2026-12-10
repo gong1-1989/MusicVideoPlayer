@@ -2,6 +2,7 @@
 
 #include "net/HttpClient.h"
 #include "net/NetLimits.h"
+#include "util/HtmlEncoding.h"
 #include "util/HtmlText.h"
 #include "util/Logging.h"
 #include "util/MediaExtensions.h"
@@ -9,6 +10,7 @@
 
 #include <QHash>
 #include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QPointer>
 #include <QRegularExpression>
 #include <QSet>
@@ -22,6 +24,15 @@ namespace {
 
 /// 标题/锚文本多为双层转义（&amp;lt;），解码两轮并还原 &nbsp; 才不会留下实体。
 const HtmlTextPolicy kTextPolicy{2, true, true, true};
+
+/// 详情页并发数：串行抓时，慢站每条 3–5 秒，12 条就顶满源超时，后面的结果全丢。
+constexpr int kDetailConcurrency = 3;
+/// 一次搜索最多解析多少条详情页（仍不超过用户设的搜索条数）。
+constexpr int kDetailBudgetMax = 20;
+/// 探测期最多对几条音频地址做可播校验：校验会多发一次请求，只验第一条。
+constexpr int kVerifyLimit = 1;
+/// 可播校验只取首字节：够看状态码与 Content-Type，不下载整首。
+constexpr qint64 kVerifyBytes = 64LL * 1024;
 
 /// 比较站内地址时忽略 www. 前缀：大量站点的列表页在 www 域名、详情页在主域名。
 QString normalizedHost(const QUrl &url)
@@ -171,10 +182,17 @@ void MusicWebProvider::search(const QString &keyword, int limit)
     m_limit = qBound(1, limit, 50);
     m_entries.clear();
     m_items.clear();
-    m_cursor = 0;
+    m_slotState.clear();
+    m_slotItems.clear();
+    m_nextDetail = 0;
+    m_inFlight = 0;
+    m_flushCursor = 0;
     m_firstFailure.clear();
     m_done = false;
-    m_detailBudget = m_validationMode ? 2 : qMin(m_limit, 12);
+    // 详情页预算不再硬压到 12：搜索条数设到 20/30 时，源却只能出 12 条，
+    // 用户看到的是“设了 30 条只回来 12 条”。上限放到 20，靠 3 路并发压时间。
+    m_detailBudget = m_validationMode ? 2 : qMin(m_limit, kDetailBudgetMax);
+    m_verifyBudget = m_validationMode ? kVerifyLimit : 0;
 
     if (m_config.urlTemplate.trimmed().isEmpty()) {
         finish(tr("网页型音乐源没填搜索地址"));
@@ -201,6 +219,9 @@ void MusicWebProvider::fetchSearch()
     if (m_done || m_http == nullptr)
         return;
     QHash<QString, QString> headers;
+    // 源配置里的 Cookie/UA 等自定义头要带上：需要登录的站没有凭据只会返回登录页。
+    for (auto it = m_config.headers.constBegin(); it != m_config.headers.constEnd(); ++it)
+        headers.insert(it.key(), it.value());
     headers.insert(QStringLiteral("Referer"), m_origin.toString());
     const quint64 generation = m_generation;
     QPointer<MusicWebProvider> self(this);
@@ -235,7 +256,7 @@ void MusicWebProvider::fetchSearch()
                 handleSearch(QString(), base, false, tr("搜索页响应过大"));
                 return;
             }
-            handleSearch(QString::fromUtf8(raw), base, true, QString());
+            handleSearch(HtmlEncoding::decode(raw), base, true, QString());
         },
         NetLimits::kHtmlBytes, m_origin);
 }
@@ -254,27 +275,48 @@ void MusicWebProvider::handleSearch(const QString &html, const QUrl &base, bool 
         finish(tr("搜索页没有解析到歌曲条目：入口地址可能不对，或站点搜索需要登录"));
         return;
     }
-    m_cursor = 0;
-    fetchDetail(m_cursor);
-}
-
-void MusicWebProvider::fetchDetail(int index)
-{
-    if (m_done)
-        return;
-    if (index >= m_entries.size() || index >= m_detailBudget) {
-        finish(QString());
-        return;
-    }
-    m_cursor = index;
     if (m_http == nullptr) {
         finish(tr("没有可用的网络客户端"));
         return;
     }
-    QHash<QString, QString> headers;
-    headers.insert(QStringLiteral("Referer"), m_origin.toString());
-    const quint64 generation = m_generation;
+    m_slotState.fill(0, m_entries.size());
+    m_slotItems = QVector<MediaItem>(m_entries.size());
+    m_nextDetail = 0;
+    m_inFlight = 0;
+    m_flushCursor = 0;
+    pumpDetails();
+}
+
+/// @brief 按并发窗发起详情页请求；窗口空了才收尾，中途不再等待串行队列。
+void MusicWebProvider::pumpDetails()
+{
+    if (m_done)
+        return;
+    while (m_inFlight < kDetailConcurrency && m_nextDetail < m_entries.size()
+           && m_nextDetail < m_detailBudget) {
+        fetchDetail(m_nextDetail);
+        ++m_nextDetail;
+    }
+    const int scheduled = qMin(m_entries.size(), m_detailBudget);
+    if (m_inFlight == 0 && m_nextDetail >= scheduled) {
+        flushSlots();
+        finish(QString());
+    }
+}
+
+void MusicWebProvider::fetchDetail(int index)
+{
+    if (m_done || index < 0 || index >= m_entries.size())
+        return;
     const QUrl detailUrl = m_entries.at(index).detailUrl;
+    QHash<QString, QString> headers;
+    for (auto it = m_config.headers.constBegin(); it != m_config.headers.constEnd(); ++it)
+        headers.insert(it.key(), it.value());
+    // Referer 用详情页自己而不是站点根：防盗链站点只认精确来源页，
+    // 发根地址会被 403，探测就把可用源误判成不可用。
+    headers.insert(QStringLiteral("Referer"), detailUrl.toString());
+    ++m_inFlight;
+    const quint64 generation = m_generation;
     QPointer<MusicWebProvider> self(this);
     m_http->fetch(
         detailUrl, QByteArray(), headers,
@@ -302,7 +344,7 @@ void MusicWebProvider::fetchDetail(int index)
                 handleDetail(index, QString(), base, false, tr("详情页响应过大"));
                 return;
             }
-            handleDetail(index, QString::fromUtf8(raw), base, true, QString());
+            handleDetail(index, HtmlEncoding::decode(raw), base, true, QString());
         },
         NetLimits::kHtmlBytes, m_origin);
 }
@@ -328,19 +370,109 @@ void MusicWebProvider::handleDetail(int index, const QString &html, const QUrl &
                     fixed.artist = artist;
                 }
             }
-            deliver(fixed, media);
-            fetchDetail(index + 1);
+            // 探测期只验第一条：能拿到音频地址不等于能播，403/签名过期的地址
+            // 若被当成成功，用户保存后一搜就是全部播不了。
+            if (m_verifyBudget > 0) {
+                --m_verifyBudget;
+                verifyMedia(index, fixed, media, base);
+                return;
+            }
+            completeDetail(index, fixed, media, QString());
             return;
         }
-        if (m_firstFailure.isEmpty())
-            m_firstFailure = tr("详情页没有取到音频地址（页面可能由脚本动态生成）");
-    } else if (m_firstFailure.isEmpty()) {
-        m_firstFailure = error.isEmpty() ? tr("详情页打不开") : error;
+        completeDetail(index, entry, QUrl(),
+                       tr("详情页没有取到音频地址（页面可能由脚本动态生成）"));
+        return;
     }
-    fetchDetail(index + 1);
+    completeDetail(index, entry, QUrl(),
+                   error.isEmpty() ? tr("详情页打不开") : error);
 }
 
-void MusicWebProvider::deliver(const Entry &entry, const QUrl &media)
+/// @brief 探测期可播校验：Range 只取首字节，看状态码与 Content-Type。
+void MusicWebProvider::verifyMedia(int index, const Entry &entry, const QUrl &media,
+                                   const QUrl &referer)
+{
+    if (m_done)
+        return;
+    if (m_http == nullptr) {
+        completeDetail(index, entry, QUrl(), tr("没有可用的网络客户端"));
+        return;
+    }
+    QHash<QString, QString> headers;
+    for (auto it = m_config.headers.constBegin(); it != m_config.headers.constEnd(); ++it)
+        headers.insert(it.key(), it.value());
+    headers.insert(QStringLiteral("Referer"), referer.toString());
+    const quint64 generation = m_generation;
+    QPointer<MusicWebProvider> self(this);
+    m_http->fetch(
+        media, QByteArrayLiteral("bytes=0-0"), headers,
+        [this, self, generation, index, entry, media](QNetworkReply *reply) {
+            if (self.isNull() || m_done || generation != m_generation) {
+                if (reply != nullptr)
+                    reply->deleteLater();
+                return;
+            }
+            QString failure;
+            if (reply == nullptr) {
+                failure = tr("音频地址无法访问");
+            } else {
+                const int status =
+                    reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                const QString type =
+                    reply->header(QNetworkRequest::ContentTypeHeader).toString().toLower();
+                // 服务端可能忽略 Range 直接推整首；接收上限会中止正文，
+                // 判定只看状态码与类型，不看是不是被截断。
+                if (status != 200 && status != 206)
+                    failure = tr("音频地址返回 HTTP %1").arg(status);
+                else if (type.contains(QLatin1String("html"))
+                         || type.startsWith(QLatin1String("text/")))
+                    failure = tr("音频地址返回的是网页（多为防盗链或需要登录）");
+                reply->deleteLater();
+            }
+            completeDetail(index, entry, failure.isEmpty() ? media : QUrl(), failure);
+        },
+        kVerifyBytes, m_origin);
+}
+
+void MusicWebProvider::completeDetail(int index, const Entry &entry, const QUrl &media,
+                                      const QString &failure)
+{
+    if (m_done)
+        return;
+    if (m_inFlight > 0)
+        --m_inFlight;
+    if (index >= 0 && index < m_slotState.size()) {
+        if (!media.isEmpty() && index < m_slotItems.size()) {
+            m_slotState[index] = 1;
+            m_slotItems[index] = makeItem(entry, media);
+        } else {
+            m_slotState[index] = 2;
+            if (m_firstFailure.isEmpty())
+                m_firstFailure = failure.isEmpty() ? tr("详情页没有取到音频地址") : failure;
+        }
+    }
+    flushSlots();
+    pumpDetails();
+}
+
+/// @brief 只输出“已经连续完成”的那一段，保证结果顺序与搜索页一致。
+void MusicWebProvider::flushSlots()
+{
+    const int scheduled = qMin(m_entries.size(), m_detailBudget);
+    bool appended = false;
+    while (m_flushCursor < scheduled && m_flushCursor < m_slotState.size()
+           && m_slotState.at(m_flushCursor) != 0) {
+        if (m_slotState.at(m_flushCursor) == 1 && m_flushCursor < m_slotItems.size()) {
+            m_items.append(m_slotItems.at(m_flushCursor));
+            appended = true;
+        }
+        ++m_flushCursor;
+    }
+    if (appended)
+        emitProgress();
+}
+
+MediaItem MusicWebProvider::makeItem(const Entry &entry, const QUrl &media) const
 {
     MediaItem item;
     item.type = MediaType::Music;
@@ -350,11 +482,11 @@ void MusicWebProvider::deliver(const Entry &entry, const QUrl &media)
     item.webUrl = entry.detailUrl;
     item.sourceId = m_config.id;
     item.sourceOrigin = m_origin;
-    item.headers.insert(QStringLiteral("Referer"), m_origin.toString());
+    // 播放时 Referer 也必须是详情页：只带站点根会被防盗链拒绝。
+    item.headers.insert(QStringLiteral("Referer"), entry.detailUrl.toString());
     item.quality = inferQuality(entry.title + QLatin1Char(' ') + media.toString(),
                                 MediaType::Music);
-    m_items.append(item);
-    emitProgress();
+    return item;
 }
 
 void MusicWebProvider::emitProgress()
