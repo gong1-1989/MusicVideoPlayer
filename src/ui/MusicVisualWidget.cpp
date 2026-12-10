@@ -30,6 +30,9 @@ namespace {
 // 频谱柱数量固定为 46，AudioSpectrumAnalyzer 输出的频段数必须与它一致，
 // 否则绘制层按“无真实数据”回退拟真动画。
 constexpr int kBandCount = 46;
+/// 右上浮尘的粒子数：16 颗、半径 0.85~1.9px（529 高）时像空气里的细尘，
+/// 再多就会读成“一片噪点”，再少就补不满右上那块空。
+constexpr int kDustCount = 16;
 
 // 33ms 定时器下每帧 3.2°，约 17 RPM（3.5 秒转一圈）。比真实黑胶的
 // 33 RPM 慢，避免视觉眩晕，同时保持连续的顺时针转动。
@@ -273,6 +276,12 @@ MusicVisualWidget::MusicVisualWidget(QWidget *parent)
         // 鼓点脉冲衰减：起音时在 drawSpectrum() 置 1，这里每帧收 12%。
         m_beatPulse *= 0.88;
         if (m_playing) {
+            // 浮尘上浮：纯归一化坐标累减，出顶后从底部折返，位置永不越界。
+            for (auto &dust : m_dust) {
+                dust.ny -= dust.rise;
+                if (dust.ny < 0.0)
+                    dust.ny += 1.0;
+            }
             // 唱片/音符独立于频谱相位旋转：暂停时定时器停止，角度自然冻结。
             m_discRotation += kDiscDegreesPerFrame;
             if (m_discRotation >= 360.0)
@@ -287,6 +296,27 @@ MusicVisualWidget::MusicVisualWidget(QWidget *parent)
             m_audioSpectrumAge += 33;
         update();
     });
+
+    // 浮尘初始位置用固定种子的线性同余发生器算一次：不依赖 QRandomGenerator，
+    // 每次启动、每台机器都得到同一片分布，离屏截图才能做像素断言。
+    {
+        quint32 seed = 0x9E3779B9u;
+        auto nextRand = [&seed]() -> qreal {
+            seed = seed * 1664525u + 1013904223u;
+            return qreal((seed >> 8) & 0x00FFFFFFu) / qreal(0x01000000u);
+        };
+        m_dust.reserve(kDustCount);
+        for (int i = 0; i < kDustCount; ++i) {
+            DustParticle p;
+            p.nx = nextRand();
+            p.ny = nextRand();
+            // 小的飘得慢、大的飘得快，整片才有层次而不是整体平移。
+            p.rFactor = 0.0016 + 0.0020 * nextRand();
+            p.rise = 0.00055 + 0.00090 * (p.rFactor - 0.0016) / 0.0020;
+            p.phase = nextRand() * 6.2831853;
+            m_dust.push_back(p);
+        }
+    }
 
     m_spectrum = new AudioSpectrumAnalyzer(this);
     connect(m_spectrum, &AudioSpectrumAnalyzer::levelsChanged,
@@ -602,15 +632,12 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
     // 音频驱动：整幅频谱的平均能量（上一帧算好）决定主光半径、各层 alpha 与弧宽。
     // 没有这一层，背景在主光、气层、核、星芒上完全静止，只有点阵和弧在动。
     const qreal drive = qBound(0.0, m_energyGlow, 1.0);
-    // 呼吸是独立的低频振荡器（0→1 往返）：副光错开 1.6rad，两颗球一胀一缩、
-    // 不会同频顶成一块；鼓点脉冲叠在上面，给一次额外的“心跳”。
+    // 呼吸是独立的低频振荡器（0→1 往返）；鼓点脉冲叠在上面，
+    // 给主光一次额外的心跳。原先副光靠错相 1.6rad 避免同步，副光取消后一并去掉。
     const qreal breath = 0.5 - 0.5 * qCos(m_breathPhase);
-    const qreal breathSub = 0.5 - 0.5 * qCos(m_breathPhase + 1.6);
     const qreal beat = qBound(0.0, m_beatPulse, 1.0);
     const qreal glowBoost =
         (0.72 + 0.55 * drive) * (0.90 + 0.10 * breath + 0.06 * beat);
-    const qreal subBoost =
-        (0.70 + 0.62 * drive) * (0.90 + 0.10 * breathSub + 0.06 * beat);
 
     // 核心光：一个多色标径向渐变。渐变本身就是柔边，不需要事后模糊；
     // 白心 → 主色 → 紫 → 暖尾 → 全透明，色路由主题决定。
@@ -639,40 +666,27 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
         painter.setBrush(glow);
         painter.drawEllipse(core, glowRadius, glowRadius);
 
-        // 第二光源：主光右上角一团更小更淡的副色，拉开纵深。
-        // 刻意不描边——描边会让它读成一个空圆环；也不放右下，那里是歌词块。
-        const QPointF subCore(rect.left() + rect.width() * 0.465,
-                              rect.top() + rect.height() * 0.290);
-        // 副光半径也随能量鼓 11%，鼓点时它是最先被看见的“第二下心跳”。
-        const qreal subRadius = rect.height() * 0.150
-                                * (1.0 + 0.11 * drive + 0.05 * breathSub
-                                   + 0.04 * beat);
-        QRadialGradient sub(subCore, subRadius);
-        if (light) {
-            // 浅底上原来的 74/40/16 几乎被白底吃掉，副光等于不存在（用户反馈看不见）。
-            // 中心提到 150，并把整套色值按能量再乘一次，白底上才读得出第二颗光。
-            sub.setColorAt(0.00, withAlpha(lit.subA, qRound(150 * subBoost)));
-            sub.setColorAt(0.22, withAlpha(lit.subB, qRound(92 * subBoost)));
-            sub.setColorAt(0.55, withAlpha(lit.subC, qRound(40 * subBoost)));
-            sub.setColorAt(1.00, withAlpha(lit.subC, 0));
-        } else {
-            // 深色底上 alpha 会再被底部压暗吃掉一层，所以中心给得比规格帧高；
-            // 实测同一组数值在部件里会偏暗约一半，这里直接按观感补齐。
-            sub.setColorAt(0.00, withAlpha(pal.subA, qRound(190 * subBoost)));
-            sub.setColorAt(0.22, withAlpha(pal.subB, qRound(104 * subBoost)));
-            sub.setColorAt(0.55, withAlpha(pal.subC, qRound(44 * subBoost)));
-            sub.setColorAt(1.00, withAlpha(pal.subC, 0));
+        // 右上不再画“第二颗球”：圆球无论大小都会读成一个贴上去的实心团，
+        // 改成一小片缓慢上浮的浮尘——安静时几乎看不见，响度上来才被照亮。
+        // 区域固定为 x 0.385～0.655w、y 0.215～0.365h：在歌名块上方，
+        // 不压封面圆盘（中心 0.260w/0.420h、半径 0.235min），也不碰歌词块。
+        const QColor dustColor = light ? lit.glowCore : pal.glowMid;
+        painter.setPen(Qt::NoPen);
+        for (const DustParticle &dust : m_dust) {
+            const qreal dustX = rect.left() + rect.width() * (0.385 + 0.270 * dust.nx)
+                                + rect.width() * 0.004 * qSin(m_phase * 0.7 + dust.phase);
+            const qreal dustY = rect.top() + rect.height() * (0.215 + 0.150 * dust.ny);
+            // 每颗自己的闪烁相位，避免整片一起明灭像在闪灯。
+            const qreal twinkle = 0.55 + 0.45 * qSin(m_phase * 1.3 + dust.phase * 2.0);
+            const int dustAlpha = qRound((9.0 + 42.0 * drive + 16.0 * beat) * twinkle);
+            if (dustAlpha <= 2)
+                continue;
+            painter.setBrush(withAlpha(dustColor, qBound(0, dustAlpha, 255)));
+            const qreal dustRadius = qMax(0.8, rect.height() * dust.rFactor);
+            painter.drawEllipse(QPointF(dustX, dustY), dustRadius, dustRadius);
         }
-        painter.setBrush(sub);
-        painter.drawEllipse(subCore, subRadius, subRadius);
         painter.setBrush(Qt::NoBrush);
 
-        // 副光也给自己一道同心细环：主光有“核—壳—冕”三环，副光裸着会像两套语言。
-        // 只取 0.55R 一圈、极低 alpha，够读成“球体”而不抢主光。
-        painter.setPen(QPen(light ? withAlpha(lit.subRing, qRound(28 * subBoost))
-                                  : withAlpha(pal.subB, qRound(30 * subBoost)),
-                            1.0));
-        painter.drawEllipse(subCore, subRadius * 0.55, subRadius * 0.55);
         painter.setPen(Qt::NoPen);
 
         // 三圈递减描边做“气层”：半径逐级外扩、alpha 逐级衰减，

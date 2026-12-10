@@ -288,6 +288,8 @@ private slots:
     void musicVisualTitleFontFollowsUiFontPx();
     void musicVisualSpectrumBandsRespondToLevel();
     void musicVisualGlowBreathesWithoutBeat();
+    /// 右上用浮尘替代副光球：该区域没有亮团，但有细微运动。
+    void musicVisualDustReplacesSubGlow();
     /// 视频层（VideoStage + VideoSurface）圆角裁剪与描边。
     void videoStageClipsSurfaceToRoundedCorners();
 };
@@ -3171,6 +3173,42 @@ void UiLogicTest::musicVisualGlowBreathesWithoutBeat()
     const qreal ratio = changedPixelRatio(first.copy(glowArea), second.copy(glowArea));
     qDebug() << "breath glow ratio:" << ratio;
     QVERIFY2(ratio > 0.002, qPrintable(QString::number(double(ratio))));
+}
+
+void UiLogicTest::musicVisualDustReplacesSubGlow()
+{
+    MusicVisualWidget widget;
+    widget.resize(900, 529);
+    widget.setVisualTheme(0);
+    widget.setLightTheme(false);
+    widget.setPlaying(true);
+    widget.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&widget));
+
+    // 灌满乐谱能量：若还在画副光球（原球心 0.465w / 0.290h），这块会是一团亮斑。
+    for (int i = 0; i < 8; ++i) {
+        widget.setAudioSpectrum(QVector<float>(46, 1.0f));
+        QTest::qWait(40);
+    }
+    const QImage first = widget.grab().toImage();
+    const QRect dustArea(int(first.width() * 0.380), int(first.height() * 0.200),
+                         int(first.width() * 0.280), int(first.height() * 0.170));
+    const int dustBright = brightCount(first, dustArea, 90);
+
+    // 浮尘每帧上浮，隔 16 帧再抓一张，右上区域必须出现像素变化。
+    for (int i = 0; i < 16; ++i) {
+        widget.setAudioSpectrum(QVector<float>(46, 1.0f));
+        QTest::qWait(40);
+    }
+    const QImage later = widget.grab().toImage();
+    const qreal dustMotion = changedPixelRatio(first.copy(dustArea), later.copy(dustArea));
+
+    qDebug() << "dust bright:" << dustBright << "motion:" << dustMotion;
+
+    // 原来的副光在满能量下是一整块 0.150h 的实心球，亮像素成千上万；
+    // 浮尘只有 16 颗 1~2px 的暗点，亮像素必须远低于这个上限。
+    QVERIFY2(dustBright < 400, qPrintable(QString::number(dustBright)));
+    QVERIFY2(dustMotion > 0.0003, qPrintable(QString::number(double(dustMotion))));
 }
 
 QTEST_MAIN(UiLogicTest)
