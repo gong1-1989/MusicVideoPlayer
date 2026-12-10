@@ -708,14 +708,17 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
         static const int ringA[10] = {82, 63, 49, 38, 29, 22, 17, 13, 10, 8};
         painter.setBrush(Qt::NoBrush);
         for (int i = 0; i < 10; ++i) {
-            // 第 i+1 圈读 i+1 帧前的呼吸/鼓点：波动由内向外一圈接一圈传开，
-            // 十圈同时胀缩会读成一整块在抖，错开之后才像涟漪从核里荡出去。
-            const int lag = i + 1;
+            // 第 i+1 圈读 (i+1)*2 帧前的呼吸/鼓点：波动由内向外一圈接一圈传开。
+            // 一帧只有 33ms、半径波动不到 10px，错开 1 帧实机看不出来，
+            // 改成每圈错开 2 帧（66ms），十圈走完 0.66 秒，传导才读得出来。
+            const int lag = (i + 1) * kRingPulseStep;
             const int idx = qBound(0, kRingPulseFrames - 1 - lag, kRingPulseFrames - 1);
             const qreal lagBreath = m_ringBreath.at(idx);
             const qreal lagBeat = m_ringBeat.at(idx);
-            const qreal ringScale = 1.0 + 0.035 * lagBreath + 0.02 * lagBeat;
-            const qreal ringPulse = 0.80 + 0.20 * lagBreath + 0.08 * lagBeat;
+            // 幅度同步放大：半径 3.5%→5.5%、alpha 摆动 20%→30%，
+            // 否则时间差再大，圈本身的“呼吸”太浅也看不出来。
+            const qreal ringScale = 1.0 + 0.055 * lagBreath + 0.025 * lagBeat;
+            const qreal ringPulse = 0.70 + 0.30 * lagBreath + 0.10 * lagBeat;
             // 亮度仍按当前平均能量走（这是“多响”而不是“波动”），
             // 只有胀缩/明灭的脉冲按圈延迟。
             const int alpha = light
