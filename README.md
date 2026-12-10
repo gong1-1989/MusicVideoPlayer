@@ -121,6 +121,8 @@ $env:PATH = 'D:\Qt\6.10.1\mingw_64\bin;' + $env:PATH
 
 `SourceProbeDialog` 的“新增源”支持一行一个站点批量探测，最多 48 个；结果表逐行显示状态，成功行可勾选并直接修改源名称，失败行保留原因，允许部分成功。“更新所选”仍只接受一个成功结果，避免误覆盖其他源。
 
+网页型音乐源的入口发现顺序：首页 `<form>`（GET 在前，POST 随后按同一套参数拼成等价 GET）→ 首页里现成的 `?wd=`、`?keyword=` 搜索链接 → 首页导航里的“搜索”页（如 `/search/`，最多跟两条，6 秒超时）→ 常见路径猜测。任何一条都必须用“夜曲”真实试搜并取到音频地址才会落源，猜错的路径不会进源列表；用户明确选择了音乐类型时，不再要求首页出现“音乐/mp3”等字样。
+
 `tools/source-probe/` 是研发期的数据采集与规则验证脚本，不参与编译、安装或主程序运行：`collect_video_nodes.ps1` / `probe_video_nodes.ps1` 生成并验证影视站点候选，`collect_music_nodes.ps1` / `probe_music_nodes.ps1` 生成并验证音乐接口候选；结果只保存在 `docs/source-probe/`，不保存影片标题或播放地址。真正随程序发布的外部解析器源码在 `tools/source_probe_cli/main.cpp`。
 
 ```json

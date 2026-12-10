@@ -6320,12 +6320,24 @@ void CoreLogicTest::sourceProbeDiscoversSearchEntry()
     const QStringList linkTemplates = SourceProbe::discoverSearchTemplates(linkHtml, base);
     QVERIFY(linkTemplates.contains(QStringLiteral("https://music.example.com/search?wd={keyword}")));
 
-    // POST 表单首版无法表达请求体，不能产出模板。
+    // POST 表单按其参数拼成等价的 GET 模板：多数 search.php 同时接受 GET，
+    // 先用 GET 试一次比直接放弃覆盖得多。
     const QString postHtml = QStringLiteral(
         "<form action=\"/search.php\" method=\"post\">"
         "<input type=\"text\" name=\"keyword\">"
         "</form>");
-    QVERIFY(SourceProbe::discoverSearchTemplates(postHtml, base).isEmpty());
+    const QStringList postTemplates = SourceProbe::discoverSearchTemplates(postHtml, base);
+    QVERIFY(postTemplates.contains(
+        QStringLiteral("https://music.example.com/search.php?keyword={keyword}")));
+
+    // 首页没有任何音乐字样时，默认不猜；用户明确选了音乐则直接给出猜测，
+    // 否则“首页是榜单、搜索框由 JS 渲染”的站一个入口都拿不到。
+    const QString plainHtml = QStringLiteral(
+        "<html><title>某某站</title><body>今日推荐</body></html>");
+    QVERIFY(SourceProbe::discoverSearchTemplates(plainHtml, base).isEmpty());
+    const QStringList hinted = SourceProbe::discoverSearchTemplates(plainHtml, base, true);
+    QVERIFY(!hinted.isEmpty());
+    QVERIFY(hinted.first().contains(QStringLiteral("/search.php?keyword={keyword}")));
 }
 
 QTEST_GUILESS_MAIN(CoreLogicTest)

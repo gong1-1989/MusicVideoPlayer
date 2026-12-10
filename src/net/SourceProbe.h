@@ -36,9 +36,11 @@ struct Attempt
 QStringList defaultPaths(MediaType mediaType);
 
 /// 从首页 HTML 里查找站内搜索入口，返回含 {keyword} 的地址模板（按可信度排序）。
-/// 顺序是：form 的 action + 关键词输入框名 > 页面里现成的搜索链接 > 常见路径猜测。
+/// 顺序是：GET 表单 > POST 表单 > 页面里现成的搜索链接 > 常见路径猜测。
 /// 网页型音乐源就是靠它把“首页”变成“可搜的搜索源”。
-QStringList discoverSearchTemplates(const QString &html, const QUrl &baseUrl);
+/// musicHint=true 表示用户已明确选了音乐，此时不看首页关键词，直接生成路径猜测。
+QStringList discoverSearchTemplates(const QString &html, const QUrl &baseUrl,
+                                    bool musicHint = false);
 
 /// 探测结果的站点类型。ok=true 时是 JsonConfig 或 MaccmsWeb；
 /// 失败时用其余枚举告诉界面“缺的是接口、凭据还是网页解析”。
@@ -115,6 +117,9 @@ private:
     /// 接口型探查失败后，尝试“网页型音乐源”：用首页发现的搜索入口试搜，
     /// 命中且能拿到音频地址才生成源配置。
     void tryMusicWebFallback();
+    /// 首页没有静态搜索入口时，跟一个导航里的“搜索”页再找一次表单；
+    /// 结果只补进 m_musicWebTemplates，不改变已有模板的顺序。
+    void fetchSearchPageHint(const QUrl &pageUrl);
     void acceptConfig(const SourceConfig &config, const QVector<MediaItem> &items);
     void acceptWebConfig(const SourceConfig &config, const QVector<MediaItem> &items);
     void acceptMusicWebConfig(const SourceConfig &config, const QVector<MediaItem> &items);
@@ -142,6 +147,13 @@ private:
     bool m_musicWebPossible = false;
     bool m_musicWebTried = false;
     int m_musicWebTemplateIndex = 0;
+    /// 导航搜索页跟进：抓取在途时试搜要等它回来，不能直接判“不可搜”。
+    bool m_musicWebNavPending = false;
+    bool m_musicWebDeferred = false;
+    int m_musicWebNavIndex = 0;
+    QStringList m_musicWebNavCandidates;
+    /// 每次跟进导航页自增一次：上一个候选的超时定时器和迟到响应靠它作废。
+    int m_musicWebNavToken = 0;
 
     QStringList m_candidates;
     QVector<MediaType> m_candidateTypes;
