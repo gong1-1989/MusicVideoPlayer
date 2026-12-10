@@ -707,21 +707,25 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
             // 浪花：呼吸按相位逐圈后移，而不是按帧延迟。
             // 帧延迟是“固定时间差”，呼吸越快，同样的延迟在弧度上占得越少：
             // 快歌时十道圈被挤成同步、慢歌时才散开，观感不稳定。
-            // 改成每圈固定后移 kRingPhaseStep 弧度，十道圈恒定跨约半圈，
-            // 0.29Hz 与 0.63Hz 都是同一个浪：浪峰从核心匀速滚到最外圈。
+            // 现在每圈后移 π（半个呼吸）：相邻两圈正好一明一暗，浪峰每半个呼吸推一道圈，
+            // 十道圈合计约五个呼吸走完。原先跨半圈（0.32 rad/圈）等于一次呼吸内浪就走完全程，
+            // 太快，眼睛抓到的是一整排同时明灭，才觉得“看不到浪”。
             const qreal lagBreath = 0.5 - 0.5 * qCos(m_breathPhase - (i + 1) * kRingPhaseStep);
             // 鼓点是一次性冲击，没法用相位表达，仍按帧延迟：第 1 圈 1 帧、第 10 圈 10 帧。
             const int idx = qBound(0, kRingPulseFrames - 1 - (i + 1), kRingPulseFrames - 1);
             const qreal lagBeat = m_ringBeat.at(idx);
-            // 涨缩幅度要随半径自然衰减：浪从核心往外滚，同样的能量摊在越来越长的周长上，
-            // 越远越弱。幅度按“相对 glowRadius 的绝对位移”指数衰减（每往外 1R 衰到 e^-0.76 ≈ 0.47），
+            // 涨缩幅度随半径自然衰减：浪从核心往外滚，同样的能量摊在越来越长的周长上，越远越弱。
+            // 按“相对 glowRadius 的绝对位移”指数衰减（每往外 1R 衰到 e^-0.50 ≈ 0.61），
             // 再除以 ringK 换成相对本圈半径的比例——若十道圈都给固定百分比，
             // 1.66R 那道换算成像素反而比内圈更大，看着是外圈在主导，正好反了。
-            // 内圈峰值位移 0.018R（529 高约 4.9px），最外圈约 0.0064R（约 1.8px）。
-            const qreal ringAmp = 0.018 * std::exp(-0.76 * (ringK[i] - ringK[0]))
+            // 衰减系数从 0.76 放宽到 0.50：外圈原来只剩 1.8px，实机几乎看不见，
+            // 现在内圈 0.018R（529 高约 4.9px）、最外圈约 0.0091R（约 2.5px）。
+            const qreal ringAmp = 0.018 * std::exp(-0.50 * (ringK[i] - ringK[0]))
                                   * (lagBreath + 0.36 * lagBeat);
             const qreal ringScale = 1.0 + ringAmp / ringK[i];
-            const qreal ringPulse = 0.65 + 0.35 * lagBreath + 0.08 * lagBeat;
+            // alpha 摆动从 0.35 加深到 0.45：慢速浪能不能看见，主要靠“亮”这一维，
+            // 半径那几像素在小屏上很难分辨。
+            const qreal ringPulse = 0.55 + 0.45 * lagBreath + 0.08 * lagBeat;
             // 亮度仍按当前平均能量走（这是“多响”而不是“波动”），
             // 只有胀缩/明灭的脉冲按圈延迟。
             const int alpha = light
