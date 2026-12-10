@@ -162,9 +162,11 @@ static const LightStagePalette kLightPalettes[] = {
      QColor(60, 226, 232), QColor(126, 92, 240), QColor(240, 72, 152),
      QColor(238, 243, 253), QColor(206, 220, 244), QColor(86, 112, 196),
      QColor(34, 196, 232), QColor(112, 86, 236), QColor(232, 58, 140),
-     QColor(30, 26, 66), QColor(36, 58, 150), QColor(104, 40, 132),
-     QColor(44, 40, 82), QColor(56, 96, 176), QColor(150, 60, 140),
-     QColor(16, 58, 116), QColor(58, 56, 92),
+     // 文字四色再压一档：浅底上的墨色只要不到 (40,40,60) 这一级，
+     // 在 250 以上的底色上就只剩下“一层灰影”，实机看起来就是“看不清”。
+     QColor(20, 18, 50), QColor(26, 48, 136), QColor(88, 28, 112),
+     QColor(34, 30, 64), QColor(56, 96, 176), QColor(150, 60, 140),
+     QColor(8, 42, 96), QColor(40, 38, 66),
      QColor(30, 96, 180), QColor(96, 64, 168), QColor(176, 60, 132),
      QColor(96, 120, 190), QColor(60, 100, 180)},
     // 1 樱粉暖：浅暖主题专用，主光走杏粉金，收尾改为珊瑚。
@@ -175,9 +177,10 @@ static const LightStagePalette kLightPalettes[] = {
      QColor(255, 170, 90), QColor(228, 110, 150), QColor(255, 110, 96),
      QColor(252, 242, 240), QColor(238, 220, 218), QColor(206, 140, 150),
      QColor(250, 140, 60), QColor(226, 84, 140), QColor(240, 64, 90),
-     QColor(74, 30, 42), QColor(146, 48, 66), QColor(168, 64, 44),
-     QColor(100, 44, 54), QColor(196, 88, 70), QColor(196, 70, 120),
-     QColor(140, 36, 52), QColor(104, 56, 60),
+     // 暖主题同样压到深墨：樱粉底偏红，字色若停在 (104,56,60) 会与底同色相，读起来发糊。
+     QColor(60, 18, 30), QColor(132, 36, 54), QColor(152, 48, 34),
+     QColor(82, 32, 42), QColor(196, 88, 70), QColor(196, 70, 120),
+     QColor(116, 24, 40), QColor(80, 38, 44),
      QColor(196, 92, 60), QColor(186, 72, 120), QColor(206, 96, 70),
      QColor(190, 150, 160), QColor(200, 130, 100)},
 };
@@ -651,19 +654,21 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
     // 白心 → 主色 → 紫 → 暖尾 → 全透明，色路由主题决定。
     const QPointF core(rect.left() + rect.width() * 0.260, rect.top() + rect.height() * 0.420);
     // 半径跟着能量涨落 7.5%：低频一冲，整颗光向外“鼓”一下，这是最容易被眼睛抓到的律动。
-    // 浅色底上主光收小一圈（0.43h）：0.52h 的白心会把右半边的歌名/歌词整片洗白，
-    // 光留在封面附近、右栏留给文字，是浅色唯一能同时“有光”和“读得清”的取法。
-    const qreal glowRadius = rect.height() * (light ? 0.430 : 0.520)
+    // 浅色底上主光必须收成“封面附近的一小团”（0.31h）：浅底没有暗部兜住光，
+    // 半径每放大一成，淡紫就多铺出去一成，实机上读到的是整块面板被洗成藕粉色。
+    // 收小之后光只覆盖封面圆盘与内核，右栏（歌名/歌词）落在干净的浅底上。
+    const qreal glowRadius = rect.height() * (light ? 0.310 : 0.520)
                              * (1.0 + 0.075 * drive + 0.045 * breath + 0.05 * beat);
     if (glowRadius > 4.0) {
         QRadialGradient glow(core, glowRadius);
         if (light) {
-            // 浅色主光的三档都比深色低一半左右：浅底靠“色相比”而不是“亮度比”出层次。
-            glow.setColorAt(0.00, withAlpha(QColor(255, 255, 255), qRound(135 * glowBoost)));
-            glow.setColorAt(0.10, withAlpha(lit.glowMid, qRound(110 * glowBoost)));
-            glow.setColorAt(0.30, withAlpha(lit.glowCore, qRound(86 * glowBoost)));
-            glow.setColorAt(0.55, withAlpha(lit.glowDeep, qRound(56 * glowBoost)));
-            glow.setColorAt(0.78, withAlpha(lit.glowWarm, qRound(30 * glowBoost)));
+            // 浅色主光的每一档都比深色低一档以上，且外两档几乎收到透明：
+            // 浅底靠“色相比”出层次，不靠亮度差，外圈一旦有 alpha 就是在给文字蒙纱。
+            glow.setColorAt(0.00, withAlpha(QColor(255, 255, 255), qRound(112 * glowBoost)));
+            glow.setColorAt(0.12, withAlpha(lit.glowMid, qRound(84 * glowBoost)));
+            glow.setColorAt(0.34, withAlpha(lit.glowCore, qRound(60 * glowBoost)));
+            glow.setColorAt(0.62, withAlpha(lit.glowDeep, qRound(30 * glowBoost)));
+            glow.setColorAt(0.84, withAlpha(lit.glowWarm, qRound(12 * glowBoost)));
             glow.setColorAt(1.00, withAlpha(lit.glowWarm, 0));
         } else {
             glow.setColorAt(0.00, withAlpha(pal.glowHot, qRound(240 * glowBoost)));
@@ -805,6 +810,21 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
             painter.drawLine(core, outer);
         }
 
+    }
+
+    // 浅色文字的“纸面”：右栏从 0.44w 起横向铺一层由透明到 bgTop 的薄纱。
+    // 光可以收小，但浅色底本身没有暗部，任何一点色相（网格、光圈尾迹、底部薄雾）
+    // 落在文字后面都会让字读起来“浮”。这层纱把 0.82w 以东压实成干净纸面，
+    // 歌名、元信息、五行歌词都直接落在它上面；左半边完全不受影响。
+    if (light) {
+        QLinearGradient veil(rect.left() + rect.width() * 0.44, 0.0,
+                             rect.left() + rect.width() * 0.82, 0.0);
+        veil.setColorAt(0.0, withAlpha(lit.bgTop, 0));
+        veil.setColorAt(0.55, withAlpha(lit.bgTop, 150));
+        veil.setColorAt(1.0, withAlpha(lit.bgTop, 218));
+        painter.fillRect(QRectF(rect.left() + rect.width() * 0.44, rect.top(),
+                                rect.width() * 0.56, rect.height()),
+                         veil);
     }
 
     // 底部压暗：给频谱点阵和歌词一个稳定的可读落点。
@@ -1241,15 +1261,17 @@ void MusicVisualWidget::drawLyrics(QPainter &painter, const QRectF &rect, int ba
         const int distance = m_lyricIndex >= 0 ? qAbs(index - m_lyricIndex) : qAbs(row - 2);
 
         // 上下边缘渐隐：中间最亮，外侧两行变暗，形成舞台景深。
-        // 浅色底把整条 alpha 曲线抬高并抬高下限：原来的 70 下限在浅底上等于消失。
+        // 浅色底的 alpha 下限抬到 165：低于这个值，浅底上的淡墨会被读成“没写”；
+        // 上限也从 240 提到 250，让靠中心的整行真正压实。距离衰减只留 16/级——
+        // 景深是给眼睛一个层次，不是把外侧两行擦掉。
         const qreal rowCenter = top + (row + 0.5) * rowHeight;
         const qreal edge = qBound(0.0, 1.0 - qAbs(rowCenter - centerY) / (height / 2.0), 1.0);
         const int alpha = current
                               ? 255
                               : (m_lightTheme
-                                     ? qBound(120,
-                                              int((210 - 22 * distance) * (0.60 + 0.40 * edge)),
-                                              240)
+                                     ? qBound(165,
+                                              int((238 - 16 * distance) * (0.74 + 0.26 * edge)),
+                                              250)
                                      : qBound(70, int((150 - 20 * distance) * (0.55 + 0.45 * edge)),
                                               220));
 
