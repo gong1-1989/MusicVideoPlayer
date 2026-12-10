@@ -6,6 +6,7 @@
 #include "net/ConfigSearchProvider.h"
 #include "net/ExternalSearchProvider.h"
 #include "net/MaccmsWebProvider.h"
+#include "net/MusicWebProvider.h"
 #include "net/NeteasePlaylistProvider.h"
 #include "net/SearchRanker.h"
 #include "net/SourceRegistry.h"
@@ -29,9 +30,11 @@ SearchProviderBase *createSearchProvider(const SourceConfig &config, HttpClient 
         return new NeteasePlaylistProvider(config, http, intent, parent);
     }
     if (config.kind == QLatin1String("builtin")) {
-        // 内置实现在配置里用 provider 区分：网页型影视（内置抓取）/ 网易云音乐 / iTunes
+        // 内置实现在配置里用 provider 区分：网页型影视 / 网页型音乐（内置抓取）
         if (config.provider == QLatin1String("maccms_web"))
             return new MaccmsWebProvider(config, http, parent);
+        if (config.provider == QLatin1String("music_web"))
+            return new MusicWebProvider(config, http, parent);
         // 内置源如果是程序不认识的 provider（例如历史配置里残留的 bilibili），
         // 返回空指针由调用方跳过，不让它把整次搜索拖崩
         return nullptr;
@@ -295,7 +298,12 @@ int SearchCoordinator::sourceTimeoutMs(const SourceConfig &config, int limitPerS
     // 否则 20/30/50 条会在 20 秒处被截断，用户会以为“设置没生效”。
     const bool webVideo = config.kind == QLatin1String("builtin")
                           && config.provider == QLatin1String("maccms_web");
+    // 网页型音乐每条结果都要多抓一次详情页，和网页影视同样随条数放宽。
+    const bool webMusic = config.kind == QLatin1String("builtin")
+                          && config.provider == QLatin1String("music_web");
     const int limit = limitPerSource > 0 ? limitPerSource : 20;
+    if (webMusic)
+        return qBound(kSourceTimeoutMs, 9000 + limit * 350, 45000);
     return webVideo ? qBound(kSourceTimeoutMs, 12000 + limit * 400, 45000)
                     : kSourceTimeoutMs;
 }

@@ -6,6 +6,7 @@
 #include "net/ConfigSearchProvider.h"
 #include "net/HttpClient.h"
 #include "net/MaccmsWebProvider.h"
+#include "net/MusicWebProvider.h"
 #include "net/NetLimits.h"
 #include "util/NetworkAddressPolicy.h"
 
@@ -32,6 +33,11 @@ constexpr int kBudgetMsMusic = 32000;   // 音乐接口更多，且多数快速 
 constexpr int kBudgetMsAuto = 40000;    // 自动识别（两种类型都试）的时限
 constexpr int kRequestTimeoutMs = 6000; // 单次请求超时
 constexpr int kWebValidationTimeoutMs = 8000; // 网页型影视只做轻量试搜
+// 网页型音乐要抓搜索页 + 两条详情页，给 12 秒（详情页大多 1~2 秒回）。
+constexpr int kMusicWebValidationTimeoutMs = 12000;
+// 网页型音乐的试搜关键词。用它而不是“音乐/歌曲”：搜索页一定把它当曲名，
+// 结果页才能看出“按关键词搜”是否真的生效。
+constexpr const char *kMusicWebKeyword = "夜曲";
 // 内置路径影视 10 条、音乐 11 条，首页还可能抓到 /from/xxx/ 等非标准接口。
 // 上限必须给首页线索留出余量，否则后面的内置路径根本没机会被尝试。
 constexpr int kMaxAttempts = 16;
@@ -890,6 +896,187 @@ QStringList defaultPaths(MediaType mediaType)
             QStringLiteral("/ajax/search?keyword={keyword}&limit={limit}")};
 }
 
+namespace {
+
+/// 首页搜索框的常见参数名。只认这些，避免把翻页/分类表单当成搜索入口。
+bool isKeywordFieldName(const QString &name)
+{
+    static const QStringList names = {
+        QStringLiteral("wd"),   QStringLiteral("keyword"), QStringLiteral("keywords"),
+        QStringLiteral("key"),  QStringLiteral("searchkey"), QStringLiteral("searchword"),
+        QStringLiteral("kw"),   QStringLiteral("q"),       QStringLiteral("s"),
+        QStringLiteral("k"),    QStringLiteral("w"),       QStringLiteral("word"),
+        QStringLiteral("text"), QStringLiteral("str"),     QStringLiteral("query"),
+    };
+    return names.contains(name.trimmed().toLower());
+}
+
+/// 取标签上的属性值，单双引号都认。
+QString attribute(const QString &tag, const QString &name)
+{
+    const QRegularExpression re(
+        QStringLiteral("%1\\s*=\\s*[\"']?([^\"'>\\s]+)").arg(name),
+        QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch match = re.match(tag);
+    return match.hasMatch() ? match.captured(1).trimmed() : QString();
+}
+
+/// 拼接查询串：值里保留字面 {keyword}。不能用 QUrlQuery 重建，
+/// 因为它会把花括号百分号编码成 %7Bkeyword%7D，下游替换占位符就失效了。
+QString joinQueryPairs(const QList<QPair<QString, QString>> &pairs)
+{
+    QStringList parts;
+    parts.reserve(pairs.size());
+    for (const auto &pair : pairs) {
+        parts.append(QString::fromUtf8(QUrl::toPercentEncoding(pair.first)) + QLatin1Char('=')
+                     + pair.second);
+    }
+    return parts.join(QLatin1Char('&'));
+}
+
+/// 从 form 里的 input 反推搜索地址模板：关键词框换成 {keyword}，hidden 原样保留。
+QString templateFromForm(const QString &formTag, const QString &formBody, const QUrl &base)
+{
+    const QString method = attribute(formTag, QStringLiteral("method")).toLower();
+    // 首版只支持 GET：POST 表单要额外建请求体模板，探测时无法一次验证完。
+    if (method == QLatin1String("post"))
+        return QString();
+    QString action = attribute(formTag, QStringLiteral("action"));
+    if (action.isEmpty())
+        action = base.toString();
+    const QUrl url = base.resolved(QUrl(action));
+    if (!url.isValid() || url.host().isEmpty())
+        return QString();
+    if (url.scheme() != QLatin1String("http") && url.scheme() != QLatin1String("https"))
+        return QString();
+
+    QList<QPair<QString, QString>> pairs;
+    const QUrlQuery existing(url);
+    for (const auto &item : existing.queryItems())
+        pairs.append({item.first, QString::fromUtf8(QUrl::toPercentEncoding(item.second))});
+    bool hasKeywordField = false;
+    const QRegularExpression inputRe(QStringLiteral("(?is)<input\\b[^>]*>"));
+    QRegularExpressionMatchIterator it = inputRe.globalMatch(formBody);
+    while (it.hasNext()) {
+        const QString tag = it.next().captured(0);
+        const QString type = attribute(tag, QStringLiteral("type")).toLower();
+        if (type == QLatin1String("submit") || type == QLatin1String("button")
+            || type == QLatin1String("reset") || type == QLatin1String("image"))
+            continue;
+        const QString name = attribute(tag, QStringLiteral("name"));
+        if (name.isEmpty())
+            continue;
+        if (isKeywordFieldName(name)) {
+            pairs.append({name, QStringLiteral("{keyword}")});
+            hasKeywordField = true;
+        } else {
+            pairs.append({name, QString::fromUtf8(
+                                    QUrl::toPercentEncoding(attribute(tag,
+                                                                      QStringLiteral("value"))))});
+        }
+    }
+    if (!hasKeywordField || pairs.isEmpty())
+        return QString();
+    QUrl bare = url;
+    bare.setQuery(QString());
+    bare.setFragment(QString());
+    return bare.toString(QUrl::FullyEncoded) + QLatin1Char('?') + joinQueryPairs(pairs);
+}
+
+} // namespace
+
+/// @brief 从首页 HTML 里发现搜索入口，产出含 {keyword} 的地址模板。
+QStringList discoverSearchTemplates(const QString &html, const QUrl &baseUrl)
+{
+    QStringList templates;
+    if (html.trimmed().isEmpty() || !baseUrl.isValid())
+        return templates;
+    const QString lower = html.toLower();
+
+    // 1) 表单：首页直接给出搜索框的站点最可靠，参数名、隐藏字段都能原样照抄。
+    const QRegularExpression formRe(QStringLiteral("(?is)<form\\b[^>]*>"));
+    QRegularExpressionMatchIterator it = formRe.globalMatch(html);
+    while (it.hasNext()) {
+        const QRegularExpressionMatch match = it.next();
+        const QString formTag = match.captured(0);
+        const int bodyStart = match.capturedEnd(0);
+        const int bodyEnd = html.indexOf(QStringLiteral("</form>"), bodyStart,
+                                         Qt::CaseInsensitive);
+        const QString body = html.mid(bodyStart, bodyEnd < 0 ? 0 : bodyEnd - bodyStart);
+        if (body.isEmpty())
+            continue;
+        // 没有关键词框的表单（筛选、翻页）在这里被直接排掉。
+        const QString tpl = templateFromForm(formTag, body, baseUrl);
+        if (!tpl.isEmpty() && !templates.contains(tpl))
+            templates.append(tpl);
+    }
+
+    // 2) 页面里现成的搜索链接：`?keyword=`、`?wd=` 这类地址被模板化。
+    const QRegularExpression anchorRe(
+        QStringLiteral("(?is)<a\\s[^>]*href\\s*=\\s*[\"']([^\"']+)[\"']"));
+    QRegularExpressionMatchIterator anchorIt = anchorRe.globalMatch(html);
+    QSet<QString> seenLinks;
+    while (anchorIt.hasNext()) {
+        const QString href = anchorIt.next().captured(1).trimmed();
+        if (href.isEmpty() || !href.contains(QLatin1Char('?')) || !href.contains(QLatin1Char('=')))
+            continue;
+        const QUrl url = baseUrl.resolved(QUrl(href));
+        if (!url.isValid() || url.host().isEmpty())
+            continue;
+        if (url.scheme() != QLatin1String("http") && url.scheme() != QLatin1String("https"))
+            continue;
+        const QUrlQuery source(url);
+        QList<QPair<QString, QString>> pairs;
+        bool hasKeywordField = false;
+        for (const auto &item : source.queryItems()) {
+            if (!hasKeywordField && isKeywordFieldName(item.first)) {
+                pairs.append({item.first, QStringLiteral("{keyword}")});
+                hasKeywordField = true;
+            } else {
+                pairs.append({item.first, QString::fromUtf8(
+                                              QUrl::toPercentEncoding(item.second))});
+            }
+        }
+        if (!hasKeywordField)
+            continue;
+        QUrl bare = url;
+        bare.setQuery(QString());
+        bare.setFragment(QString());
+        const QString text = bare.toString(QUrl::FullyEncoded) + QLatin1Char('?')
+                             + joinQueryPairs(pairs);
+        if (!seenLinks.contains(text)) {
+            seenLinks.insert(text);
+            templates.append(text);
+        }
+    }
+
+    // 3) 常见路径猜测：只在国内音乐/影视站常见的几套模板上兜底，
+    //    错误路径由试搜环节淘汰，不会落进用户源列表。
+    if (lower.contains(QLatin1String("音乐")) || lower.contains(QLatin1String("歌曲"))
+        || lower.contains(QLatin1String("mp3")) || lower.contains(QLatin1String("audio"))) {
+        QString origin = baseUrl.toString(QUrl::RemoveQuery | QUrl::RemovePath
+                                          | QUrl::RemoveFragment);
+        if (origin.endsWith(QLatin1Char('/')))
+            origin.chop(1);
+        static const QStringList guesses = {
+            QStringLiteral("/search.php?keyword={keyword}"),
+            QStringLiteral("/search.php?searchword={keyword}"),
+            QStringLiteral("/search.php?wd={keyword}"),
+            QStringLiteral("/search.php?kw={keyword}"),
+            QStringLiteral("/so.php?wd={keyword}"),
+            QStringLiteral("/search?wd={keyword}"),
+            QStringLiteral("/search/{keyword}.html"),
+            QStringLiteral("/so/{keyword}.html"),
+        };
+        for (const QString &guess : guesses) {
+            const QString text = origin + guess;
+            if (!templates.contains(text))
+                templates.append(text);
+        }
+    }
+    return templates;
+}
+
 /// @brief 构造探查器，探查过程复用调用方的 HTTP 客户端。
 Prober::Prober(HttpClient *http, QObject *parent)
     : QObject(parent)
@@ -941,6 +1128,12 @@ void Prober::start(const QUrl &site, MediaType hintType, const QStringList &extr
         oldWebValidator->abort();
         oldWebValidator->deleteLater();
     }
+    if (m_musicWebValidator != nullptr) {
+        MusicWebProvider *oldMusicValidator = m_musicWebValidator;
+        m_musicWebValidator = nullptr;
+        oldMusicValidator->abort();
+        oldMusicValidator->deleteLater();
+    }
     m_finished = false;
     m_type = hintType;
     m_auto = autoDetect;
@@ -959,6 +1152,10 @@ void Prober::start(const QUrl &site, MediaType hintType, const QStringList &extr
     m_redirectOrigin = QUrl();
     m_webFallbackPossible = false;
     m_webFallbackTried = false;
+    m_musicWebTemplates.clear();
+    m_musicWebPossible = false;
+    m_musicWebTried = false;
+    m_musicWebTemplateIndex = 0;
     m_validationFirstItems.clear();
     m_validationPasses = 0;
     m_validationNote.clear();
@@ -1080,6 +1277,12 @@ void Prober::fetchHome()
                 m_homeApiHints = extractHomeApiHints(html);
                 if (m_type == MediaType::Video || m_auto)
                     m_webFallbackPossible = hasMaccmsHomeSignals(html, m_site);
+                // 音乐侧：从首页表单/搜索链接推出搜索入口。推到模板才有
+                // “首页 → 可搜”的可能；推不出来就不占用一次网页型试搜。
+                if (m_type == MediaType::Music || m_auto) {
+                    m_musicWebTemplates = discoverSearchTemplates(html, m_site);
+                    m_musicWebPossible = !m_musicWebTemplates.isEmpty();
+                }
             } else {
                 // 首页失败也要归类，否则用户只看到一句笼统的“没有找到接口”
                 if (status == 0)
@@ -1228,12 +1431,21 @@ void Prober::probeNextCandidate()
             tryWebFallback();
             return;
         }
+        // 音乐站没有“苹果 CMS”那样的公共接口，最后一步是网页型音乐源。
+        if (m_musicWebPossible && !m_musicWebTried) {
+            tryMusicWebFallback();
+            return;
+        }
         fail(diagnoseFailure());
         return;
     }
     if (!budgetLeft()) {
         if (m_webFallbackPossible && !m_webFallbackTried) {
             tryWebFallback();
+            return;
+        }
+        if (m_musicWebPossible && !m_musicWebTried) {
+            tryMusicWebFallback();
             return;
         }
         fail(tr("探测超时：%1 个候选里没有一个在时限内返回").arg(m_candidateIndex));
@@ -1657,6 +1869,128 @@ void Prober::acceptWebConfig(const SourceConfig &config, const QVector<MediaItem
     done(result);
 }
 
+/// @brief 接口型探查全部失败时，用首页发现的搜索入口尝试网页型音乐源。
+void Prober::tryMusicWebFallback()
+{
+    if (m_finished || m_musicWebTried)
+        return;
+    if (!m_musicWebPossible || m_musicWebTemplates.isEmpty()) {
+        m_musicWebTried = true;
+        fail(diagnoseFailure());
+        return;
+    }
+    // 一个模板试一次：首页给的入口可能不止一个（搜索框 + 搜索链接）。
+    if (m_musicWebTemplateIndex >= m_musicWebTemplates.size()) {
+        m_musicWebTried = true;
+        fail(diagnoseFailure());
+        return;
+    }
+    const QString tpl = m_musicWebTemplates.at(m_musicWebTemplateIndex++);
+
+    QUrl origin = m_origin;
+    if (!origin.isValid() || origin.host().isEmpty())
+        origin = originOf(m_site);
+    if (!origin.isValid() || origin.host().isEmpty()) {
+        recordAttempt(tpl, 0, tr("网页型音乐源没有可用站点域名"));
+        tryMusicWebFallback();
+        return;
+    }
+
+    SourceConfig config;
+    QString hostPart = origin.host().toLower();
+    hostPart.replace(QRegularExpression(QStringLiteral("[^a-z0-9]+")), QStringLiteral("_"));
+    if (hostPart.isEmpty())
+        hostPart = QStringLiteral("site");
+    const QString suffix = QString::fromLatin1(
+        QCryptographicHash::hash(origin.toString().toUtf8(), QCryptographicHash::Sha1)
+            .toHex()
+            .left(6));
+    config.id = QStringLiteral("musicweb_") + hostPart + QLatin1Char('_') + suffix;
+    config.name = m_siteName.isEmpty() ? origin.host() : m_siteName;
+    if (!config.name.contains(QStringLiteral("网页")))
+        config.name += tr("（网页源）");
+    config.enabled = true;
+    config.builtin = false; // 用户添加的网页源，允许删除
+    config.kind = QStringLiteral("builtin");
+    config.provider = QStringLiteral("music_web");
+    config.mediaType = MediaType::Music;
+    config.urlTemplate = tpl;
+    config.headers.insert(QStringLiteral("Referer"), m_origin.toString());
+
+    if (!config.isValid()) {
+        recordAttempt(tpl, 0, tr("网页型音乐源配置不完整"));
+        tryMusicWebFallback();
+        return;
+    }
+
+    // 轻量试搜：搜索页 + 前两条详情页，验证“搜得到、也能拿到音频地址”。
+    MusicWebProvider *provider = new MusicWebProvider(config, m_http, this);
+    m_musicWebValidator = provider;
+    provider->setValidationMode(true);
+    QPointer<MusicWebProvider> guard(provider);
+
+    QTimer::singleShot(kMusicWebValidationTimeoutMs, this, [this, guard, tpl] {
+        if (m_finished || guard.isNull() || m_musicWebValidator != guard)
+            return;
+        m_musicWebValidator->abort();
+        m_musicWebValidator->deleteLater();
+        m_musicWebValidator = nullptr;
+        recordAttempt(tpl, 0, tr("网页型音乐试搜超时"));
+        tryMusicWebFallback();
+    });
+
+    connect(provider, &SearchProviderBase::finished, this,
+            [this, config, guard, tpl](const QString &sourceId,
+                                       const QVector<MediaItem> &items, int filtered,
+                                       const QString &error) {
+                Q_UNUSED(sourceId)
+                Q_UNUSED(filtered)
+                if (m_finished)
+                    return;
+                if (m_musicWebValidator != guard)
+                    return;
+                if (!guard.isNull())
+                    guard->deleteLater();
+                m_musicWebValidator = nullptr;
+
+                if (error.isEmpty() && !items.isEmpty()) {
+                    acceptMusicWebConfig(config, items);
+                    return;
+                }
+                recordAttempt(tpl, 0,
+                              error.isEmpty() ? tr("网页型音乐试搜没有结果")
+                                              : tr("网页型音乐试搜失败：%1").arg(error));
+                tryMusicWebFallback();
+            });
+
+    provider->search(QString::fromUtf8(kMusicWebKeyword), 3);
+}
+
+/// @brief 接受网页型音乐源并携带试搜样本返回。
+void Prober::acceptMusicWebConfig(const SourceConfig &config, const QVector<MediaItem> &items)
+{
+    Result result = m_result;
+    result.ok = true;
+    result.siteKind = SiteKind::MusicWeb;
+    result.mediaType = MediaType::Music;
+    result.autoDetected = m_result.hintType != MediaType::Music;
+    result.siteName = config.name;
+    result.siteUrl = m_site;
+    result.config = config;
+    result.sampleCount = items.size();
+    result.validationPasses = 1;
+    result.validationNote = tr("网页型音乐源试搜命中 %1 条，已取到音频地址").arg(items.size());
+    const int take = qMin(items.size(), 5);
+    for (int i = 0; i < take; ++i) {
+        QString line = items.at(i).displayName();
+        const QString meta = items.at(i).metaLine();
+        if (!meta.isEmpty())
+            line += QStringLiteral("  ·  ") + meta;
+        result.sampleTitles.append(line);
+    }
+    done(result);
+}
+
 /// @brief 接受接口型源并返回验证通过的样本。
 void Prober::acceptConfig(const SourceConfig &config, const QVector<MediaItem> &items)
 {
@@ -1725,6 +2059,12 @@ QString Prober::diagnoseFailure() const
                   .arg(m_jsonNoFields)
             : tr("接口有结果数组但猜不出标题/播放地址字段（%1 次）：该站点字段命名不标准，需要手动配置字段映射")
                   .arg(m_jsonNoFields);
+    if (m_musicWebTried)
+        return tr("已识别为网页型音乐站，但试搜没有拿到音频地址：搜索页可能改版、需要登录，"
+                  "或音频由脚本动态生成；可以先保存为网页型音乐源，再在源管理里点“测试”确认");
+    if (m_musicWebPossible)
+        return tr("首页里有搜索入口，但没等到网页型音乐试搜：探测预算在接口候选上用完了，"
+                  "把站点地址单独再探一次即可");
     if (m_webFallbackPossible || m_webFallbackTried)
         return tr("已识别为网页型影视站，但网页搜索试搜没有命中：站点搜索页可能改版、关闭搜索或需要登录；"
                   "可以先保存为网页型影视源，再在源管理里点“测试”确认");

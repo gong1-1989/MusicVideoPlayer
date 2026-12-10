@@ -107,12 +107,20 @@ bool SourceConfig::isValid() const
         return false;
 
     if (kind == QLatin1String("builtin")) {
-        // 内置实现见 createSearchProvider()：目前只剩网页型影视（内置抓取）
+        // 内置实现见 createSearchProvider()：网页型影视 / 网页型音乐（内置抓取）
         if (provider == QLatin1String("maccms_web")) {
             if (mediaType != MediaType::Video || urlTemplate.trimmed().isEmpty())
                 return false;
             // 站点地址最终交给 QNetworkRequest；file:/// 等协议必须在启停判定
             // 阶段就拒绝，与 validationError() 保持同一口径。
+            const QString scheme = QUrl(urlTemplate).scheme();
+            return scheme == QLatin1String("http") || scheme == QLatin1String("https");
+        }
+        if (provider == QLatin1String("music_web")) {
+            // 网页型音乐源的 urlTemplate 是含 {keyword} 的搜索地址模板，
+            // 探测时从首页表单/站内搜索链接推导，缺了模板就搜不到东西。
+            if (mediaType != MediaType::Music || urlTemplate.trimmed().isEmpty())
+                return false;
             const QString scheme = QUrl(urlTemplate).scheme();
             return scheme == QLatin1String("http") || scheme == QLatin1String("https");
         }
@@ -164,6 +172,16 @@ QString SourceConfig::validationError() const
             const QString scheme = QUrl(urlTemplate).scheme();
             if (scheme != QLatin1String("http") && scheme != QLatin1String("https"))
                 return QObject::tr("站点地址不是 http/https");
+            return QString();
+        }
+        if (provider == QLatin1String("music_web")) {
+            if (mediaType != MediaType::Music)
+                return QObject::tr("网页型音乐源只支持音乐类型");
+            if (urlTemplate.trimmed().isEmpty())
+                return QObject::tr("网页型音乐源没填搜索地址");
+            const QString scheme = QUrl(urlTemplate).scheme();
+            if (scheme != QLatin1String("http") && scheme != QLatin1String("https"))
+                return QObject::tr("搜索地址不是 http/https");
             return QString();
         }
         return QObject::tr("内置源类型未知：%1").arg(provider);

@@ -102,6 +102,8 @@ qt_add_library(mvp_core STATIC
     src/net/ConfigSearchProvider.cpp
     src/net/MaccmsWebProvider.h
     src/net/MaccmsWebProvider.cpp
+    src/net/MusicWebProvider.h
+    src/net/MusicWebProvider.cpp
     src/net/NeteasePlaylistProvider.h
     src/net/NeteasePlaylistProvider.cpp
     src/net/NeteasePlaylistResolver.h

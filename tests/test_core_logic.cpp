@@ -22,6 +22,7 @@
 #include "net/SiteRuleSet.h"
 #include "net/HttpClient.h"
 #include "net/MediaPageResolver.h"
+#include "net/MusicWebProvider.h"
 #include "net/SourceConfig.h"
 #include "net/SourcePackage.h"
 #include "net/SourceProbe.h"
@@ -1067,6 +1068,9 @@ private slots:
     void pageMediaExtractorScansAllCandidates();
     void pageMediaExtractorReadsAudioPages();
     void siteRulesMatchBuildAndExtract();
+    void musicWebParsesSearchPage();
+    void musicWebSplitsTitleArtist();
+    void sourceProbeDiscoversSearchEntry();
     void mediaExtensionsKeepCategorySets();
     void downloadJobUnknownStatusIsNotPaused();
     void playlistSnifferRecognizesBody();
@@ -6328,6 +6332,93 @@ void CoreLogicTest::updateCacheExposesLatestBackupForRollback()
     // 半安装状态下备份是恢复依据，不能引导用户在设置页里回退。
     QVERIFY(UpdateCache::latestBackupName().isEmpty());
     QVERIFY(UpdateCache::latestBackupVersion().isEmpty());
+}
+
+void CoreLogicTest::musicWebParsesSearchPage()
+{
+    // 搜索页解析是网页型音乐源的入口判定：导航链接、外站链接、音频直链都不能算条目。
+    const QString html = QStringLiteral(
+        "<html><body>"
+        "<a href=\"/\">首页</a>"
+        "<a href=\"/login\">登录</a>"
+        "<ul>"
+        "<li><a href=\"/song/1234.htm\">夜曲 - 周杰伦</a></li>"
+        "<li><a href=\"/song/5678.htm\">夜曲（试听） - 周杰伦</a></li>"
+        "<li><a href=\"/song/9012.htm\">告白气球 - 周杰伦</a></li>"
+        "<li><a href=\"https://other.example/ad\">夜曲</a></li>"
+        "<li><a href=\"/upload/1234.mp3\">夜曲 下载</a></li>"
+        "</ul></body></html>");
+    const QUrl base(QStringLiteral("https://music.example.com/search.php?keyword=x"));
+    const QVector<MusicWebProvider::Entry> entries =
+        MusicWebProvider::parseSearchPage(html, base, QStringLiteral("夜曲"), 5);
+
+    // 5 个锚点里只应留下 3 条歌曲详情：导航、外站、音频直链各排除一个。
+    QCOMPARE(entries.size(), 3);
+    // 含关键词的两条排在前，且“歌名 - 歌手”被拆开；括号里的“试听”被清掉。
+    QCOMPARE(entries.at(0).detailUrl.path(), QStringLiteral("/song/1234.htm"));
+    QCOMPARE(entries.at(0).title, QStringLiteral("夜曲"));
+    QCOMPARE(entries.at(0).artist, QStringLiteral("周杰伦"));
+    QCOMPARE(entries.at(1).detailUrl.path(), QStringLiteral("/song/5678.htm"));
+    QCOMPARE(entries.at(1).title, QStringLiteral("夜曲"));
+    QCOMPARE(entries.at(2).detailUrl.path(), QStringLiteral("/song/9012.htm"));
+
+    // 没有关键词命中的页面不应该硬凑条目：分页/频道页返回空。
+    const QString navHtml = QStringLiteral(
+        "<a href=\"/music/list_1.html\">列表</a>"
+        "<a href=\"/music/list_2.html\">下一页</a>");
+    QVERIFY(MusicWebProvider::parseSearchPage(navHtml, base, QStringLiteral("夜曲"), 5).isEmpty());
+}
+
+void CoreLogicTest::musicWebSplitsTitleArtist()
+{
+    QString title;
+    QString artist;
+    // “歌名 - 歌手 - 站点名”：站点尾巴被识别并丢掉。
+    MusicWebProvider::splitTitleArtist(QStringLiteral("夜曲 - 周杰伦 - 某某音乐网"), &title,
+                                       &artist);
+    QCOMPARE(title, QStringLiteral("夜曲"));
+    QCOMPARE(artist, QStringLiteral("周杰伦"));
+
+    MusicWebProvider::splitTitleArtist(QStringLiteral("晴天_周杰伦"), &title, &artist);
+    QCOMPARE(title, QStringLiteral("晴天"));
+    QCOMPARE(artist, QStringLiteral("周杰伦"));
+
+    // 没有分隔符时只取曲名，不猜歌手。
+    MusicWebProvider::splitTitleArtist(QStringLiteral("只有歌名"), &title, &artist);
+    QCOMPARE(title, QStringLiteral("只有歌名"));
+    QVERIFY(artist.isEmpty());
+}
+
+void CoreLogicTest::sourceProbeDiscoversSearchEntry()
+{
+    // 首页有搜索表单时，直接按表单反推：hidden 字段保留，关键词框换成 {keyword}。
+    const QString formHtml = QStringLiteral(
+        "<html><body>"
+        "<form action=\"/search.php\" method=\"get\">"
+        "<input type=\"hidden\" name=\"m\" value=\"search\">"
+        "<input type=\"text\" name=\"keyword\" value=\"\">"
+        "<input type=\"submit\" value=\"搜索\">"
+        "</form>"
+        "</body></html>");
+    const QUrl base(QStringLiteral("https://music.example.com/"));
+    const QStringList templates = SourceProbe::discoverSearchTemplates(formHtml, base);
+    QVERIFY(!templates.isEmpty());
+    QCOMPARE(templates.first(),
+             QStringLiteral("https://music.example.com/search.php?m=search&keyword={keyword}"));
+
+    // 没有表单时从页面里的搜索链接推导，比如 /search?wd=
+    const QString linkHtml = QStringLiteral(
+        "<a href=\"/search?wd=\">搜索</a>"
+        "<a href=\"/rank/1.html\">排行榜</a>");
+    const QStringList linkTemplates = SourceProbe::discoverSearchTemplates(linkHtml, base);
+    QVERIFY(linkTemplates.contains(QStringLiteral("https://music.example.com/search?wd={keyword}")));
+
+    // POST 表单首版无法表达请求体，不能产出模板。
+    const QString postHtml = QStringLiteral(
+        "<form action=\"/search.php\" method=\"post\">"
+        "<input type=\"text\" name=\"keyword\">"
+        "</form>");
+    QVERIFY(SourceProbe::discoverSearchTemplates(postHtml, base).isEmpty());
 }
 
 QTEST_GUILESS_MAIN(CoreLogicTest)

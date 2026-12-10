@@ -85,6 +85,7 @@ QString moduleForCategory(const QString &category)
         {QStringLiteral("mvp.net.provider"), QStringLiteral("搜索源")},
         {QStringLiteral("mvp.net.external"), QStringLiteral("外部解析器")},
         {QStringLiteral("mvp.net.webvideo"), QStringLiteral("网页解析")},
+    {QStringLiteral("mvp.net.musicweb"), QStringLiteral("音乐网页源")},
         {QStringLiteral("mvp.net.netease.playlist"), QStringLiteral("歌单发现")},
         {QStringLiteral("mvp.net.netease.tracks"), QStringLiteral("歌单曲目")},
         {QStringLiteral("mvp.net.page"), QStringLiteral("播放页解析")},

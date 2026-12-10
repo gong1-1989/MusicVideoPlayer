@@ -17,6 +17,7 @@ class HttpClient;
 class QNetworkReply;
 class ConfigSearchProvider;
 class MaccmsWebProvider;
+class MusicWebProvider;
 class QJsonArray;
 
 /// 网站探测：用户只给一个网址，程序试几条常见接口路径，
@@ -34,6 +35,11 @@ struct Attempt
 /// 内置的常见接口路径（界面上只读展示，探测时作为兜底候选）
 QStringList defaultPaths(MediaType mediaType);
 
+/// 从首页 HTML 里查找站内搜索入口，返回含 {keyword} 的地址模板（按可信度排序）。
+/// 顺序是：form 的 action + 关键词输入框名 > 页面里现成的搜索链接 > 常见路径猜测。
+/// 网页型音乐源就是靠它把“首页”变成“可搜的搜索源”。
+QStringList discoverSearchTemplates(const QString &html, const QUrl &baseUrl);
+
 /// 探测结果的站点类型。ok=true 时是 JsonConfig 或 MaccmsWeb；
 /// 失败时用其余枚举告诉界面“缺的是接口、凭据还是网页解析”。
 enum class SiteKind
@@ -41,6 +47,7 @@ enum class SiteKind
     Unknown,
     JsonConfig,
     MaccmsWeb,
+    MusicWeb,
     AuthRequired,
     XmlOnly,
     WebOnlyNoApi
@@ -105,8 +112,12 @@ private:
     void validate(const SourceConfig &config, const QString &keyword);
     void startValidation(const SourceConfig &config, const QString &keyword, int pass);
     void tryWebFallback();
+    /// 接口型探查失败后，尝试“网页型音乐源”：用首页发现的搜索入口试搜，
+    /// 命中且能拿到音频地址才生成源配置。
+    void tryMusicWebFallback();
     void acceptConfig(const SourceConfig &config, const QVector<MediaItem> &items);
     void acceptWebConfig(const SourceConfig &config, const QVector<MediaItem> &items);
+    void acceptMusicWebConfig(const SourceConfig &config, const QVector<MediaItem> &items);
     void fail(const QString &error);
     /// 把失败归类成一句用户能看懂、能据此行动的原因
     QString diagnoseFailure() const;
@@ -126,6 +137,11 @@ private:
     QStringList m_homeApiHints; ///< 首页 HTML 里直接出现的接口路径，优先级高于内置路径
     bool m_webFallbackPossible = false;
     bool m_webFallbackTried = false;
+    /// 网页型音乐源：首页里发现的搜索入口模板 + 是否值得试
+    QStringList m_musicWebTemplates;
+    bool m_musicWebPossible = false;
+    bool m_musicWebTried = false;
+    int m_musicWebTemplateIndex = 0;
 
     QStringList m_candidates;
     QVector<MediaType> m_candidateTypes;
@@ -150,6 +166,8 @@ private:
 
     /// 网页型影视源的轻量试搜对象；只验搜索命中，不抓详情/播放页。
     MaccmsWebProvider *m_webValidator = nullptr;
+    /// 网页型音乐源的轻量试搜对象；只抓搜索页 + 前两条详情页。
+    MusicWebProvider *m_musicWebValidator = nullptr;
 
     QElapsedTimer m_clock;
     QPointer<QNetworkReply> m_activeReply;
