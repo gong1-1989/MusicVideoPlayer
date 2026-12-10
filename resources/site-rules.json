@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "说明": [
+    "站点级解析规则：把一个页面地址换成该站接口请求，再从响应里取媒体地址。",
+    "内置规则随程序分发；用户规则放 Data/site-rules.json，同 id 时覆盖内置规则。",
+    "字段：hosts 域名通配 / pathPattern 路径正则 / request.url 接口模板",
+    "     request.method GET|POST / request.body / request.json / request.headers",
+    "     extract.path 响应 JSON 路径 / extract.regex 响应文本正则 / allowAnyLink 放行无后缀流",
+    "模板占位符：{1}…{n} 路径捕获组、{id} 等命名组、{page} {path} {query} {host}"
+  ],
+  "rules": [
+    {
+      "id": "netease-song",
+      "name": "网易云音乐单曲",
+      "说明": "官方接口对未登录请求返回 url=null（code -110）。在 headers 里补上自己浏览器的 Cookie（至少 MUSIC_U 一项）后即可取到可播地址。",
+      "hosts": ["music.163.com", "y.music.163.com"],
+      "pathPattern": "^/song\\?id=(\\d+)",
+      "request": {
+        "method": "GET",
+        "url": "https://music.163.com/api/song/enhance/player/url?ids=%5B{1}%5D&br=320000",
+        "headers": {
+          "Referer": "https://music.163.com/",
+          "Cookie": ""
+        }
+      },
+      "extract": {
+        "path": "data[0].url"
+      }
+    }
+  ]
+}

@@ -19,6 +19,7 @@
 #include "download/DownloadTask.h"
 #include "media/MediaItem.h"
 #include "net/ConfigMapper.h"
+#include "net/SiteRuleSet.h"
 #include "net/HttpClient.h"
 #include "net/MediaPageResolver.h"
 #include "net/SourceConfig.h"
@@ -1065,6 +1066,7 @@ private slots:
     void pageMediaExtractorReadsPlayerConfig();
     void pageMediaExtractorScansAllCandidates();
     void pageMediaExtractorReadsAudioPages();
+    void siteRulesMatchBuildAndExtract();
     void mediaExtensionsKeepCategorySets();
     void downloadJobUnknownStatusIsNotPaused();
     void playlistSnifferRecognizesBody();
@@ -3307,6 +3309,97 @@ void CoreLogicTest::pageMediaExtractorReadsPlayerConfig()
     QVERIFY(MediaPageResolver::needsResolution(video));
     video.url = QUrl(QStringLiteral("https://site.example/hls/index.m3u8"));
     QVERIFY(!MediaPageResolver::needsResolution(video));
+}
+
+void CoreLogicTest::siteRulesMatchBuildAndExtract()
+{
+    // 规则表是纯数据层：命中判断、模板渲染、响应取值都可以离线验证，
+    // 不需要真实站点；站点接口只在最后一步被请求。
+    const QByteArray json(R"json({
+        "rules": [
+            {
+                "id": "demo",
+                "name": "示例站",
+                "hosts": ["*.example.com"],
+                "pathPattern": "^/song\\?id=(\\d+)",
+                "request": {
+                    "method": "GET",
+                    "url": "https://api.example.com/play?id={1}&fmt=json"
+                },
+                "extract": {"path": "data[0].url"}
+            },
+            {
+                "id": "regex-demo",
+                "name": "正则站",
+                "hosts": ["regex.example.org"],
+                "request": {
+                    "method": "POST",
+                    "url": "/api/player",
+                    "body": "{\"kw\":\"{query}\"}",
+                    "json": true
+                },
+                "extract": {"regex": "\"stream\"\\s*:\\s*\"([^\"]+)\"", "allowAnyLink": true}
+            }
+        ]
+    })json");
+
+    SiteRuleSet rules;
+    QString error;
+    QVERIFY2(rules.loadJson(json, true, &error), qPrintable(error));
+    QCOMPARE(rules.size(), 2);
+
+    // 域名通配 + 路径正则同时匹配才算命中；路径不对时不能把别的页面套进接口。
+    const SiteRule *rule = rules.match(QUrl(QStringLiteral("https://www.example.com/song?id=42")));
+    QVERIFY(rule != nullptr);
+    QCOMPARE(rule->id, QStringLiteral("demo"));
+    QVERIFY(rules.match(QUrl(QStringLiteral("https://www.example.com/album?id=42"))) == nullptr);
+    QVERIFY(rules.match(QUrl(QStringLiteral("https://other.example.org/song?id=42"))) == nullptr);
+
+    QUrl requestUrl;
+    QByteArray body;
+    QHash<QString, QString> headers;
+    QVERIFY(SiteRuleSet::buildRequest(*rule, QUrl(QStringLiteral("https://www.example.com/song?id=42")),
+                                      &requestUrl, &body, &headers));
+    QCOMPARE(requestUrl.toString(),
+             QStringLiteral("https://api.example.com/play?id=42&fmt=json"));
+
+    // 接口响应里只有 JSON 路径能给出地址时，正则兜底不能抢先命中。
+    const QUrl media = SiteRuleSet::extractMedia(
+        *rule, QByteArrayLiteral("{\"data\":[{\"url\":\"https://cdn.example.com/a.mp3\"}]}"),
+        QUrl(QStringLiteral("https://www.example.com/song?id=42")));
+    QCOMPARE(media.toString(), QStringLiteral("https://cdn.example.com/a.mp3"));
+
+    // 站内相对接口按播放页站点补全；POST 请求体同样支持占位符。
+    const SiteRule *regexRule = rules.match(QUrl(QStringLiteral("https://regex.example.org/track/1")));
+    QVERIFY(regexRule != nullptr);
+    QVERIFY(SiteRuleSet::buildRequest(*regexRule,
+                                      QUrl(QStringLiteral("https://regex.example.org/track/1")),
+                                      &requestUrl, &body, &headers));
+    QCOMPARE(requestUrl.toString(), QStringLiteral("https://regex.example.org/api/player"));
+    QCOMPARE(QString::fromUtf8(body), QStringLiteral("{\"kw\":\"\"}"));
+    QVERIFY(regexRule->bodyIsJson);
+    QVERIFY(regexRule->allowAnyLink);
+
+    const QUrl stream = SiteRuleSet::extractMedia(
+        *regexRule, QByteArrayLiteral("{\"stream\":\"https://cdn.example.org/s.m3u8\"}"),
+        QUrl(QStringLiteral("https://regex.example.org/track/1")));
+    QCOMPARE(stream.toString(), QStringLiteral("https://cdn.example.org/s.m3u8"));
+
+    // 同 id 的用户规则覆盖内置规则，且不增加条数。
+    SiteRuleSet overridden;
+    QVERIFY(overridden.loadJson(json, true, &error));
+    const QByteArray overrideJson(R"json({"rules":[{ 
+        "id": "demo",
+        "name": "改过的站",
+        "hosts": ["*.example.com"],
+        "pathPattern": "^/song\\?id=(\\d+)",
+        "request": {"method": "GET", "url": "https://api2.example.com/play?id={1}"},
+        "extract": {"path": "data[0].url"}
+    }]})json");
+    QVERIFY(overridden.loadJson(overrideJson, false, &error));
+    QCOMPARE(overridden.size(), 2);
+    QCOMPARE(overridden.userCount(), 1);
+    QCOMPARE(overridden.builtinCount(), 1);
 }
 
 void CoreLogicTest::pageMediaExtractorReadsAudioPages()
@@ -6240,3 +6333,4 @@ void CoreLogicTest::updateCacheExposesLatestBackupForRollback()
 QTEST_GUILESS_MAIN(CoreLogicTest)
 
 #include "test_core_logic.moc"
+

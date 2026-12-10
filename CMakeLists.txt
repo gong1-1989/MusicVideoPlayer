@@ -88,6 +88,8 @@ qt_add_library(mvp_core STATIC
     src/net/HttpClient.cpp
     src/net/MediaPageResolver.h
     src/net/MediaPageResolver.cpp
+    src/net/SiteRuleSet.h
+    src/net/SiteRuleSet.cpp
     src/net/NetLimits.h
     src/net/SourceConfig.h
     src/net/SourceConfig.cpp
@@ -490,6 +492,13 @@ if(BUILD_TESTING)
         FILES ${MVP_THEME_QSS}
     )
 endif()
+
+# 站点级解析规则随程序分发，用户可在 Data/site-rules.json 覆盖同 id 规则
+qt_add_resources(MusicVideoPlayer "app_site_rules"
+    PREFIX "/"
+    BASE "resources"
+    FILES resources/site-rules.json
+)
 
 # 运行时窗口图标与启动页共用同一份 PNG，避免各处再画一个近似图标
 qt_add_resources(MusicVideoPlayer "app_icons"
