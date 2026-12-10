@@ -886,9 +886,11 @@ void MusicVisualWidget::drawSpectrum(QPainter &painter, const QRectF &rect)
     // 下排镜像点：压在各自基线下方、半径 0.55 倍、alpha 更低。
     // 单排点阵像一串珠子，多一排倒影后低频一冲就有“下面也有东西在动”。
     const qreal mirrorDrop = rect.height() * 0.011;
-    const qreal dotUnit = qMax(1.2, rect.height() * 0.0028);
-    // 点径直接跟音量：最大半径约 0.020h（529 高约 10.6px），比原来的 3.8 大好读。
-    const qreal dotAmp = rect.height() * 0.020;
+    const qreal dotUnit = qMax(1.2, rect.height() * 0.0022);
+    // 点径跟音量，但要留在“点与点分得开”的上限：46 点铺满 0.87w 时，
+    // 相邻点中心距约 0.019w；点径再大就首尾相粘、糊成一条粗光带（实机已验证偏挤）。
+    // 0.0105h 让最大半径约 6.7px（529 高），直径约为中心距的 2/3。
+    const qreal dotAmp = rect.height() * 0.0105;
     painter.setPen(Qt::NoPen);
     for (int i = 0; i < count; ++i) {
         const qreal frac = count > 1 ? qreal(i) / (count - 1) : 0.0;
@@ -915,15 +917,16 @@ void MusicVisualWidget::drawSpectrum(QPainter &painter, const QRectF &rect)
                                                        : qRound(52 + 60 * shown)));
         painter.drawEllipse(QPointF(x, mirrorY), radius * 0.55, radius * 0.55);
 
-        painter.setBrush(withAlpha(color, m_lightTheme ? qRound(20 + 30 * shown)
-                                                       : qRound(26 + 40 * shown)));
-        painter.drawEllipse(QPointF(x, dotY), radius * 1.7, radius * 1.7);
+        // 光晕收到 1.45 倍、alpha 再压一档：太厚的外扩会把相邻点的光晕叠成一片。
+        painter.setBrush(withAlpha(color, m_lightTheme ? qRound(16 + 26 * shown)
+                                                       : qRound(22 + 34 * shown)));
+        painter.drawEllipse(QPointF(x, dotY), radius * 1.45, radius * 1.45);
         painter.setBrush(withAlpha(color, m_lightTheme ? qRound(120 + 95 * shown)
                                                        : qRound(140 + 95 * shown)));
         painter.drawEllipse(QPointF(x, dotY), radius, radius);
 
         if (peak > shown + 0.02) {
-            const qreal ringRadius = (dotUnit + dotAmp * peak) * edgeScale + 2.0;
+            const qreal ringRadius = (dotUnit + dotAmp * peak) * edgeScale + 1.5;
             painter.setBrush(Qt::NoBrush);
             painter.setPen(QPen(withAlpha(color, m_lightTheme ? 95 : 130), 1.0));
             painter.drawEllipse(QPointF(x, dotY), ringRadius, ringRadius);
