@@ -2298,6 +2298,11 @@ void UiLogicTest::parserSettingsDialogKeepsParserConfiguration()
         wordRows += table->rowCount();
     }
     QVERIFY(wordRows >= 3);
+    // 曾经把窗口撑到 880 高，任务栏一压就只剩半张脸、底部按钮跑出屏幕：
+    // 这里卡住“最小高度必须小于常见 768 屏可用高度”。
+    QVERIFY2(dialog.minimumSizeHint().height() <= 700,
+             qPrintable(QStringLiteral("minHeight=") +
+                        QString::number(dialog.minimumSizeHint().height())));
 
     command->setText(QStringLiteral("my-parser.exe"));
     timeout->setValue(5000);

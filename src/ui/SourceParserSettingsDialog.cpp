@@ -12,6 +12,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
+#include <QGuiApplication>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
@@ -20,6 +21,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QScreen>
 #include <QSpinBox>
 #include <QStyle>
 #include <QTableWidget>
@@ -90,6 +92,16 @@ SourceParserSettingsDialog::SourceParserSettingsDialog(
 
     buildWordCards();
     refreshWordTables();
+
+    // 三张词典卡片 + 表单在 768 高的屏上放不下：窗口高度按可用桌面截断，
+    // 宁可让中间的词典区出滚动条，也不能把“取消/确定”顶到屏幕外面。
+    if (const QScreen *screen = QGuiApplication::primaryScreen()) {
+        const QRect available = screen->availableGeometry();
+        const int maxWidth = qMax(640, available.width() - 40);
+        const int maxHeight = qMax(480, available.height() - 60);
+        resize(qMin(width(), maxWidth), qMin(height(), maxHeight));
+        setMinimumSize(qMin(minimumWidth(), maxWidth), qMin(minimumHeight(), maxHeight));
+    }
 
     ThemeManager::instance().applyWindowChrome(this);
 }
@@ -164,7 +176,7 @@ void SourceParserSettingsDialog::buildWordCards()
         card->style()->polish(card);
 
         QVBoxLayout *cardLayout = new QVBoxLayout(card);
-        cardLayout->setContentsMargins(16, 12, 16, 12);
+        cardLayout->setContentsMargins(16, 10, 16, 10);
         cardLayout->setSpacing(6);
 
         QLabel *title = new QLabel(card);
@@ -198,7 +210,9 @@ void SourceParserSettingsDialog::buildWordCards()
         table->setWordWrap(false);
         table->verticalHeader()->setVisible(false);
         table->verticalHeader()->setDefaultSectionSize(24);
-        table->setMinimumHeight(96);
+        // 表格高度固定在 84–120：三张卡片加起来才放得进屏幕，多出来的词条靠表内滚动条翻。
+        table->setMinimumHeight(84);
+        table->setMaximumHeight(120);
         table->setContextMenuPolicy(Qt::CustomContextMenu);
         table->setToolTip(tr("在这个表上右键：添加、重命名、删除、启用/禁用。"));
         QHeaderView *header = table->horizontalHeader();
@@ -217,7 +231,9 @@ void SourceParserSettingsDialog::buildWordCards()
         cardLayout->addWidget(table, 1);
         m_wordTable[slot] = table;
 
-        ui->layout_wordCards->addWidget(card);
+        // 卡片按内容取高，不参与纵向拉伸：拉伸留给末尾的弹簧，否则窗口一高
+        // 三张表就会平摊全部空白，底部按钮被顶出屏幕。
+        ui->layout_wordCards->addWidget(card, 0);
     }
     ui->layout_wordCards->addStretch(1);
 }
