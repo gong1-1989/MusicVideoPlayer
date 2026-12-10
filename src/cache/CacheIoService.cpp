@@ -88,11 +88,11 @@ void CacheIoWorker::removeCaches(const QString &requestId, const QString &manage
         failed.append(QStringLiteral("歌词缓存"));
     if (!failed.isEmpty()) {
         MVP_LOG_WARNING(lcCacheIo) << "条目缓存多次重试仍未删除" << item.displayName()
-                                   << failed.join(QLatin1Char('、'));
+                                   << failed.join(QStringLiteral("、"));
     }
     emit removalFinished(requestId, failed.isEmpty(),
                          failed.isEmpty() ? QString()
-                                          : failed.join(QLatin1Char('、')) + QStringLiteral("未删除"));
+                                          : failed.join(QStringLiteral("、")) + QStringLiteral("未删除"));
 }
 
 /// @brief 在后台线程删除一组缓存正文路径（合并重复副本）。
