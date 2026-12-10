@@ -26,6 +26,7 @@
 #include <QStyle>
 #include <QTableWidget>
 #include <QTableWidgetItem>
+#include <QTimer>
 #include <QVBoxLayout>
 
 Q_LOGGING_CATEGORY(lcSourceParserSettings, "mvp.ui.sources")
@@ -217,8 +218,11 @@ void SourceParserSettingsDialog::buildWordCards()
                 [this, table, group = spec.group](const QPoint &pos) {
                     showWordMenu(table, group, pos);
                 });
-        connect(table, &QTableWidget::itemChanged, this,
-                &SourceParserSettingsDialog::onWordItemChanged);
+        // 用 cellClicked 而不是 itemChanged 接勾选：itemChanged 只反映“勾选态被改了”，
+        // 实机上点勾选框经常只选中该行、勾选态没动，于是点了没反应；按“格子被点”接，
+        // 两条路都能走到一次确定的启停。
+        connect(table, &QTableWidget::cellClicked, this,
+                &SourceParserSettingsDialog::onWordCellClicked);
 
         cardLayout->addWidget(table, 1);
         m_wordTable[slot] = table;
@@ -305,6 +309,10 @@ void SourceParserSettingsDialog::refreshWordTable(ProbeWords::Group group)
         qMax(84, headerHeight + rowsHeight + 2 * table->frameWidth() + 4));
 
     m_updatingWords = false;
+
+    // 卡片已经是固定高的表，撑不下时必须让滚动区知道“内容有多高”，否则
+    // 滚动区会把卡片压扁、表被卡片边框裁掉（实机就是这么露了半行）。
+    ui->words_container->setMinimumHeight(wordCardsNaturalHeight());
 }
 
 int SourceParserSettingsDialog::wordCardsNaturalHeight() const
@@ -437,13 +445,17 @@ int SourceParserSettingsDialog::indexOfKey(const QString &key) const
 
 void SourceParserSettingsDialog::addWord(ProbeWords::Group group, const QString &type)
 {
-    bool ok = false;
-    const QString text =
-        QInputDialog::getText(this, tr("添加词条"),
-                              tr("要加入“%1”的词：").arg(ProbeWords::groupTitle(group)),
-                              QLineEdit::Normal, QString(), &ok)
-            .trimmed();
-    if (!ok || text.isEmpty())
+    // 自己搭 QInputDialog 而不是用静态 getText：静态版本按钮走平台默认文案，
+    // 中文界面里会冒出英文 OK / Cancel。
+    QInputDialog dialog(this);
+    dialog.setWindowTitle(tr("添加词条"));
+    dialog.setLabelText(tr("要加入“%1”的词：").arg(ProbeWords::groupTitle(group)));
+    dialog.setOkButtonText(tr("确定"));
+    dialog.setCancelButtonText(tr("取消"));
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const QString text = dialog.textValue().trimmed();
+    if (text.isEmpty())
         return;
 
     ProbeWords::Entry entry;
@@ -481,12 +493,17 @@ void SourceParserSettingsDialog::renameWord(const QString &key)
     if (entry.builtin)
         return;
 
-    bool ok = false;
-    const QString text =
-        QInputDialog::getText(this, tr("重命名词条"), tr("新的词条内容："), QLineEdit::Normal,
-                              entry.text, &ok)
-            .trimmed();
-    if (!ok || text.isEmpty())
+    // 同 addWord：自己搭对话框，把按钮文案写成中文。
+    QInputDialog dialog(this);
+    dialog.setWindowTitle(tr("重命名词条"));
+    dialog.setLabelText(tr("新的词条内容："));
+    dialog.setTextValue(entry.text);
+    dialog.setOkButtonText(tr("确定"));
+    dialog.setCancelButtonText(tr("取消"));
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const QString text = dialog.textValue().trimmed();
+    if (text.isEmpty())
         return;
 
     ProbeWords::Entry candidate = entry;
@@ -538,19 +555,33 @@ void SourceParserSettingsDialog::toggleWord(const QString &key)
     refreshWordTable(m_words.at(index).group);
 }
 
-void SourceParserSettingsDialog::onWordItemChanged(QTableWidgetItem *item)
+void SourceParserSettingsDialog::onWordCellClicked(int row, int column)
 {
-    if (m_updatingWords || item == nullptr || item->column() != 0)
+    if (m_updatingWords || column != 0)
         return;
-    QTableWidget *table = item->tableWidget();
+    QTableWidget *table = qobject_cast<QTableWidget *>(sender());
     if (table == nullptr)
         return;
-    const QTableWidgetItem *textItem = table->item(item->row(), kColumnText);
-    if (textItem == nullptr)
+    const QTableWidgetItem *textItem = table->item(row, kColumnText);
+    const QTableWidgetItem *checkItem = table->item(row, 0);
+    if (textItem == nullptr || checkItem == nullptr)
         return;
     const int index = indexOfKey(textItem->data(Qt::UserRole).toString());
-    if (index >= 0)
-        m_words[index].enabled = item->checkState() == Qt::Checked;
+    if (index < 0)
+        return;
+
+    // 点下去以后勾选态有两种可能：Qt 已经自己翻了一次（按新状态采纳），
+    // 或者压根没翻（那就当成一次点击自己翻），两种都只会得到一次启停。
+    const bool checkState = checkItem->checkState() == Qt::Checked;
+    const bool nowEnabled = checkState != m_words.at(index).enabled ? checkState
+                                                                    : !m_words.at(index).enabled;
+    const ProbeWords::Group group = m_words.at(index).group;
+    m_words[index].enabled = nowEnabled;
+    MVP_LOG_INFO(lcSourceParserSettings) << (nowEnabled ? "启用" : "停用")
+                                         << "探测词" << m_words.at(index).text;
+
+    // 不能在表格自己的点击信号里重建它的行，延到本轮事件派发结束后再重画。
+    QTimer::singleShot(0, this, [this, group]() { refreshWordTable(group); });
 }
 
 bool SourceParserSettingsDialog::saveWords()

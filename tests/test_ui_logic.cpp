@@ -2310,6 +2310,21 @@ void UiLogicTest::parserSettingsDialogKeepsParserConfiguration()
     QVERIFY(dialogScreen != nullptr);
     QVERIFY(dialog.height() <= dialogScreen->availableGeometry().height());
 
+    // 点“启用”列必须真能停用：实机上点勾选框只选中了行、勾选态没翻，用户以为坏了，
+    // 现在这条路走 cellClicked，勾没翻也要算一次启停，并且卡片标题的“启用 N”要跟着变。
+    QTableWidget *firstTable = wordTables.first();
+    QLabel *firstTitle = firstTable->parentWidget()->findChild<QLabel *>(
+        QStringLiteral("label_sectionTitle"));
+    QVERIFY(firstTitle != nullptr);
+    QVERIFY2(firstTitle->text().contains(QStringLiteral("启用 2")), qPrintable(firstTitle->text()));
+    // 不依赖窗口几何：直接发 cellClicked（等价于点中第 0 列“启用”格）。
+    QMetaObject::invokeMethod(firstTable, "cellClicked", Qt::DirectConnection, Q_ARG(int, 0),
+                              Q_ARG(int, 0));
+    QCoreApplication::processEvents();
+    QCoreApplication::processEvents();
+    QVERIFY2(firstTitle->text().contains(QStringLiteral("启用 1")),
+             qPrintable(firstTitle->text()));
+
     command->setText(QStringLiteral("my-parser.exe"));
     timeout->setValue(5000);
     const SourceParserSettings saved = dialog.parserSettings();

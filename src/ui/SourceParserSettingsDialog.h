@@ -41,7 +41,8 @@ protected:
 
 private slots:
     void browseCommand();
-    void onWordItemChanged(QTableWidgetItem *item);
+    /// 点“启用”列：同一处收口原生勾选与“只选中不翻转”两种情况，并刷新卡片计数。
+    void onWordCellClicked(int row, int column);
 
 private:
     void buildWordCards();
