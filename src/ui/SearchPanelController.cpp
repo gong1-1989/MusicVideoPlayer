@@ -1122,7 +1122,12 @@ void SearchPanelController::handleWebPageLink(const QUrl &url)
             }
 
             MediaItem item;
-            item.type = MediaType::Video;
+            // 粘贴进来的播放页也可能是音乐站：按解析出的后缀分类型，否则音频
+            // 条目会被记成影视，品质栏和音乐/影视分组都会错位。
+            item.type = MediaExtensions::isAudioSuffix(
+                            MediaExtensions::suffixFromUrl(mediaUrl))
+                            ? MediaType::Music
+                            : MediaType::Video;
             item.title = pageTitle(html);
             if (item.title.isEmpty())
                 item.title = directMediaTitle(mediaUrl);

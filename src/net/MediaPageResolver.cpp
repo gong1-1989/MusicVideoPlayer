@@ -11,6 +11,7 @@
 #include <QDateTime>
 #include <QLoggingCategory>
 #include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QPointer>
 #include <QRegularExpression>
 #include <QStringList>
@@ -64,6 +65,17 @@ bool MediaPageResolver::isPlaybackPage(const QUrl &url)
             return true;
     }
 
+    // 音乐站的播放页没有 /play/ 这类影视路径，通常是 /song/、/music/、
+    // /track/、/listen/。不认这些路径，整页 HTML 会被当成音频地址交给播放器。
+    static const QStringList musicMarkers = {
+        QStringLiteral("/song/"), QStringLiteral("/music/"), QStringLiteral("/track/"),
+        QStringLiteral("/audio/"), QStringLiteral("/listen/"), QStringLiteral("/sound/"),
+    };
+    for (const QString &marker : musicMarkers) {
+        if (route.contains(marker))
+            return true;
+    }
+
     const QString suffix = MediaExtensions::suffixFromUrl(url);
     if (suffix == QLatin1String("html") || suffix == QLatin1String("htm")
         || suffix == QLatin1String("php") || suffix == QLatin1String("asp")
@@ -80,7 +92,11 @@ bool MediaPageResolver::isPlaybackPage(const QUrl &url)
 
 bool MediaPageResolver::needsResolution(const MediaItem &item)
 {
-    return item.isValid() && item.type == MediaType::Video && isPlaybackPage(item.url);
+    // 音乐条目也是同样的处境：搜索/粘贴拿到的往往是一个能听歌的 HTML 页面，
+    // 只放影视条目去解析，音乐页就被当成直链交给播放器，直接播不出来。
+    return item.isValid()
+           && (item.type == MediaType::Video || item.type == MediaType::Music)
+           && isPlaybackPage(item.url);
 }
 
 bool MediaPageResolver::cachedMediaUrl(const QUrl &pageUrl, QUrl *mediaUrl) const
@@ -206,6 +222,29 @@ void MediaPageResolver::finishResolve(QNetworkReply *reply, const MediaItem &ori
     const QUrl finalUrl = reply->url().isValid() ? reply->url() : pageUrl;
     if (exceeded) {
         fail(tr("播放页内容过大，未继续解析"));
+        return;
+    }
+
+    const QString contentType =
+        reply->header(QNetworkRequest::ContentTypeHeader).toString().toLower();
+    // 有些“播放页”其实是无后缀的音频/视频接口（音乐 CDN 常见 /music/12345）。
+    // 响应头已经是媒体类型、正文也不是 HTML 时，页面地址本身就是直链，直接
+    // 放行，免得白解析一次并误报“没有找到 m3u8/MP4”。
+    const bool htmlBody = contentType.contains(QLatin1String("html"))
+                          || body.trimmed().startsWith('<');
+    const bool mediaBody = contentType.startsWith(QLatin1String("audio/"))
+                           || contentType.startsWith(QLatin1String("video/"))
+                           || contentType.contains(QLatin1String("mpegurl"));
+    if (!htmlBody && mediaBody) {
+        rememberResolution(pageUrl, finalUrl);
+        MediaItem resolved = original;
+        resolved.url = finalUrl;
+        resolved.alternateUrls.removeAll(pageUrl.toString());
+        resolved.alternateUrls.removeAll(finalUrl.toString());
+        MVP_LOG_INFO(lcPageResolver) << "播放页本身就是媒体流"
+                               << HttpClient::redactUrl(pageUrl);
+        if (callback)
+            callback(resolved, QString());
         return;
     }
 

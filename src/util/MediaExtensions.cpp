@@ -85,10 +85,11 @@ bool isDirectLinkSuffix(const QString &suffix)
     static const QSet<QString> suffixes = {
         QStringLiteral("mp3"),  QStringLiteral("m4a"), QStringLiteral("aac"),
         QStringLiteral("flac"), QStringLiteral("wav"), QStringLiteral("ogg"),
-        QStringLiteral("opus"), QStringLiteral("mp4"), QStringLiteral("m4v"),
+        QStringLiteral("opus"), QStringLiteral("oga"),  QStringLiteral("wma"),
+        QStringLiteral("ape"),  QStringLiteral("mp4"),  QStringLiteral("m4v"),
         QStringLiteral("mov"),  QStringLiteral("webm"), QStringLiteral("mkv"),
-        QStringLiteral("flv"),  QStringLiteral("ts"),  QStringLiteral("m3u8"),
-        QStringLiteral("mpd"),  QStringLiteral("rm"),  QStringLiteral("rmvb"),
+        QStringLiteral("flv"),  QStringLiteral("ts"),   QStringLiteral("m3u8"),
+        QStringLiteral("mpd"),  QStringLiteral("rm"),   QStringLiteral("rmvb"),
     };
     return contains(suffixes, suffix);
 }

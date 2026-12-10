@@ -1064,6 +1064,7 @@ private slots:
     void htmlTextPoliciesPreserveSiteDifferences();
     void pageMediaExtractorReadsPlayerConfig();
     void pageMediaExtractorScansAllCandidates();
+    void pageMediaExtractorReadsAudioPages();
     void mediaExtensionsKeepCategorySets();
     void downloadJobUnknownStatusIsNotPaused();
     void playlistSnifferRecognizesBody();
@@ -3306,6 +3307,44 @@ void CoreLogicTest::pageMediaExtractorReadsPlayerConfig()
     QVERIFY(MediaPageResolver::needsResolution(video));
     video.url = QUrl(QStringLiteral("https://site.example/hls/index.m3u8"));
     QVERIFY(!MediaPageResolver::needsResolution(video));
+}
+
+void CoreLogicTest::pageMediaExtractorReadsAudioPages()
+{
+    // 音乐站的播放页只给音频地址：<audio>、og:audio 和播放器配置里的 mp3/m4a
+    // 以前全落在后缀白名单外，整页都会被判成“没有找到播放地址”。
+    const QUrl page(QStringLiteral("https://site.example/song/123"));
+    QCOMPARE(PageMediaExtractor::extractMediaUrl(
+                 QStringLiteral("<audio src=\"https://cdn.example.com/a/song.mp3\""
+                                " preload=\"none\"></audio>"),
+                 page).toString(),
+             QStringLiteral("https://cdn.example.com/a/song.mp3"));
+    QCOMPARE(PageMediaExtractor::extractMediaUrl(
+                 QStringLiteral("<meta property=\"og:audio\""
+                                " content=\"https://cdn.example.com/b/track.m4a\">"),
+                 page).toString(),
+             QStringLiteral("https://cdn.example.com/b/track.m4a"));
+    QCOMPARE(PageMediaExtractor::extractMediaUrl(
+                 QStringLiteral("<script>var conf = {\"playUrl\":"
+                                "\"https:\\/\\/cdn.example.com\\/c.flac?x=1\"}</script>"),
+                 page).toString(),
+             QStringLiteral("https://cdn.example.com/c.flac?x=1"));
+    // 整条直链被当作参数值并 percent 编码时，先还原再请求。
+    QCOMPARE(PageMediaExtractor::extractMediaUrl(
+                 QStringLiteral("<a href=\"/go?url=https%3A%2F%2Fcdn.example.com%2Fd.ogg\">"
+                                "播放</a>"),
+                 page).toString(),
+             QStringLiteral("https://cdn.example.com/d.ogg"));
+
+    // 音乐条目同样可能是网页播放页，只放影视条目就会绕过解析。
+    MediaItem song;
+    song.type = MediaType::Music;
+    song.url = page;
+    QVERIFY(MediaPageResolver::needsResolution(song));
+    QVERIFY(MediaPageResolver::isPlaybackPage(page));
+    // 无媒体后缀、路径也不像播放页的接口地址仍不进解析流程。
+    QVERIFY(!MediaPageResolver::isPlaybackPage(
+        QUrl(QStringLiteral("https://site.example/api/track?id=1&fmt=mp3"))));
 }
 
 void CoreLogicTest::pageMediaExtractorScansAllCandidates()

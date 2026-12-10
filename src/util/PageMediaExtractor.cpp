@@ -17,6 +17,16 @@ QString decodeCandidate(const QString &raw)
     candidate.replace(QStringLiteral("\\/"), QStringLiteral("/"));
     candidate.replace(QStringLiteral("\\u0026"), QStringLiteral("&"));
     candidate.replace(QStringLiteral("\\x26"), QStringLiteral("&"));
+    // 有些站把整条直链塞进 url= 参数并整段 percent 编码（`url=https%3A%2F%2F...`）。
+    // 只在这种“编码过的协议头”出现时还原，并从 http 处截断，避免把路径里
+    // 正常的 %2F 也解成斜杠、或把 /go?url= 这类跳板前缀当成地址的一部分。
+    if (candidate.contains(QLatin1String("%3A%2F%2F"), Qt::CaseInsensitive)) {
+        const QString decoded = QUrl::fromPercentEncoding(candidate.toUtf8());
+        const int httpAt = decoded.indexOf(QLatin1String("http"), 0,
+                                          Qt::CaseInsensitive);
+        if (httpAt >= 0)
+            candidate = decoded.mid(httpAt);
+    }
     return candidate.trimmed();
 }
 
@@ -29,25 +39,34 @@ QUrl PageMediaExtractor::extractMediaUrl(const QString &html, const QUrl &base)
 
     // 只在地址里找带媒体后缀的字符串；页面里还有大量普通 http 链接，
     // 不能把导航栏、广告位或封面图当成播放源。
-    static const QStringList patterns = {
-        // OpenGraph 视频声明。
-        QStringLiteral("property=[\"']og:video(?::url)?[\"'][^>]*content=[\"']([^\"']+)[\"']"),
-        QStringLiteral("content=[\"']([^\"']+)[\"'][^>]*property=[\"']og:video(?::url)?[\"']"),
-        // 原生 video/source 标签。
-        QStringLiteral("<video[^>]+src=[\"']([^\"']+)[\"']"),
-        QStringLiteral("<source[^>]+src=[\"']([^\"']+)[\"']"),
+    // 音频后缀必须和视频后缀写在同一张表里：音乐站的 <audio>、og:audio 和
+    // 播放器配置给的都是 mp3/m4a/flac 一类地址，缺了音频后缀一个都抓不到。
+    static const QStringList patterns = [] {
+        const QString suffix = QStringLiteral(
+            "m3u8|mpd|mp3|m4a|aac|flac|wav|ogg|oga|opus|wma|ape"
+            "|mp4|m4v|mov|flv|webm|mkv|ts");
+        QStringList list;
+        // OpenGraph 视频/音频声明。
+        list << QStringLiteral(
+            "property=[\"']og:(?:video|audio)(?::url|:secure_url)?[\"'][^>]*content=[\"']([^\"']+)[\"']");
+        list << QStringLiteral(
+            "content=[\"']([^\"']+)[\"'][^>]*property=[\"']og:(?:video|audio)(?::url|:secure_url)?[\"']");
+        // 原生 video/audio/source 标签。
+        list << QStringLiteral("<(?:video|audio)[^>]+src=[\"']([^\"']+)[\"']");
+        list << QStringLiteral("<source[^>]+src=[\"']([^\"']+)[\"']");
         // DPlayer 一类播放器常写成 const vid = '...m3u8'。
-        QStringLiteral("(?:const|let|var)\\s+[\\w$]+\\s*=\\s*[\"']"
-                       "([^\"']+\\.(?:m3u8|mp4|flv|webm|mpd|ts|mkv|mov|m4v)[^\"']*)[\"']"),
-        // 播放器配置对象：url: '...' / "playUrl": "..."。
-        QStringLiteral("[\"']?(?:playUrl|videoUrl|url|src|file|source|stream|vid)[\"']?"
-                       "\\s*[:=]\\s*[\"']"
-                       "([^\"']+\\.(?:m3u8|mp4|flv|webm|mpd|ts|mkv|mov|m4v)[^\"']*)[\"']"),
+        list << QStringLiteral("(?:const|let|var)\\s+[\\w$]+\\s*=\\s*[\"']"
+                               "([^\"']+\\.(?:%1)[^\"']*)[\"']").arg(suffix);
+        // 播放器配置对象：url: '...' / "playUrl": "..." / "audioUrl": "..."。
+        list << QStringLiteral("[\"']?(?:playUrl|audioUrl|musicUrl|songUrl|videoUrl"
+                               "|url|src|file|source|stream|vid|song|track|media)"
+                               "[\"']?\\s*[:=]\\s*[\"']([^\"']+\\.(?:%1)[^\"']*)[\"']").arg(suffix);
         // 兜底：任何带媒体后缀的绝对地址。
-        QStringLiteral("[\"']((?:https?:)?//[^\"']+\\.(?:m3u8|mp4|flv|webm|mpd|ts|mkv|mov|m4v)[^\"']*)[\"']"),
+        list << QStringLiteral("[\"']((?:https?:)?//[^\"']+\\.(?:%1)[^\"']*)[\"']").arg(suffix);
         // 兜底：站内相对地址。
-        QStringLiteral("[\"']([^\"']+\\.(?:m3u8|mp4|flv|webm|mpd|ts|mkv|mov|m4v)[^\"']*)[\"']"),
-    };
+        list << QStringLiteral("[\"']([^\"']+\\.(?:%1)[^\"']*)[\"']").arg(suffix);
+        return list;
+    }();
 
     for (const QString &pattern : patterns) {
         const QRegularExpression re(pattern, QRegularExpression::CaseInsensitiveOption);
