@@ -1047,8 +1047,10 @@ void removeInstalledPackage(const std::wstring &package, const std::wstring &upd
 }
 
 /// 备份目录按名称（版本-时间戳）排序，只保留最新 keep 份；
-/// 安装成功时 keep=0，直接清掉全部回退备份，避免旧版本副本长期堆积。
-/// 更新失败时 rollback 先使用本次备份，再返回，因此清理不影响失败回滚。
+/// 安装成功时 keep=1：保留本次刚生成的、也就是「被替换的上一版本」备份，
+/// 用户更新完成后仍能回退到前一版本；更早的备份照旧清掉，避免每次更新都
+/// 多留一份 250MB 级的旧副本。更新失败时 rollback 先使用本次备份再返回，
+/// 因此这里的裁剪不影响失败回滚。
 void pruneBackups(const std::wstring &updateDir, size_t keep)
 {
     const std::wstring backupRoot = pathJoin(updateDir, L"backup");
@@ -1071,6 +1073,8 @@ void pruneBackups(const std::wstring &updateDir, size_t keep)
         if (removeError)
             logLine(L"删除旧备份失败：" + names[i]);
     }
+    if (keep > 0 && !names.empty())
+        logLine(L"保留回退备份：" + names.front());
 }
 
 bool runUpdate(const Job &job, std::wstring *error)
@@ -1195,10 +1199,11 @@ bool runUpdate(const Job &job, std::wstring *error)
         return false;
     }
     fs::remove_all(fs::path(staging), ec);
-    // 安装成功后不再需要下载包，也不再保留回退备份；失败回滚已在前面处理。
-    // 这里失败不影响更新结果，只写日志，避免 100 MB 级包和备份越积越多。
+    // 安装成功后不再保留下载包；回退备份只留最新一份，也就是刚被替换的
+    // 上一版本，保证更新完成后还能回退，同时不让旧副本长期堆积。
+    // 这里失败不影响更新结果，只写日志。
     removeInstalledPackage(job.package, updateDir);
-    pruneBackups(updateDir, 0);
+    pruneBackups(updateDir, 1);
     DeleteFileW(pathJoin(updateDir, L"job.txt").c_str());
     logLine(L"更新安装完成：" + job.version);
     reportProgress(L"更新完成", 100);

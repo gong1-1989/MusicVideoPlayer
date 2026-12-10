@@ -217,7 +217,7 @@ void UpdateSettingsWidget::buildUi()
     cacheLayout->addWidget(m_cacheInfo);
 
     auto *cacheHint = new QLabel(
-        tr("安装成功后会删除本次下载包和全部回退备份；"
+        tr("安装成功后会删除本次下载包，只保留上一版本的回退备份；"
            "旧版本包和残留 .part 会在启动时自动清理。"));
     cacheHint->setObjectName(QStringLiteral("label_hint"));
     cacheHint->setWordWrap(true);
