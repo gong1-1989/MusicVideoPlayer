@@ -2284,13 +2284,14 @@ void UiLogicTest::parserSettingsDialogKeepsParserConfiguration()
     QCOMPARE(timeout->value(), input.timeoutMs);
 
     // 探测词典改成“一张词典一张卡片、右键管理”，协议说明卡已经删除：
-    // 这里锁住“三张表都在、都能右键、协议卡不在”这三个可回归的点。
+    // 这里锁住“五张表都在、都能右键、协议卡不在”这三个可回归的点。
     QVERIFY(dialog.findChild<QLabel *>(QStringLiteral("label_details")) == nullptr);
     QVERIFY(dialog.findChild<QWidget *>(QStringLiteral("card_protocol")) == nullptr);
     QWidget *wordsContainer = dialog.findChild<QWidget *>(QStringLiteral("words_container"));
     QVERIFY(wordsContainer != nullptr);
     const QList<QTableWidget *> wordTables = wordsContainer->findChildren<QTableWidget *>();
-    QCOMPARE(wordTables.size(), 3);
+    // 音乐侧三张（试搜关联词/音乐站特征词/搜索参数名）+ 影视侧两张（影视站特征词/影视路径特征词）。
+    QCOMPARE(wordTables.size(), 5);
     int wordRows = 0;
     for (QTableWidget *table : wordTables) {
         QCOMPARE(table->contextMenuPolicy(), Qt::CustomContextMenu);

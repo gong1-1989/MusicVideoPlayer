@@ -20,11 +20,12 @@ class SourceParserSettingsDialog;
 }
 QT_END_NAMESPACE
 
-/// 外部解析器配置窗口：命令、参数模板、单站点超时，以及三张探测词典卡片。
+/// 外部解析器配置窗口：命令、参数模板、单站点超时，以及五张探测词典卡片。
 ///
-/// 探测词典（试搜关联词 / 音乐站特征词 / 搜索参数名）以前写死在 SourceProbe 里，
-/// 这里改成每张词典一张卡片：内置词只读，只能右键启用/禁用；自定义词可右键
-/// 添加、重命名、删除，落在 Data/probe-words.json，点“确定”即写入并立即生效。
+/// 探测词典以前写死在 SourceProbe 里（试搜关联词 / 音乐站特征词 / 搜索参数名 /
+/// 影视站特征词 / 影视路径特征词），这里改成每张词典一张卡片：内置词只读，
+/// 只能右键启用/禁用；自定义词可右键添加、重命名、删除，落在 Data/probe-words.json，
+/// 点“确定”即写入并立即生效。
 class SourceParserSettingsDialog : public QDialog
 {
     Q_OBJECT
@@ -63,9 +64,11 @@ private:
     QVector<ProbeWords::Entry> m_words;
     /// 刷新表格期间要挡住 itemChanged，否则程序回填的勾选状态会被当成用户操作。
     bool m_updatingWords = false;
-    /// 按 ProbeWords::Group 的枚举值索引：Keyword=0、HomeWord=1、KeywordField=2。
-    QTableWidget *m_wordTable[3] = {nullptr, nullptr, nullptr};
-    QLabel *m_wordTitle[3] = {nullptr, nullptr, nullptr};
+    /// 按 ProbeWords::Group 的枚举值索引：Keyword=0、HomeWord=1、KeywordField=2、
+    /// VideoHomeWord=3、VideoPathWord=4。数组按枚举最大值取，增删词典时同步。
+    static constexpr int kWordGroupCount = 5;
+    QTableWidget *m_wordTable[kWordGroupCount] = {};
+    QLabel *m_wordTitle[kWordGroupCount] = {};
     /// 首次打开按内容定尺寸；之后增删词只允许把窗口撑大，不抢用户手动拉过的尺寸。
     bool m_sizeAdjusted = false;
 };

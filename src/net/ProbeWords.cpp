@@ -27,6 +27,11 @@ const char *const kUserFileName = "probe-words.json";
 QVector<ProbeWords::Entry> g_entries;
 bool g_loaded = false;
 
+/// 内置路径表：只读，不参与用户层合并（路径模板不是“词”，也不该逐个启用/禁用）。
+QStringList g_videoPaths;
+QStringList g_musicPaths;
+QStringList g_musicGuesses;
+
 void normalize(ProbeWords::Entry *entry)
 {
     entry->text = entry->text.trimmed();
@@ -79,6 +84,14 @@ QVector<ProbeWords::Entry> fallbackBuiltin()
                                 QStringLiteral("query")};
     for (const QString &field : fields)
         append(Group::KeywordField, field, QStringLiteral("any"));
+    const QStringList vhome = {QStringLiteral("maccms"), QStringLiteral("苹果cms"),
+                               QStringLiteral("苹果 cms"), QStringLiteral("mac cms")};
+    for (const QString &word : vhome)
+        append(Group::VideoHomeWord, word, QStringLiteral("any"));
+    const QStringList vpath = {QStringLiteral("/index.php/vod/"), QStringLiteral("vodsearch"),
+                               QStringLiteral("voddetail"), QStringLiteral("ajax/suggest")};
+    for (const QString &word : vpath)
+        append(Group::VideoPathWord, word, QStringLiteral("any"));
     return out;
 }
 
@@ -111,7 +124,58 @@ QVector<ProbeWords::Entry> parseBuiltin(const QJsonObject &root)
     readWords(root, "validateKeywords", ProbeWords::Group::Keyword, &out);
     readWords(root, "musicHomeWords", ProbeWords::Group::HomeWord, &out);
     readWords(root, "keywordFields", ProbeWords::Group::KeywordField, &out);
+    readWords(root, "videoHomeWords", ProbeWords::Group::VideoHomeWord, &out);
+    readWords(root, "videoPathWords", ProbeWords::Group::VideoPathWord, &out);
     return out;
+}
+
+/// 读一组路径模板：纯字符串数组，空串丢掉。这些模板只来自内置层。
+QStringList readPaths(const QJsonObject &root, const char *name)
+{
+    QStringList out;
+    for (const QJsonValue &value : root.value(QLatin1String(name)).toArray()) {
+        const QString text = value.toString().trimmed();
+        if (!text.isEmpty())
+            out.append(text);
+    }
+    return out;
+}
+
+/// 内置路径表缺失时的兜底：只保住“有东西可试”，条数与发布版保持一致。
+void fallbackPaths(QStringList *video, QStringList *music, QStringList *guesses)
+{
+    *video = {QStringLiteral("/api.php/provide/vod/?ac=detail&wd={keyword}"),
+              QStringLiteral("/api.php/provide/vod/?ac=videolist&wd={keyword}"),
+              QStringLiteral("/api.php/provide/vod/?ac=list&wd={keyword}"),
+              QStringLiteral("/api.php/provide/vod/at/json/?ac=detail&wd={keyword}"),
+              QStringLiteral("/index.php/ajax/data?mid=1&wd={keyword}&limit={limit}"),
+              QStringLiteral("/inc/api.php?ac=detail&wd={keyword}"),
+              QStringLiteral("/inc/api_mac10.php?ac=detail&wd={keyword}"),
+              QStringLiteral("/inc/api_mac_m3u8.php?ac=detail&wd={keyword}"),
+              QStringLiteral("/api.php/provide/vod?ac=detail&wd={keyword}"),
+              QStringLiteral("/api.php/provide/vod/?wd={keyword}")};
+    *music = {QStringLiteral("/search?term={keyword}&media=music&limit={limit}"),
+              QStringLiteral("/rest/search3?query={keyword}&songCount={limit}&f=json"),
+              QStringLiteral("/rest/search2?query={keyword}&songCount={limit}&f=json"),
+              QStringLiteral("/rest/search?query={keyword}&songCount={limit}&f=json"),
+              QStringLiteral("/api/v1/tracks/?q={keyword}&page_size={limit}"),
+              QStringLiteral("/v1/tracks/search?query={keyword}&app_name=MVP&limit={limit}"),
+              QStringLiteral("/api/query?f=json&search={keyword}&limit={limit}"),
+              QStringLiteral("/Items?searchTerm={keyword}&IncludeItemTypes=Audio&Limit={limit}"),
+              QStringLiteral("/api/search?q={keyword}&limit={limit}"),
+              QStringLiteral("/search?q={keyword}&limit={limit}"),
+              QStringLiteral("/ajax/search?keyword={keyword}&limit={limit}")};
+    *guesses = {QStringLiteral("/search.php?keyword={keyword}"),
+                QStringLiteral("/search.php?searchword={keyword}"),
+                QStringLiteral("/search.php?wd={keyword}"),
+                QStringLiteral("/search.php?kw={keyword}"),
+                QStringLiteral("/search.php?q={keyword}"),
+                QStringLiteral("/so.php?wd={keyword}"),
+                QStringLiteral("/search?wd={keyword}"),
+                QStringLiteral("/search?keyword={keyword}"),
+                QStringLiteral("/search?key={keyword}"),
+                QStringLiteral("/search/{keyword}.html"),
+                QStringLiteral("/so/{keyword}.html")};
 }
 
 /// 用户层词条的 key 集合，用于把内置词标成禁用，以及防止重复添加。
@@ -176,6 +240,10 @@ QString ProbeWords::groupId(Group group)
         return QStringLiteral("homeWord");
     case Group::KeywordField:
         return QStringLiteral("keywordField");
+    case Group::VideoHomeWord:
+        return QStringLiteral("videoHomeWord");
+    case Group::VideoPathWord:
+        return QStringLiteral("videoPathWord");
     case Group::Keyword:
     default:
         return QStringLiteral("keyword");
@@ -189,6 +257,10 @@ QString ProbeWords::groupTitle(Group group)
         return QCoreApplication::translate("ProbeWords", "音乐站特征词");
     case Group::KeywordField:
         return QCoreApplication::translate("ProbeWords", "搜索参数名");
+    case Group::VideoHomeWord:
+        return QCoreApplication::translate("ProbeWords", "影视站特征词");
+    case Group::VideoPathWord:
+        return QCoreApplication::translate("ProbeWords", "影视路径特征词");
     case Group::Keyword:
     default:
         return QCoreApplication::translate("ProbeWords", "试搜关联词");
@@ -210,6 +282,14 @@ bool ProbeWords::groupFromId(const QString &id, Group *group)
         *group = Group::KeywordField;
         return true;
     }
+    if (key == QLatin1String("videoHomeWord")) {
+        *group = Group::VideoHomeWord;
+        return true;
+    }
+    if (key == QLatin1String("videoPathWord")) {
+        *group = Group::VideoPathWord;
+        return true;
+    }
     return false;
 }
 
@@ -221,12 +301,14 @@ QString ProbeWords::Entry::key() const
 bool ProbeWords::reload(QString *error)
 {
     QVector<Entry> builtin;
+    QJsonObject root;
     QFile resource(QString::fromLatin1(kBuiltinResource));
     if (resource.open(QIODevice::ReadOnly)) {
         const QJsonDocument document = QJsonDocument::fromJson(resource.readAll());
         resource.close();
         if (document.isObject()) {
-            builtin = parseBuiltin(document.object());
+            root = document.object();
+            builtin = parseBuiltin(root);
         } else {
             MVP_LOG_WARNING(lcProbeWords) << "内置探测词典不是有效 JSON，改用代码兜底词表";
         }
@@ -235,6 +317,22 @@ bool ProbeWords::reload(QString *error)
     }
     if (builtin.isEmpty())
         builtin = fallbackBuiltin();
+
+    g_videoPaths = readPaths(root, "videoPaths");
+    g_musicPaths = readPaths(root, "musicPaths");
+    g_musicGuesses = readPaths(root, "musicSearchGuesses");
+    if (g_videoPaths.isEmpty() || g_musicPaths.isEmpty() || g_musicGuesses.isEmpty()) {
+        QStringList video;
+        QStringList music;
+        QStringList guesses;
+        fallbackPaths(&video, &music, &guesses);
+        if (g_videoPaths.isEmpty())
+            g_videoPaths = video;
+        if (g_musicPaths.isEmpty())
+            g_musicPaths = music;
+        if (g_musicGuesses.isEmpty())
+            g_musicGuesses = guesses;
+    }
 
     UserLayer user;
     QFile file(StoragePaths::dataFile(QString::fromLatin1(kUserFileName)));
@@ -262,7 +360,10 @@ bool ProbeWords::reload(QString *error)
     g_entries = merge(builtin, user);
     g_loaded = true;
     MVP_LOG_INFO(lcProbeWords) << "探测词典已加载，内置" << builtin.size() << "条，用户"
-                               << user.words.size() << "条，合计" << g_entries.size() << "条";
+                               << user.words.size() << "条，合计" << g_entries.size() << "条；"
+                               << "路径模板：影视" << g_videoPaths.size() << "条、音乐"
+                               << g_musicPaths.size() << "条、兜底猜测" << g_musicGuesses.size()
+                               << "条";
     return true;
 }
 
@@ -306,6 +407,47 @@ QStringList ProbeWords::keywordFields()
             out.append(entry.text);
     }
     return out;
+}
+
+QStringList ProbeWords::videoHomeWords()
+{
+    QStringList out;
+    for (const Entry &entry : entries()) {
+        if (entry.enabled && entry.group == Group::VideoHomeWord)
+            out.append(entry.text);
+    }
+    return out;
+}
+
+QStringList ProbeWords::videoPathWords()
+{
+    QStringList out;
+    for (const Entry &entry : entries()) {
+        if (entry.enabled && entry.group == Group::VideoPathWord)
+            out.append(entry.text);
+    }
+    return out;
+}
+
+QStringList ProbeWords::videoPaths()
+{
+    if (!g_loaded)
+        reload();
+    return g_videoPaths;
+}
+
+QStringList ProbeWords::musicPaths()
+{
+    if (!g_loaded)
+        reload();
+    return g_musicPaths;
+}
+
+QStringList ProbeWords::musicSearchGuesses()
+{
+    if (!g_loaded)
+        reload();
+    return g_musicGuesses;
 }
 
 bool ProbeWords::saveUserConfig(const QVector<Entry> &all, QString *error)

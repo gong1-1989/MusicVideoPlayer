@@ -3283,7 +3283,7 @@ void CoreLogicTest::htmlEncodingDecodesGbFamily()
 
 void CoreLogicTest::probeWordsMergeBuiltinAndUserLayer()
 {
-    // 内置层在 qrc 里：三张词表都要读得到，且内置词默认启用。
+    // 内置层在 qrc 里：五张词表都要读得到，且内置词默认启用。
     QString error;
     QVERIFY(ProbeWords::reload(&error));
     QVERIFY2(error.isEmpty(), qPrintable(error));
@@ -3291,6 +3291,16 @@ void CoreLogicTest::probeWordsMergeBuiltinAndUserLayer()
     QVERIFY(ProbeWords::musicValidationKeywords().contains(QStringLiteral("love")));
     QVERIFY(ProbeWords::homeWords().contains(QStringLiteral("mp3")));
     QVERIFY(ProbeWords::keywordFields().contains(QStringLiteral("wd")));
+    // 影视侧两组词与外置路径表：影视 10 条接口模板、音乐 11 条、兜底猜测 11 条。
+    QVERIFY(ProbeWords::videoHomeWords().contains(QStringLiteral("maccms")));
+    QVERIFY(ProbeWords::videoPathWords().contains(QStringLiteral("vodsearch")));
+    QCOMPARE(ProbeWords::videoPaths().size(), 10);
+    QCOMPARE(ProbeWords::musicPaths().size(), 11);
+    QCOMPARE(ProbeWords::musicSearchGuesses().size(), 11);
+    // 路径模板必须都带关键词占位，否则“能列目录”的接口会被误判成可搜索源。
+    for (const QString &path : ProbeWords::videoPaths()) {
+        QVERIFY(path.contains(QStringLiteral("{keyword}")));
+    }
 
     // 用户层单独一个文件：只写用户新增的词与内置词的禁用名单。
     QTemporaryDir temp;

@@ -30,9 +30,15 @@ Q_LOGGING_CATEGORY(lcProbe, "mvp.net.probe")
 
 namespace {
 
-constexpr int kBudgetMs = 24000;        // 整轮探测的总时限
-constexpr int kBudgetMsMusic = 32000;   // 音乐接口更多，且多数快速 404
-constexpr int kBudgetMsAuto = 40000;    // 自动识别（两种类型都试）的时限
+// 候选时间不再写死：路径表外置后条数会变，预算按“候选条数 × 单条额度 + 固定开销”
+// 算，旧标定值只当下限，抬头 60 秒。单条额度取单次候选下限 2.5 秒，
+// 保证“每一条内置路径都至少有机会被真正试一次”。
+constexpr int kCandidateAllowanceMs = 2500;
+constexpr int kProbeBaseMs = 6000;        // 首页 + 首页线索 + 一次试搜的固定开销
+constexpr int kProbeBudgetCeiling = 60000; // 词表被灌爆时的总上限
+constexpr int kBudgetFloorVideo = 24000;   // 旧标定的影视预算
+constexpr int kBudgetFloorMusic = 32000;   // 旧标定的音乐预算
+constexpr int kBudgetFloorAuto = 40000;    // 旧标定的自动识别预算
 constexpr int kRequestTimeoutMs = 6000; // 单次请求超时
 // 候选多、预算固定时，按“剩余时间 / 剩余候选”均分；低于这个值就不再压，
 // 否则慢站每条只给几百毫秒，等于必然失败。
@@ -58,12 +64,9 @@ const QStringList musicWebKeywords()
         return {QStringLiteral("夜曲")};
     return configured;
 }
-// 内置路径影视 10 条、音乐 11 条，首页还可能抓到 /from/xxx/ 等非标准接口。
-// 上限必须给首页线索留出余量，否则后面的内置路径根本没机会被尝试。
-constexpr int kMaxAttempts = 16;
-// 自动识别要覆盖影视 10 + 音乐 11 条，仍留足首页线索和自定义路径的余量。
-constexpr int kMaxAttemptsAuto = 30;
-// 候选列表里的网页型试搜标记；不是真实 URL，只用来在候选顺序中占位。
+// 内置路径条数已经外置（影视/音乐各一份），候选上限也就不再写死：直接取实际候选
+// 条数，另给首页线索和用户自定义路径留余量。写死 16/30 时，路径表一加词就会
+// 把尾部候选截断。
 constexpr const char *kWebFallbackMarker = "__MVP_MACCM_WEB__";
 
 QString renderUrl(const QString &tpl, const QString &keyword, int limit)
@@ -75,34 +78,27 @@ QString renderUrl(const QString &tpl, const QString &keyword, int limit)
     return text;
 }
 
-/// 只认苹果 CMS/影视站模板的强特征，避免把普通 HTML 站点误配成网页源。
+/// 影视站判定：词表已外置到 probe-rules.json，面板里可启停、可增删。
+/// 正文命中任一“影视站特征词”（maccms / 苹果cms …），或正文/URL 路径命中任一
+/// “影视路径特征词”（/index.php/vod/、vodsearch、voddetail、ajax/suggest）即认作影视站。
+/// 空正文早退保留：没有正文时只能靠后续路径试探，不该在这里下结论。
 bool hasMaccmsHomeSignals(const QString &html, const QUrl &url)
 {
     if (html.trimmed().isEmpty())
         return false;
 
     const QString lower = html.toLower();
-    if (lower.contains(QStringLiteral("maccms"))
-        || lower.contains(QStringLiteral("苹果cms"))
-        || lower.contains(QStringLiteral("苹果 cms"))
-        || lower.contains(QStringLiteral("mac cms")))
-        return true;
-
-    // 搜索/详情路径足够具体：普通资讯站几乎不会同时出现这两个路径。
-    if ((lower.contains(QStringLiteral("vodsearch"))
-         || lower.contains(QStringLiteral("voddetail")))
-        && lower.contains(QStringLiteral("vod")))
-        return true;
-
-    if (lower.contains(QStringLiteral("/index.php/vod/"))
-        || lower.contains(QStringLiteral("ajax/suggest"))
-        || lower.contains(QStringLiteral("index.php/ajax/suggest")))
-        return true;
+    for (const QString &word : ProbeWords::videoHomeWords()) {
+        if (lower.contains(word))
+            return true;
+    }
 
     const QString path = url.path().toLower();
-    if (path.contains(QStringLiteral("/vodsearch"))
-        || path.contains(QStringLiteral("/voddetail")))
-        return true;
+    for (const QString &word : ProbeWords::videoPathWords()) {
+        const QString needle = word.toLower();
+        if (lower.contains(needle) || path.contains(needle))
+            return true;
+    }
 
     return false;
 }
@@ -881,39 +877,12 @@ namespace SourceProbe {
 
 QStringList defaultPaths(MediaType mediaType)
 {
-    if (mediaType == MediaType::Video) {
-        // 基于 186 个真实影视节点验证：MacCMS 的 ac 取值、接口文件位置、
-        // 是否带尾斜杠都可能不同；所有模板都必须带 {keyword}，否则会
-        // 把“只能列目录”的接口误判成可搜索源。
-        return {QStringLiteral("/api.php/provide/vod/?ac=detail&wd={keyword}"),
-                QStringLiteral("/api.php/provide/vod/?ac=videolist&wd={keyword}"),
-                QStringLiteral("/api.php/provide/vod/?ac=list&wd={keyword}"),
-                QStringLiteral("/api.php/provide/vod/at/json/?ac=detail&wd={keyword}"),
-                QStringLiteral("/index.php/ajax/data?mid=1&wd={keyword}&limit={limit}"),
-                QStringLiteral("/inc/api.php?ac=detail&wd={keyword}"),
-                QStringLiteral("/inc/api_mac10.php?ac=detail&wd={keyword}"),
-                QStringLiteral("/inc/api_mac_m3u8.php?ac=detail&wd={keyword}"),
-                QStringLiteral("/api.php/provide/vod?ac=detail&wd={keyword}"),
-                QStringLiteral("/api.php/provide/vod/?wd={keyword}")};
-    }
-    // 音乐：2026-12-03 复核后，内置路径只保留“能按关键词搜索、又能拿到 http(s) 播放/下载直链”
-    // 的曲目接口：iTunes（试听）、Audius（完整曲目）、ccMixter（完整曲目）、
-    // Subsonic/Navidrome（需凭据，生成 /rest/stream 模板）、Jellyfin（需 API key）。
-    // 电台源已移除：电台流不是单曲，不能按歌名定位，且会污染“完整内容”筛选。
-    // Funkwhale 匿名接口普遍 401/404，WordPress 搜索没有音频直链，保留通用兜底路径
-    // 供用户手动填写，但不再作为默认候选大量试错。
-    // 每条都必须带 {keyword}，否则“能列目录”会被误判成“能搜索”。
-    return {QStringLiteral("/search?term={keyword}&media=music&limit={limit}"),
-            QStringLiteral("/rest/search3?query={keyword}&songCount={limit}&f=json"),
-            QStringLiteral("/rest/search2?query={keyword}&songCount={limit}&f=json"),
-            QStringLiteral("/rest/search?query={keyword}&songCount={limit}&f=json"),
-            QStringLiteral("/api/v1/tracks/?q={keyword}&page_size={limit}"),
-            QStringLiteral("/v1/tracks/search?query={keyword}&app_name=MVP&limit={limit}"),
-            QStringLiteral("/api/query?f=json&search={keyword}&limit={limit}"),
-            QStringLiteral("/Items?searchTerm={keyword}&IncludeItemTypes=Audio&Limit={limit}"),
-            QStringLiteral("/api/search?q={keyword}&limit={limit}"),
-            QStringLiteral("/search?q={keyword}&limit={limit}"),
-            QStringLiteral("/ajax/search?keyword={keyword}&limit={limit}")};
+    // 路径表已外置到 probe-rules.json（videoPaths / musicPaths）。条数会随站点环境变，
+    // 所以预算不写死 24/32/40 秒，而是按候选条数算（见 budgetMs）。
+    // 影视沿用苹果 CMS 的 ac/wd 组合；音乐只保留“能按关键词搜、又能拿到 http(s) 直链”
+    // 的曲目接口（iTunes/Audius/ccMixter/Subsonic/Jellyfin 等）。
+    // 所有模板都必须带 {keyword}，否则“能列目录”的接口会被误判成可搜索源。
+    return mediaType == MediaType::Video ? ProbeWords::videoPaths() : ProbeWords::musicPaths();
 }
 
 namespace {
@@ -1226,20 +1195,9 @@ QStringList discoverSearchTemplates(const QString &html, const QUrl &baseUrl, bo
                                           | QUrl::RemoveFragment);
         if (origin.endsWith(QLatin1Char('/')))
             origin.chop(1);
-        static const QStringList guesses = {
-            QStringLiteral("/search.php?keyword={keyword}"),
-            QStringLiteral("/search.php?searchword={keyword}"),
-            QStringLiteral("/search.php?wd={keyword}"),
-            QStringLiteral("/search.php?kw={keyword}"),
-            QStringLiteral("/search.php?q={keyword}"),
-            QStringLiteral("/so.php?wd={keyword}"),
-            QStringLiteral("/search?wd={keyword}"),
-            QStringLiteral("/search?keyword={keyword}"),
-            QStringLiteral("/search?key={keyword}"),
-            QStringLiteral("/search/{keyword}.html"),
-            QStringLiteral("/so/{keyword}.html"),
-        };
-        for (const QString &guess : guesses) {
+        // 兜底猜测表同样外置（probe-rules.json 的 musicSearchGuesses）：这些是
+        // “猜这个站可能把搜索页放在哪”，站长千奇百怪，外置后调整不用重新编译。
+        for (const QString &guess : ProbeWords::musicSearchGuesses()) {
             const QString text = origin + guess;
             if (!templates.contains(text))
                 templates.append(text);
@@ -1354,6 +1312,13 @@ void Prober::start(const QUrl &site, MediaType hintType, const QStringList &extr
     m_xml = 0;
     m_jsonNoItems = 0;
     m_jsonNoFields = 0;
+    // 预算按候选条数算（见 budgetMs），这里先把可预知的路径条数记下来：
+    // 首页请求还没回来，路径表已经是确定的。
+    m_pathCount = defaultPaths(m_type).size()
+                  + m_extraPaths.size()
+                  + (m_auto ? defaultPaths(m_type == MediaType::Music ? MediaType::Video
+                                                                    : MediaType::Music).size()
+                            : 0);
     m_clock.start();
 
     m_site = site;
@@ -1392,12 +1357,20 @@ void Prober::cancel()
     }
 }
 
-/// @brief 本轮探测的总预算：自动识别要试两种类型、音乐接口也比影视多，给得略宽。
+/// @brief 本轮探测的总预算：按候选条数算，而不是写死 24/32/40 秒。
+/// 路径表外置之后条数会随站点环境变；写死预算等于“后加的路径没机会被试”。
 int Prober::budgetMs() const
 {
-    if (m_auto)
-        return kBudgetMsAuto;
-    return m_type == MediaType::Music ? kBudgetMsMusic : kBudgetMs;
+    // 候选条数：路径表条数 + 用户在开始前传入的额外路径，首页线索在候选组装时再抬高。
+    const int candidateCount = qMax(m_pathCount, m_candidates.size());
+    int core = kProbeBaseMs + candidateCount * kCandidateAllowanceMs;
+    // 旧标定值当下限：候选少时不会比原来更小气。
+    const int floorMs = m_auto ? kBudgetFloorAuto
+                               : (m_type == MediaType::Music ? kBudgetFloorMusic
+                                                             : kBudgetFloorVideo);
+    core = qMin(qMax(core, floorMs), kProbeBudgetCeiling);
+    // 网页型兜底在候选阶段之后跑，它那一段时间必须从预算里单独留出来。
+    return core + reserveMs();
 }
 
 /// @brief 给网页型音乐源预留的试搜时间；没有这一步要做就不预留。
@@ -1628,6 +1601,9 @@ void Prober::fetchHome()
                 appendForOrigin(otherPaths, otherTypes, origin);
         }
 
+        // 首页线索与跳转域名会把候选翻倍，实际条数可能超过开始时的估算；
+        // 预算按实际条数再抬一次，否则尾部候选会被时间截断。
+        m_pathCount = qMax(m_pathCount, m_candidates.size());
         probeNextCandidate();
     }, NetLimits::kHtmlBytes, m_origin);
 }
@@ -1637,7 +1613,9 @@ void Prober::probeNextCandidate()
 {
     if (m_finished)
         return;
-    const int baseAttempts = m_auto ? kMaxAttemptsAuto : kMaxAttempts;
+    const int baseAttempts = m_auto ? (defaultPaths(MediaType::Video).size()
+                                      + defaultPaths(MediaType::Music).size())
+                                    : defaultPaths(m_type).size();
     // 首页线索、用户自定义路径、用户直接粘贴的接口都是额外候选，
     // 不能占用内置路径的预算，否则最后几条默认路径会被截断。
     const int userPathBudget =
@@ -1684,8 +1662,8 @@ void Prober::probeNextCandidate()
         tryWebFallback();
         return;
     }
-    // 每个候选分到的时间：候选有 16–30 条，固定 6 秒一定超出预算，
-    // 后面几条连一次机会都没有。按“剩余时间 / 剩余候选”均分，
+    // 每个候选分到的时间：候选条数来自路径表（影视 10 / 音乐 11，首页线索与用户路径另算），
+    // 固定 6 秒一定超出预算，后面几条连一次机会都没有。按“剩余时间 / 剩余候选”均分，
     // 下限 2.5 秒（接口在局域网/普通宽带上多数 <1 秒就返回）。
     const int remainingCandidates = qMax(1, qMin(m_candidates.size(), maxAttempts) - candidateIndex);
     const int timeoutMs =

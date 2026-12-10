@@ -1,6 +1,6 @@
 {
-  "_comment": "内置探测词典，随程序发布、用户不可编辑。用户自定义词写入 Data/probe-words.json，读取时追加到这些词之后；勾选禁用的内置词按 key（<group>:<text>）记在用户文件的 disabledBuiltin 里。sites 段暂留给按域名覆盖探测参数，当前读取器不解释它。",
-  "version": 1,
+  "_comment": "内置探测配置，随程序发布、用户不可编辑。词表部分（validateKeywords / musicHomeWords / keywordFields / videoHomeWords / videoPathWords）参与探测判定，用户新增的词写入 Data/probe-words.json，勾选禁用的内置词按 key（<group>:<text>）记在用户文件的 disabledBuiltin 里。路径表部分（videoPaths / musicPaths / musicSearchGuesses）是候选接口模板，只读：改条数会同时影响探测预算，预算已按候选条数自适应。sites 段暂留给按域名覆盖探测参数，当前读取器不解释它。",
+  "version": 2,
   "validateKeywords": [
     { "text": "夜曲", "type": "music", "note": "中文曲名：国内站一定把它当歌名搜，能看出搜索是否真的生效" },
     { "text": "love", "type": "music", "note": "英文词：部分站只对英文词有结果，或必须完整曲名才返回" }
@@ -12,6 +12,56 @@
   "keywordFields": [
     "wd", "keyword", "keywords", "key", "searchkey", "searchword",
     "kw", "q", "s", "k", "w", "word", "text", "str", "query"
+  ],
+  "videoHomeWords": [
+    { "text": "maccms", "note": "苹果 CMS 的署名与静态资源目录" },
+    { "text": "苹果cms", "note": "苹果 CMS 中文署名" },
+    { "text": "苹果 cms", "note": "带空格的写法" },
+    { "text": "mac cms", "note": "带空格的英文写法" }
+  ],
+  "videoPathWords": [
+    { "text": "/index.php/vod/", "note": "苹果 CMS 默认站内路由" },
+    { "text": "vodsearch", "note": "搜索路由：普通资讯站几乎不会用它" },
+    { "text": "voddetail", "note": "详情路由" },
+    { "text": "ajax/suggest", "note": "搜索联想接口" }
+  ],
+  "videoPaths": [
+    "/api.php/provide/vod/?ac=detail&wd={keyword}",
+    "/api.php/provide/vod/?ac=videolist&wd={keyword}",
+    "/api.php/provide/vod/?ac=list&wd={keyword}",
+    "/api.php/provide/vod/at/json/?ac=detail&wd={keyword}",
+    "/index.php/ajax/data?mid=1&wd={keyword}&limit={limit}",
+    "/inc/api.php?ac=detail&wd={keyword}",
+    "/inc/api_mac10.php?ac=detail&wd={keyword}",
+    "/inc/api_mac_m3u8.php?ac=detail&wd={keyword}",
+    "/api.php/provide/vod?ac=detail&wd={keyword}",
+    "/api.php/provide/vod/?wd={keyword}"
+  ],
+  "musicPaths": [
+    "/search?term={keyword}&media=music&limit={limit}",
+    "/rest/search3?query={keyword}&songCount={limit}&f=json",
+    "/rest/search2?query={keyword}&songCount={limit}&f=json",
+    "/rest/search?query={keyword}&songCount={limit}&f=json",
+    "/api/v1/tracks/?q={keyword}&page_size={limit}",
+    "/v1/tracks/search?query={keyword}&app_name=MVP&limit={limit}",
+    "/api/query?f=json&search={keyword}&limit={limit}",
+    "/Items?searchTerm={keyword}&IncludeItemTypes=Audio&Limit={limit}",
+    "/api/search?q={keyword}&limit={limit}",
+    "/search?q={keyword}&limit={limit}",
+    "/ajax/search?keyword={keyword}&limit={limit}"
+  ],
+  "musicSearchGuesses": [
+    "/search.php?keyword={keyword}",
+    "/search.php?searchword={keyword}",
+    "/search.php?wd={keyword}",
+    "/search.php?kw={keyword}",
+    "/search.php?q={keyword}",
+    "/so.php?wd={keyword}",
+    "/search?wd={keyword}",
+    "/search?keyword={keyword}",
+    "/search?key={keyword}",
+    "/search/{keyword}.html",
+    "/so/{keyword}.html"
   ],
   "sites": []
 }

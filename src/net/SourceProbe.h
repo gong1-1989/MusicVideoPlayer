@@ -176,6 +176,9 @@ private:
     QVector<MediaType> m_candidateTypes;
     QStringList m_extraPaths;
     int m_candidateIndex = 0;
+    /// 本轮候选条数（含路径表、额外路径、首页线索）：探测预算按它自适应，
+    /// 路径表外置后条数会变，不能再写死 24/32/40 秒。
+    int m_pathCount = 0;
 
     // 失败归类：用来把“为什么没探到接口”说清楚，而不是笼统一句话
     bool m_homeOk = false;      ///< 首页是否打得开

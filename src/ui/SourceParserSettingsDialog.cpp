@@ -132,8 +132,9 @@ void SourceParserSettingsDialog::browseCommand()
 
 void SourceParserSettingsDialog::buildWordCards()
 {
-    // 一张卡片管一张词典：三张词典管的是三件不同的事（拿什么词去试搜、怎么认出
-    // 一个音乐站、哪些参数名算搜索框），混在一张表里既难读也难解释，所以拆开。
+    // 一张卡片管一张词典：五张词典管的是五件不同的事（拿什么词去试搜、怎么认出
+    // 一个音乐站、哪些参数名算搜索框、怎么认出影视站、影视站的路径痕迹），
+    // 混在一张表里既难读也难解释，所以拆开。
     struct CardSpec
     {
         ProbeWords::Group group;
@@ -153,6 +154,14 @@ void SourceParserSettingsDialog::buildWordCards()
         {ProbeWords::Group::KeywordField,
          tr("首页表单或接口参数里出现这些名字，才认它是搜索框。"
             "作用是把翻页、分类、登录这些长得像搜索的表单排除掉。"),
+         false},
+        {ProbeWords::Group::VideoHomeWord,
+         tr("影视站的自我介绍：首页正文里出现一个（如 maccms、苹果cms）就按影视站处理，"
+            "接下来只试影视接口。"),
+         false},
+        {ProbeWords::Group::VideoPathWord,
+         tr("影视站的路由痕迹：正文或网址里出现一个（如 /index.php/vod/、vodsearch）"
+            "就认作影视站。这些路径别的站很少用，比看站名可靠。"),
          false},
     };
 
@@ -236,11 +245,13 @@ void SourceParserSettingsDialog::buildWordCards()
 
 void SourceParserSettingsDialog::refreshWordTables()
 {
-    // 一次性读盘再分发：三张表必须基于同一份快照，否则用户新增的词可能只出现在一张表里。
+    // 一次性读盘再分发：五张表必须基于同一份快照，否则用户新增的词可能只出现在一张表里。
     m_words = ProbeWords::entries();
     for (const ProbeWords::Group group : {ProbeWords::Group::Keyword,
                                           ProbeWords::Group::HomeWord,
-                                          ProbeWords::Group::KeywordField}) {
+                                          ProbeWords::Group::KeywordField,
+                                          ProbeWords::Group::VideoHomeWord,
+                                          ProbeWords::Group::VideoPathWord}) {
         refreshWordTable(group);
     }
     MVP_LOG_INFO(lcSourceParserSettings) << "探测词典面板已刷新，共" << m_words.size() << "条";
