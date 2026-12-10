@@ -131,55 +131,6 @@ $env:PATH = 'D:\Qt\6.10.1\mingw_64\bin;' + $env:PATH
 
 网页影视源在 `timeoutMs=0` 时按搜索条数自动放宽单源超时；`timeoutMs>0` 时配置型、网页型和外部源都按该值限时。
 
-## 站点解析规则
-
-静态正则只能抓到页面 HTML 里写死的地址。音乐门户（网易云、酷我、歌曲宝、QQ 音乐等）普遍是前端外壳，`<audio>` 是空标签，音频地址由前端按歌曲 id 请求自家接口现取现拼，页面上根本没有地址可抓。这类站必须按“站点规则”换一条接口请求。
-
-规则是纯 JSON，由内置规则与用户规则两层组成：
-
-- 内置规则编进程序（`resources/site-rules.json`，运行时从 `:/site-rules.json` 读）
-- 用户规则放 `Data/site-rules.json`，文件不存在时只用内置规则；解析失败只在日志里报原因，不影响启动
-- 两层按 `id` 合并，同 `id` 时用户规则覆盖内置规则，并在匹配顺序里提到最前，因此站点改版可以只改一个 JSON，不用重编译
-
-解析流程：命中规则 → 按规则发接口请求 → 从响应里取媒体地址；规则没命中、接口失败或取不到地址时，自动退回原来的“抓页面 HTML”路径，并在失败原因里带上规则失败说明。
-
-字段：
-
-| 字段 | 说明 |
-| --- | --- |
-| `id` / `name` | 规则标识与展示名，同 `id` 覆盖 |
-| `hosts` | 域名通配，`*.kuwo.cn` 匹配任意子域；也可写单个 `host` |
-| `pathPattern` | 可选，匹配 `path?query` 的正则；捕获组供模板使用 |
-| `request.method` | `GET`（默认）或 `POST` |
-| `request.url` | 接口地址模板，相对地址按播放页站点补全 |
-| `request.body` | POST 请求体模板 |
-| `request.json` | `true` 时按 JSON 发送，默认表单 |
-| `request.headers` | 该站要求的 Referer / Cookie 等，覆盖同名默认头 |
-| `extract.path` | 响应 JSON 路径，支持 `a.b[0].c` |
-| `extract.regex` | 或改成从响应文本取正则捕获组 1 |
-| `allowAnyLink` | 接口给的是不带媒体后缀的流地址时放行 |
-
-模板占位符：`{1}`…`{n}` 是路径正则的捕获组，命名组按组名取值（如 `{id}`），另有 `{page}` 页面地址、`{path}` 路径、`{query}` 查询串、`{host}` 域名。
-
-```json
-{
-  "id": "netease-song",
-  "name": "网易云音乐单曲",
-  "hosts": ["music.163.com"],
-  "pathPattern": "^/song\\?id=(\\d+)",
-  "request": {
-    "method": "GET",
-    "url": "https://music.163.com/api/song/enhance/player/url?ids=%5B{1}%5D&br=320000",
-    "headers": { "Referer": "https://music.163.com/", "Cookie": "MUSIC_U=..." }
-  },
-  "extract": { "path": "data[0].url" }
-}
-```
-
-内置的网易云规则默认没有 Cookie，官方接口会返回 `url=null`（`code -110`），这道规则会失败并退回页面解析；把自己浏览器的 `MUSIC_U` 填进 `Cookie` 后即可取到可播地址。需要登录或带签名的站同理：能在规则里用 Cookie/请求头表达的就写规则，需要算签名的只能等后续插件形式。
-
-日志分类为 `mvp.net.site`，装载条数、命中规则、接口失败原因都会写进日志，便于定位某条规则为什么没生效。
-
 ## 测试
 
 ```powershell

@@ -40,22 +40,6 @@ MediaPageResolver::MediaPageResolver(HttpClient *http, QObject *parent)
     : QObject(parent)
     , m_http(http)
 {
-    reloadSiteRules();
-}
-
-QString MediaPageResolver::reloadSiteRules()
-{
-    QString error;
-    m_siteRules.load(QString(), &error);
-    if (!error.isEmpty()) {
-        MVP_LOG_WARNING(lcPageResolver) << "站点规则未能全部生效：" << error;
-    }
-    if (m_siteRules.size() > 0) {
-        MVP_LOG_INFO(lcPageResolver) << "站点规则已装载" << m_siteRules.size()
-                                << "条（内置" << m_siteRules.builtinCount() << "，用户"
-                                << m_siteRules.userCount() << "）";
-    }
-    return error;
 }
 
 bool MediaPageResolver::isPlaybackPage(const QUrl &url)
@@ -185,21 +169,13 @@ void MediaPageResolver::resolve(const MediaItem &item, Callback callback)
         return;
     }
 
-    // 音乐门户的页面里没有媒体地址，只有站点自己的接口能给出；命中规则时
-    // 先按规则取接口，取不到再退回页面正文解析。
-    if (const SiteRule *rule = m_siteRules.match(pageUrl)) {
-        MVP_LOG_INFO(lcPageResolver) << "命中站点规则" << rule->name
-                                << HttpClient::redactUrl(pageUrl);
-        if (resolveViaSiteRule(*rule, item, pageUrl, callback))
-            return;
-    }
-
+    // 音乐门户的页面里往往没有写死的地址，只能从页面正文里取；
+    // 取不到时给出可展示的原因，不把整页 HTML 交给播放器。
     fetchPlaybackPage(item, pageUrl, callback);
 }
 
 void MediaPageResolver::fetchPlaybackPage(const MediaItem &item, const QUrl &pageUrl,
-                                          const Callback &callback,
-                                          const QString &ruleFailure)
+                                          const Callback &callback)
 {
     // 播放页可能与搜索接口不同源，Cookie/Authorization 必须按目标地址裁剪，
     // Referer 等非敏感头保留，很多站点靠 Referer 才返回播放器配置。
@@ -211,7 +187,7 @@ void MediaPageResolver::fetchPlaybackPage(const MediaItem &item, const QUrl &pag
     QPointer<MediaPageResolver> self(this);
     m_http->fetch(
         pageUrl, QByteArray(), headers,
-        [self, item, pageUrl, callback, ruleFailure](QNetworkReply *reply) {
+        [self, item, pageUrl, callback](QNetworkReply *reply) {
             if (self.isNull()) {
                 // HttpClient 只交付 reply、不负责释放；解析器销毁后的迟到
                 // 响应必须在这里自己收尾，否则会挂在共享 manager 上。
@@ -221,113 +197,15 @@ void MediaPageResolver::fetchPlaybackPage(const MediaItem &item, const QUrl &pag
                 }
                 return;
             }
-            self->finishResolve(reply, item, pageUrl, callback, ruleFailure);
+            self->finishResolve(reply, item, pageUrl, callback);
         },
         NetLimits::kHtmlBytes, item.sourceOrigin);
 }
 
-bool MediaPageResolver::resolveViaSiteRule(const SiteRule &rule, const MediaItem &original,
-                                            const QUrl &pageUrl, const Callback &callback)
-{
-    QUrl requestUrl;
-    QByteArray body;
-    QHash<QString, QString> headers;
-    if (!SiteRuleSet::buildRequest(rule, pageUrl, &requestUrl, &body, &headers)) {
-        MVP_LOG_WARNING(lcPageResolver) << "站点规则模板不完整，跳过" << rule.name;
-        return false;
-    }
-    if (!NetworkAddressPolicy::isHttpMediaUrl(requestUrl)) {
-        MVP_LOG_WARNING(lcPageResolver) << "站点规则接口地址不合法" << rule.name
-                                   << HttpClient::redactUrl(requestUrl);
-        return false;
-    }
-
-    // 规则自带的 Referer/Cookie 优先，其余头仍按目标地址裁剪，避免把搜索源的
-    // Cookie 发给第三方接口。
-    QHash<QString, QString> merged =
-        HeaderPolicy::sanitizedForTarget(requestUrl, original.headers, original.sourceOrigin);
-    for (auto it = headers.cbegin(); it != headers.cend(); ++it)
-        merged.insert(it.key(), it.value());
-
-    MVP_LOG_INFO(lcPageResolver) << "站点规则请求" << rule.name
-                            << HttpClient::redactUrl(requestUrl);
-    QNetworkReply *reply = nullptr;
-    if (rule.method == QLatin1String("POST")) {
-        reply = rule.bodyIsJson
-                    ? m_http->postJson(requestUrl, body, merged, NetLimits::kJsonBytes,
-                                       original.sourceOrigin)
-                    : m_http->postForm(requestUrl, body, merged, NetLimits::kJsonBytes,
-                                       original.sourceOrigin);
-    } else {
-        reply = m_http->get(requestUrl, QByteArray(), merged, NetLimits::kJsonBytes,
-                            original.sourceOrigin);
-    }
-    if (reply == nullptr) {
-        MVP_LOG_WARNING(lcPageResolver) << "站点规则请求发不出去" << rule.name;
-        return false;
-    }
-
-    QPointer<MediaPageResolver> self(this);
-    connect(reply, &QNetworkReply::finished, this,
-            [self, reply, rule, original, pageUrl, callback]() {
-                if (self.isNull()) {
-                    reply->deleteLater();
-                    return;
-                }
-                self->finishSiteRule(reply, rule, original, pageUrl, callback);
-            });
-    return true;
-}
-
-void MediaPageResolver::finishSiteRule(QNetworkReply *reply, const SiteRule &rule,
-                                       const MediaItem &original, const QUrl &pageUrl,
-                                       const Callback &callback)
-{
-    reply->deleteLater();
-    QString failure;
-    QByteArray payload;
-    if (!HttpClient::isHttpSuccess(reply)) {
-        failure = tr("站点规则 %1 的接口打不开：%2")
-                      .arg(rule.name, HttpClient::describeError(reply));
-    } else {
-        bool exceeded = false;
-        payload = HttpClient::readAllLimited(reply, NetLimits::kJsonBytes, &exceeded);
-        if (exceeded)
-            failure = tr("站点规则 %1 的接口响应过大").arg(rule.name);
-    }
-
-    if (failure.isEmpty()) {
-        const QUrl media = SiteRuleSet::extractMedia(rule, payload, pageUrl);
-        if (!media.isEmpty() && allowedResolvedMedia(media, original)) {
-            rememberResolution(pageUrl, media);
-            MediaItem resolved = original;
-            resolved.url = media;
-            resolved.alternateUrls.removeAll(pageUrl.toString());
-            resolved.alternateUrls.removeAll(media.toString());
-            MVP_LOG_INFO(lcPageResolver) << "站点规则解析完成" << rule.name
-                                    << HttpClient::redactUrl(pageUrl) << "->"
-                                    << HttpClient::redactUrl(media);
-            if (callback)
-                callback(resolved, QString());
-            return;
-        }
-        failure = media.isEmpty()
-                      ? tr("站点规则 %1 没有取到媒体地址").arg(rule.name)
-                      : tr("站点规则 %1 返回的地址指向本机或内网，已拒绝").arg(rule.name);
-    }
-
-    MVP_LOG_WARNING(lcPageResolver) << "站点规则未成功，退回页面解析" << rule.name
-                               << failure;
-    fetchPlaybackPage(original, pageUrl, callback, failure);
-}
-
 void MediaPageResolver::finishResolve(QNetworkReply *reply, const MediaItem &original,
-                                      const QUrl &pageUrl, const Callback &callback,
-                                      const QString &ruleFailure)
+                                      const QUrl &pageUrl, const Callback &callback)
 {
     auto fail = [&](QString reason) {
-        if (!ruleFailure.isEmpty())
-            reason = QStringLiteral("%1（%2）").arg(reason, ruleFailure);
         MVP_LOG_WARNING(lcPageResolver) << "播放页解析失败" << HttpClient::redactUrl(pageUrl)
                                   << reason;
         if (callback)

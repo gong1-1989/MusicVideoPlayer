@@ -2,7 +2,6 @@
 #define MEDIAPAGERESOLVER_H
 
 #include "media/MediaItem.h"
-#include "net/SiteRuleSet.h"
 
 #include <QHash>
 #include <QObject>
@@ -40,12 +39,6 @@ public:
     /// 本次运行内一直复用旧地址，用户重试也没有机会重新解析。
     void invalidate(const QUrl &pageUrl);
 
-    /// 重新装载站点规则；返回错误说明（空表示全部生效）。
-    QString reloadSiteRules();
-
-    /// 当前生效的规则条数（内置 + 用户），用于设置页展示。
-    int siteRuleCount() const { return m_siteRules.size(); }
-
     /// 是否是“需要二次解析”的视频网页播放页。
     static bool needsResolution(const MediaItem &item);
 
@@ -60,21 +53,12 @@ private:
     };
 
     void finishResolve(QNetworkReply *reply, const MediaItem &original, const QUrl &pageUrl,
-                       const Callback &callback, const QString &ruleFailure = QString());
-    /// 有站点规则时先走该站接口；返回 false 表示这条规则没发出请求，
-    /// 调用方继续按页面解析。
-    bool resolveViaSiteRule(const SiteRule &rule, const MediaItem &original,
-                            const QUrl &pageUrl, const Callback &callback);
-    void finishSiteRule(QNetworkReply *reply, const SiteRule &rule, const MediaItem &original,
-                        const QUrl &pageUrl, const Callback &callback);
+                       const Callback &callback);
     void fetchPlaybackPage(const MediaItem &original, const QUrl &pageUrl,
-                           const Callback &callback,
-                           const QString &ruleFailure = QString());
+                           const Callback &callback);
     void rememberResolution(const QUrl &pageUrl, const QUrl &mediaUrl);
 
     HttpClient *m_http;
-    /// 站点接口规则：页面里没有写死地址的音乐门户只能按站取接口。
-    SiteRuleSet m_siteRules;
     /// 同一次播放会话里反复点同一集时不再重复请求播放页。
     /// 播放页直链常带签名/时效，必须有 TTL 和数量上限，不能永久缓存。
     QHash<QString, CachedResolution> m_cache;
