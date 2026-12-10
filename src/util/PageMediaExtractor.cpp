@@ -30,6 +30,31 @@ QString decodeCandidate(const QString &raw)
     return candidate.trimmed();
 }
 
+/// 语料实测出的两类假地址：文件选择框的 accept 类型串（`audio/*,.mp3,.wav`）
+/// 和两条地址被拼接成一串（`https://a.examplehttps://cdn/x.mp3`）。它们都
+/// 带媒体后缀，但请求出去只会 404，必须在进入网络之前排掉。
+bool plausibleCandidate(const QString &candidate)
+{
+    /// 逗号和星号只出现在 MIME 类型清单里，真实媒体地址不会带它们；
+    /// 不能用 "video/" 这类片段过滤，相对路径 `../video/a.mp4` 里也有。
+    static const QStringList rejectFragments = {
+        QStringLiteral(","),
+        QStringLiteral("*"),
+    };
+    for (const QString &fragment : rejectFragments) {
+        if (candidate.contains(fragment))
+            return false;
+    }
+    if (candidate.contains(QLatin1Char(' ')) || candidate.contains(QLatin1Char('\t')))
+        return false;
+    const int first = candidate.indexOf(QLatin1String("http"), 0, Qt::CaseInsensitive);
+    if (first >= 0
+        && candidate.indexOf(QLatin1String("http"), first + 4, Qt::CaseInsensitive) >= 0) {
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 QUrl PageMediaExtractor::extractMediaUrl(const QString &html, const QUrl &base)
@@ -77,6 +102,8 @@ QUrl PageMediaExtractor::extractMediaUrl(const QString &html, const QUrl &base)
             const QRegularExpressionMatch match = matches.next();
             const QString candidate = decodeCandidate(match.captured(1));
             if (candidate.isEmpty() || candidate.size() > 2048)
+                continue;
+            if (!plausibleCandidate(candidate))
                 continue;
             const QUrl resolved = base.resolved(QUrl(candidate));
             // 只接受 http/https 且带明确媒体后缀：og:video 有时给的是播放页，

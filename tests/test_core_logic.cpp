@@ -3342,6 +3342,14 @@ void CoreLogicTest::pageMediaExtractorReadsAudioPages()
     song.url = page;
     QVERIFY(MediaPageResolver::needsResolution(song));
     QVERIFY(MediaPageResolver::isPlaybackPage(page));
+    // 语料里两类别名地址：文件选择框的 accept 类型串、两条地址被拼接成一串。
+    QVERIFY(PageMediaExtractor::extractMediaUrl(
+        QStringLiteral("<input type=\"file\" accept=\"audio/*,video/mp4,.mp3,.wav,.m4a\">"),
+        page).isEmpty());
+    QVERIFY(PageMediaExtractor::extractMediaUrl(
+        QStringLiteral("<a href=\"https://a.examplehttps://cdn.example.com/x.mp3\">"), page)
+        .isEmpty());
+
     // 无媒体后缀、路径也不像播放页的接口地址仍不进解析流程。
     QVERIFY(!MediaPageResolver::isPlaybackPage(
         QUrl(QStringLiteral("https://site.example/api/track?id=1&fmt=mp3"))));
