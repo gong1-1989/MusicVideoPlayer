@@ -2298,6 +2298,14 @@ void UiLogicTest::parserSettingsDialogKeepsParserConfiguration()
         // 词条不可就地编辑，只能走右键菜单改。
         QCOMPARE(table->editTriggers(), QAbstractItemView::NoEditTriggers);
         wordRows += table->rowCount();
+        // “启用”格必须同时可选中：只给 Enabled|UserCheckable 时视图不认这是一次
+        // 有效点击，cellClicked 不发信号，实机上点勾选框毫无反应。
+        for (int row = 0; row < table->rowCount(); ++row) {
+            const QTableWidgetItem *check = table->item(row, 0);
+            QVERIFY(check != nullptr);
+            QVERIFY(check->flags().testFlag(Qt::ItemIsSelectable));
+            QVERIFY(check->flags().testFlag(Qt::ItemIsUserCheckable));
+        }
     }
     QVERIFY(wordRows >= 3);
     // 曾经把窗口撑到 880 高，任务栏一压就只剩半张脸、底部按钮跑出屏幕：

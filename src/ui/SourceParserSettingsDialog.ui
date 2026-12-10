@@ -41,7 +41,7 @@
       <string>label_hint</string>
      </property>
      <property name="text">
-      <string>主程序不内置站点解析规则，只调用外部解析器。下方三张词典卡片各自管理一张词表，在表格上右键即可添加、重命名、删除、启用/禁用；点“确定”后立即生效，不用重新编译。</string>
+      <string>主程序不内置站点解析规则，只调用外部解析器。下方五张词典卡片各自管理一张词表（音乐侧三张、影视侧两张），在表格上右键即可添加、重命名、删除、启用/禁用；点“确定”后立即生效，不用重新编译。</string>
      </property>
      <property name="wordWrap">
       <bool>true</bool>

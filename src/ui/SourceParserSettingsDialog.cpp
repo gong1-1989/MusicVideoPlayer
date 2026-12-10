@@ -283,7 +283,11 @@ void SourceParserSettingsDialog::refreshWordTable(ProbeWords::Group group)
         const ProbeWords::Entry &entry = m_words.at(indexes.at(row));
 
         QTableWidgetItem *check = new QTableWidgetItem;
-        check->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
+        // 必须带 ItemIsSelectable：只给 Enabled|UserCheckable 时，视图把这一格当成
+        // “不可选中”的格子，按下不会记成一次有效点击，cellClicked 根本不发信号，
+        // 实机上就是“点启用格毫无反应”。勾选仍然只靠 cellClicked 自己翻，
+        // 因为 NoEditTriggers 会让视图默认的勾选翻转失效。
+        check->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
         check->setCheckState(entry.enabled ? Qt::Checked : Qt::Unchecked);
         table->setItem(row, 0, check);
 
