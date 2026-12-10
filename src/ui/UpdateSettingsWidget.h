@@ -42,6 +42,7 @@ private:
     void showDownloadProgress(qint64 received, qint64 total, qint64 bytesPerSecond);
     void refreshCacheInfo();
     void clearUpdateCache();
+    void rollbackToPreviousVersion();
 
     UpdateSession *m_session = nullptr;
     QCheckBox *m_autoCheck = nullptr;
@@ -55,6 +56,7 @@ private:
     QPushButton *m_checkButton = nullptr;
     QPushButton *m_versionNotesButton = nullptr;
     QPushButton *m_clearCacheButton = nullptr;
+    QPushButton *m_rollbackButton = nullptr;
     QPushButton *m_installButton = nullptr;
     QPushButton *m_cancelButton = nullptr;
     QPushButton *m_openButton = nullptr;

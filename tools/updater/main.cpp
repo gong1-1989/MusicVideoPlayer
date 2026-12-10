@@ -1077,6 +1077,73 @@ void pruneBackups(const std::wstring &updateDir, size_t keep)
         logLine(L"保留回退备份：" + names.front());
 }
 
+/// @brief 取 Data/update/backup 下名字最大的备份目录；没有时返回空串。
+/// @note 目录名是“版本-时间戳”，与 pruneBackups 的倒序口径保持一致。
+std::wstring newestBackupName(const std::wstring &updateDir)
+{
+    const std::wstring backupRoot = pathJoin(updateDir, L"backup");
+    std::error_code ec;
+    if (!fs::is_directory(fs::path(backupRoot), ec))
+        return std::wstring();
+
+    std::wstring newest;
+    for (fs::directory_iterator it(fs::path(backupRoot), ec), end; !ec && it != end;
+         it.increment(ec)) {
+        if (!it->is_directory(ec))
+            continue;
+        const std::wstring name = it->path().filename().wstring();
+        if (newest.empty() || name > newest)
+            newest = name;
+    }
+    return newest;
+}
+
+/// @brief 用安装时保留下来的备份把程序目录还原成上一版本。
+/// @note 备份清单语义与安装时一致：existing 回写旧文件、missing 删除新版本新增的
+///       文件；回退成功后删掉这份已消费的备份，避免再白占一份安装体积。
+bool rollbackToLatestBackup(const std::wstring &target, DWORD waitPid,
+                            std::wstring *error)
+{
+    std::wstring waitError;
+    if (!waitForProcess(waitPid, &waitError)) {
+        if (error != nullptr)
+            *error = waitError;
+        return false;
+    }
+
+    const std::wstring updateDir = pathJoin(target, L"Data\\update");
+    const std::wstring name = newestBackupName(updateDir);
+    if (name.empty()) {
+        if (error != nullptr)
+            *error = L"没有可回退的备份：只有更新成功后才会保留一份上一版本备份";
+        return false;
+    }
+    const std::wstring backupRoot = pathJoin(updateDir, L"backup");
+    const std::wstring backupDir = pathJoin(backupRoot, name);
+    if (!isPathInside(backupDir, backupRoot) || !directoryExists(backupDir)) {
+        if (error != nullptr)
+            *error = L"回退备份目录无效：" + backupDir;
+        return false;
+    }
+    if (!fileExists(pathJoin(backupDir, L"backup.txt"))) {
+        if (error != nullptr)
+            *error = L"回退备份缺少清单：" + backupDir;
+        return false;
+    }
+
+    reportProgress(L"回退上一版本", 0);
+    if (!rollback(target, backupDir, error))
+        return false;
+    reportProgress(L"回退上一版本", 100);
+
+    std::error_code ec;
+    fs::remove_all(fs::path(backupDir), ec);
+    if (ec)
+        logLine(L"回退完成但备份删除失败：" + backupDir);
+    logLine(L"已回退到备份：" + name);
+    return true;
+}
+
 bool runUpdate(const Job &job, std::wstring *error)
 {
     reportProgress(L"准备安装", 0);
@@ -1241,6 +1308,58 @@ bool recover(const std::wstring &target, DWORD waitPid, std::wstring *error)
     return rollback(target, normalized, error);
 }
 
+/// @brief 回退模式：等主程序退出后，把程序目录还原成上一版本并重新启动。
+/// @note 与 recover 的分工：recover 只处理“装到一半失败”留下的 inprogress 标记；
+///       这里处理的是已经装好、用户主动要求退回旧版本的情况，没有那个标记。
+int runRollback(const std::wstring &targetPath, DWORD waitPid, bool silent)
+{
+    const std::wstring target = fs::path(targetPath).lexically_normal().wstring();
+    initLog(target);
+    logLine(L"回退助手启动");
+
+    ProgressWindow progressWindow;
+    if (!silent) {
+        g_progressWindow = &progressWindow;
+        progressWindow.show();
+        reportProgress(L"准备回退", 0);
+    }
+
+    std::wstring error;
+    const bool rolledBack = rollbackToLatestBackup(target, waitPid, &error);
+    if (!silent) {
+        if (rolledBack)
+            Sleep(300); // 让用户看到 100% 和“回退完成”，再关闭进度窗。
+        g_progressWindow = nullptr;
+        progressWindow.close();
+    }
+    if (!rolledBack) {
+        logLine(L"回退失败：" + error);
+        if (!silent)
+            MessageBoxW(nullptr, error.c_str(), L"回退失败", MB_ICONERROR);
+        return 1;
+    }
+
+    const std::wstring app = pathJoin(target, L"MusicVideoPlayer.exe");
+    if (fileExists(app)) {
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process{};
+        std::wstring command = L"\"" + app + L"\"";
+        if (!CreateProcessW(app.c_str(), command.data(), nullptr, nullptr, FALSE,
+                            0, nullptr, target.c_str(), &startup, &process)) {
+            logLine(L"回退成功，但重启主程序失败");
+            if (!silent)
+                MessageBoxW(nullptr, L"已回退到上一版本，但无法自动重启，请手动启动。",
+                            L"回退完成", MB_ICONWARNING);
+            return 0;
+        }
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    }
+    logLine(L"回退完成");
+    return 0;
+}
+
 int runJob(const std::wstring &jobPath, bool silent)
 {
     Job job;
@@ -1305,6 +1424,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
     bool silent = false;
     std::wstring jobPath;
     std::wstring recoverTarget;
+    std::wstring rollbackTarget;
     DWORD waitPid = 0;
     for (int i = 1; i < argc; ++i) {
         const std::wstring argument = argv[i];
@@ -1315,6 +1435,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
             ++i;
         } else if (argument == L"--recover" && i + 1 < argc) {
             recoverTarget = argv[i + 1];
+            ++i;
+        } else if (argument == L"--rollback" && i + 1 < argc) {
+            rollbackTarget = argv[i + 1];
             ++i;
         } else if (argument == L"--wait-pid" && i + 1 < argc) {
             waitPid = static_cast<DWORD>(std::wcstoul(argv[i + 1], nullptr, 10));
@@ -1335,6 +1458,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
             if (!silent)
                 MessageBoxW(nullptr, error.c_str(), L"更新恢复失败", MB_ICONERROR);
         }
+    } else if (!rollbackTarget.empty()) {
+        result = runRollback(rollbackTarget, waitPid, silent);
     } else if (!jobPath.empty()) {
         result = runJob(jobPath, silent);
     }

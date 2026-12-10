@@ -24,6 +24,14 @@ qint64 clearAll();
 /// @return 删除的目录数。
 int removeObsoleteVersions(const QString &currentVersion);
 
+/// @brief 当前可用于回退的备份目录名（`版本-时间戳`）；没有返回空串。
+/// @note 安装成功后上游只保留最新一份，这里按目录名倒序取第一个，与
+///       pruneBackups 的排序口径一致；半安装状态下备份是恢复依据，不对外暴露。
+QString latestBackupName();
+
+/// @brief latestBackupName() 对应的版本号；没有备份返回空串。
+QString latestBackupVersion();
+
 /// @brief 只保留最近 keep 份回退备份，按目录名（版本-时间戳）倒序。
 /// @return 删除的备份目录数。
 int pruneBackups(int keep);

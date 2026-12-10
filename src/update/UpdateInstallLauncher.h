@@ -17,6 +17,10 @@ bool updaterAvailable();
 bool launch(const UpdateManifest &manifest, const QString &packagePath,
             QString *error = nullptr);
 
+/// @brief 启动更新助手，把程序目录回退到安装时保留的上一版本备份。
+/// @note 与安装同样要先把助手复制到 Data/update，等主程序退出后才替换文件。
+bool launchRollback(QString *error = nullptr);
+
 } // namespace UpdateInstallLauncher
 
 #endif // UPDATE_INSTALL_LAUNCHER_H

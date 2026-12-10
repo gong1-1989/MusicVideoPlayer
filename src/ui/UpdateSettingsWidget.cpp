@@ -2,6 +2,7 @@
 
 #include "settings/AppSettings.h"
 #include "update/UpdateCache.h"
+#include "update/UpdateInstallLauncher.h"
 #include "update/UpdateSession.h"
 #include "util/ByteFormat.h"
 #include "util/Logging.h"
@@ -225,6 +226,11 @@ void UpdateSettingsWidget::buildUi()
 
     auto *cacheRow = new QHBoxLayout;
     cacheRow->setSpacing(8);
+    m_rollbackButton = new QPushButton(tr("回退到上一版本"));
+    m_rollbackButton->setObjectName(QStringLiteral("btn_rollbackUpdate"));
+    cacheRow->addWidget(m_rollbackButton);
+    connect(m_rollbackButton, &QPushButton::clicked, this,
+            &UpdateSettingsWidget::rollbackToPreviousVersion);
     m_clearCacheButton = new QPushButton(tr("清理更新缓存"));
     m_clearCacheButton->setObjectName(QStringLiteral("btn_clearUpdateCache"));
     cacheRow->addWidget(m_clearCacheButton);
@@ -509,6 +515,66 @@ void UpdateSettingsWidget::refreshCacheInfo()
     if (!m_cacheInfo)
         return;
     m_cacheInfo->setText(tr("当前更新缓存占用：%1").arg(formatBytes(UpdateCache::bytes())));
+    if (!m_rollbackButton)
+        return;
+    const QString backupVersion = UpdateCache::latestBackupVersion();
+    // 没有备份、正在下载时都不允许回退：前者没有回退材料，后者替换会被打断。
+    m_rollbackButton->setEnabled(!backupVersion.isEmpty() && !m_session->isDownloading());
+    m_rollbackButton->setToolTip(
+        backupVersion.isEmpty()
+            ? tr("没有可回退的上一版本：更新成功后才会保留一份备份。")
+            : tr("把程序文件回退到 %1，回退完成后程序会自动重启。").arg(backupVersion));
+}
+
+/// @brief 用安装时保留的备份回退到上一版本。
+/// @note 只替换程序文件，Data 目录（播放列表、设置、缓存）原地保留；下载中或
+///       上次更新未收尾时拒绝，避免两份助手同时替换同一批文件。
+void UpdateSettingsWidget::rollbackToPreviousVersion()
+{
+    const QString backupVersion = UpdateCache::latestBackupVersion();
+    if (backupVersion.isEmpty()) {
+        QMessageBox::information(
+            this, tr("没有可回退的版本"),
+            tr("只有成功更新之后才会保留一份上一版本的备份。"));
+        return;
+    }
+    if (m_session->isDownloading()) {
+        MVP_LOG_WARNING(lcUpdateSettingsWidget) << "下载进行中，拒绝回退";
+        QMessageBox::warning(this, tr("正在下载"),
+                             tr("更新包正在下载，完成或取消后再回退。"));
+        return;
+    }
+    if (UpdateCache::hasInterruptedUpdate()) {
+        MVP_LOG_WARNING(lcUpdateSettingsWidget) << "存在未完成更新，拒绝回退";
+        QMessageBox::warning(
+            this, tr("存在未完成更新"),
+            tr("上次更新尚未收尾，请先重启程序完成恢复，再回退到上一版本。"));
+        return;
+    }
+    if (!UpdateInstallLauncher::updaterAvailable()) {
+        MVP_LOG_WARNING(lcUpdateSettingsWidget) << "程序目录缺少更新助手，无法回退";
+        QMessageBox::warning(
+            this, tr("无法回退"),
+            tr("程序目录缺少 mvp_updater.exe，请下载完整发布包后覆盖安装。"));
+        return;
+    }
+
+    const auto answer = QMessageBox::question(
+        this, tr("回退到上一版本"),
+        tr("将把程序文件回退到 %1，完成后程序会自动重启。\n"
+           "播放列表、设置和 Data 目录不受影响。是否继续？")
+            .arg(backupVersion));
+    if (answer != QMessageBox::Yes)
+        return;
+
+    QString launchError;
+    if (!UpdateInstallLauncher::launchRollback(&launchError)) {
+        MVP_LOG_WARNING(lcUpdateSettingsWidget) << "回退助手启动失败" << launchError;
+        QMessageBox::warning(this, tr("无法回退"), launchError);
+        return;
+    }
+    MVP_LOG_INFO(lcUpdateSettingsWidget) << "回退助手已启动，准备退出主程序" << backupVersion;
+    QCoreApplication::quit();
 }
 
 void UpdateSettingsWidget::clearUpdateCache()

@@ -1011,6 +1011,7 @@ private slots:
     void playbackCandidateUrlsKeepOriginalAsFallback();
     void lineCenterStorePersistsProbeAndLock();
     void updateCacheKeepsRecoveryDataWhileInterrupted();
+    void updateCacheExposesLatestBackupForRollback();
     void mediaItemValidity();
     void mediaIdentityUsesStableWebUrl();
     void dedupeItemsKeepsFirstOccurrence();
@@ -6148,6 +6149,45 @@ void CoreLogicTest::updateCacheKeepsRecoveryDataWhileInterrupted()
     QVERIFY(UpdateCache::clearAll() > 0);
     QVERIFY(!QFileInfo::exists(job));
     QVERIFY(!QFileInfo::exists(backupManifest));
+}
+
+void CoreLogicTest::updateCacheExposesLatestBackupForRollback()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QByteArray oldDataDir = qgetenv("MVP_DATA_DIR");
+    const bool hadDataDir = qEnvironmentVariableIsSet("MVP_DATA_DIR");
+    struct EnvGuard
+    {
+        QByteArray oldValue;
+        bool had = false;
+        ~EnvGuard()
+        {
+            if (had)
+                qputenv("MVP_DATA_DIR", oldValue);
+            else
+                qunsetenv("MVP_DATA_DIR");
+        }
+    } guard{oldDataDir, hadDataDir};
+    qputenv("MVP_DATA_DIR", temp.path().toUtf8());
+
+    const QString backupRoot = QDir(temp.path())
+                                   .filePath(QStringLiteral("update/backup"));
+    QVERIFY(QDir().mkpath(QDir(backupRoot).filePath(QStringLiteral("1.1.12-20261210-100000"))));
+    QVERIFY(QDir().mkpath(QDir(backupRoot).filePath(QStringLiteral("1.1.13-20261211-090000"))));
+
+    // 目录名倒序即最新在前，版本号取第一段（版本号本身不含 '-'）。
+    QCOMPARE(UpdateCache::latestBackupName(), QStringLiteral("1.1.13-20261211-090000"));
+    QCOMPARE(UpdateCache::latestBackupVersion(), QStringLiteral("1.1.13"));
+
+    const QString marker = QDir(temp.path()).filePath(QStringLiteral("update/inprogress.txt"));
+    QFile markerFile(marker);
+    QVERIFY(markerFile.open(QIODevice::WriteOnly));
+    QVERIFY(markerFile.write("x") == 1);
+    markerFile.close();
+    // 半安装状态下备份是恢复依据，不能引导用户在设置页里回退。
+    QVERIFY(UpdateCache::latestBackupName().isEmpty());
+    QVERIFY(UpdateCache::latestBackupVersion().isEmpty());
 }
 
 QTEST_GUILESS_MAIN(CoreLogicTest)

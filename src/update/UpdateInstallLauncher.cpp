@@ -118,3 +118,48 @@ bool UpdateInstallLauncher::launch(const UpdateManifest &manifest,
     MVP_LOG_INFO(lcUpdateInstall) << "更新助手已启动" << runUpdater << manifest.version;
     return true;
 }
+
+bool UpdateInstallLauncher::launchRollback(QString *error)
+{
+    if (error != nullptr)
+        error->clear();
+
+    const QString sourceUpdater = updaterPath();
+    if (!QFileInfo(sourceUpdater).isFile()) {
+        MVP_LOG_WARNING(lcUpdateInstall) << "更新助手不存在，无法回退" << sourceUpdater;
+        if (error != nullptr)
+            *error = QStringLiteral("程序目录缺少 mvp_updater.exe，无法自动回退。");
+        return false;
+    }
+
+    const QString targetDir = QCoreApplication::applicationDirPath();
+    const QString updateDir = QDir(StoragePaths::dataDir()).filePath(QStringLiteral("update"));
+    if (!QDir().mkpath(updateDir)) {
+        MVP_LOG_WARNING(lcUpdateInstall) << "更新工作目录创建失败" << updateDir;
+        if (error != nullptr)
+            *error = QStringLiteral("无法创建更新工作目录：%1").arg(updateDir);
+        return false;
+    }
+
+    // 与安装同一套做法：助手不能从程序目录直接运行，先复制到 Data/update。
+    const QString runUpdater = QDir(updateDir).filePath(QStringLiteral("mvp_updater_run.exe"));
+    QFile::remove(runUpdater);
+    if (!QFile::copy(sourceUpdater, runUpdater)) {
+        MVP_LOG_WARNING(lcUpdateInstall) << "更新助手复制到临时目录失败" << runUpdater;
+        if (error != nullptr)
+            *error = QStringLiteral("无法复制更新助手到临时目录");
+        return false;
+    }
+
+    const QStringList arguments = {
+        QStringLiteral("--rollback"), targetDir,
+        QStringLiteral("--wait-pid"), QString::number(QCoreApplication::applicationPid())};
+    if (!QProcess::startDetached(runUpdater, arguments, updateDir)) {
+        MVP_LOG_WARNING(lcUpdateInstall) << "回退助手进程启动失败" << runUpdater;
+        if (error != nullptr)
+            *error = QStringLiteral("无法启动回退助手");
+        return false;
+    }
+    MVP_LOG_INFO(lcUpdateInstall) << "回退助手已启动" << runUpdater << targetDir;
+    return true;
+}

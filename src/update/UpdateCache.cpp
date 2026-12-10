@@ -176,6 +176,33 @@ int pruneBackups(int keep)
     return removed;
 }
 
+QString latestBackupName()
+{
+    if (hasInterruptedUpdate())
+        return QString();
+    QDir backupDir(QDir(updateDir()).filePath(QStringLiteral("backup")));
+    if (!backupDir.exists())
+        return QString();
+
+    QString name;
+    const QFileInfoList dirs =
+        backupDir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    for (const QFileInfo &dir : dirs) {
+        if (name.isEmpty() || dir.fileName() > name)
+            name = dir.fileName();
+    }
+    return name;
+}
+
+QString latestBackupVersion()
+{
+    const QString name = latestBackupName();
+    if (name.isEmpty())
+        return QString();
+    // 目录名是“版本-YYYYMMDD-HHMMSS”，版本号本身不含 '-'，取第一段即可。
+    return name.section(QLatin1Char('-'), 0, 0);
+}
+
 int removeStaleFiles()
 {
     if (hasInterruptedUpdate())
