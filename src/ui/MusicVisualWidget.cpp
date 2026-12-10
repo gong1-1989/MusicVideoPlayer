@@ -14,6 +14,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QRadialGradient>
+#include <QRandomGenerator>
 #include <QResizeEvent>
 #include <QShowEvent>
 #include <QTimer>
@@ -297,13 +298,11 @@ MusicVisualWidget::MusicVisualWidget(QWidget *parent)
         update();
     });
 
-    // 浮尘初始位置用固定种子的线性同余发生器算一次：不依赖 QRandomGenerator，
-    // 每次启动、每台机器都得到同一片分布，离屏截图才能做像素断言。
+    // 浮尘每次启动重新随机分布：用 QRandomGenerator 取真随机，
+    // 同一个程序多开几次、换台机器也不会有两块一模一样的“星座”。
     {
-        quint32 seed = 0x9E3779B9u;
-        auto nextRand = [&seed]() -> qreal {
-            seed = seed * 1664525u + 1013904223u;
-            return qreal((seed >> 8) & 0x00FFFFFFu) / qreal(0x01000000u);
+        auto nextRand = []() -> qreal {
+            return QRandomGenerator::global()->generateDouble();
         };
         m_dust.reserve(kDustCount);
         for (int i = 0; i < kDustCount; ++i) {
@@ -311,8 +310,9 @@ MusicVisualWidget::MusicVisualWidget(QWidget *parent)
             p.nx = nextRand();
             p.ny = nextRand();
             // 小的飘得慢、大的飘得快，整片才有层次而不是整体平移。
-            p.rFactor = 0.0016 + 0.0020 * nextRand();
-            p.rise = 0.00055 + 0.00090 * (p.rFactor - 0.0016) / 0.0020;
+            p.rFactor = 0.0018 + 0.0022 * nextRand();
+            // 上浮速度在初版基础上整体 ×1.15：实机看下来偏慢，略快一点才像“在飘”。
+            p.rise = (0.00055 + 0.00090 * nextRand()) * 1.15;
             p.phase = nextRand() * 6.2831853;
             m_dust.push_back(p);
         }
@@ -677,8 +677,9 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
                                 + rect.width() * 0.004 * qSin(m_phase * 0.7 + dust.phase);
             const qreal dustY = rect.top() + rect.height() * (0.215 + 0.150 * dust.ny);
             // 每颗自己的闪烁相位，避免整片一起明灭像在闪灯。
-            const qreal twinkle = 0.55 + 0.45 * qSin(m_phase * 1.3 + dust.phase * 2.0);
-            const int dustAlpha = qRound((9.0 + 42.0 * drive + 16.0 * beat) * twinkle);
+            // 起伏只留 0.78~1.00：颗粒要“看得见”，不能再若隐若现地忽明忽暗。
+            const qreal twinkle = 0.78 + 0.22 * qSin(m_phase * 1.3 + dust.phase * 2.0);
+            const int dustAlpha = qRound((14.0 + 64.0 * drive + 20.0 * beat) * twinkle);
             if (dustAlpha <= 2)
                 continue;
             painter.setBrush(withAlpha(dustColor, qBound(0, dustAlpha, 255)));
