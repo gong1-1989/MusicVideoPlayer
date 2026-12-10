@@ -715,10 +715,16 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
                                               / kRingWaveBreaths + 1.0,
                                           1.0);
             const qreal wavePos = (ringK[i] - ringK[0]) / waveSpan;
-            const qreal waveDist = std::fmod(waveS - wavePos + 1.5, 1.0) - 0.5;
+            // 距离不环回：环回会把 0 与 1 当成同一点，浪峰在核心那一刻最外圈同时被点亮，
+            // 变成两头同时起 crest。改成线性距离后浪峰从核心生出、到 1.66R 淡出，再回核心重来。
+            const qreal waveDist = waveS - wavePos;
+            // 起点留 6%、终点留 10% 做淡入淡出，避免回卷瞬间亮度硬跳。
+            const qreal waveEdge =
+                qMin<qreal>(1.0, qMin<qreal>(waveS / 0.06, (1.0 - waveS) / 0.10));
             const qreal waveBump =
                 std::exp(-(waveDist * waveDist)
-                         / (2.0 * kRingWaveSigma * kRingWaveSigma));
+                         / (2.0 * kRingWaveSigma * kRingWaveSigma))
+                * waveEdge;
             // 鼓点是一次性冲击，没法用相位表达，仍按帧延迟：第 1 圈 1 帧、第 10 圈 10 帧。
             const int idx = qBound(0, kRingPulseFrames - 1 - (i + 1), kRingPulseFrames - 1);
             const qreal lagBeat = m_ringBeat.at(idx);
@@ -729,21 +735,24 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
             // 衰减系数从 0.76 放宽到 0.50：外圈原来只剩 1.8px，实机几乎看不见，
             // 现在内圈 0.018R（529 高约 4.9px）、最外圈约 0.0091R（约 2.5px）。
             const qreal ringAmp = 0.018 * std::exp(-0.50 * (ringK[i] - ringK[0]))
-                                  * (breath + 0.55 * waveBump
+                                  * (breath + 0.90 * waveBump
                                      + 0.36 * lagBeat);
             const qreal ringScale = 1.0 + ringAmp / ringK[i];
-            // alpha 分两层：全体呼吸 0.28、浪峰再叠 0.42（0.58~1.28）。
-            // 慢速浪能不能看见主要靠“亮”这一维，半径那几像素在小屏上很难分辨。
-            const qreal ringPulse = 0.58 + 0.28 * breath + 0.42 * waveBump
+            // alpha 分三层：底 0.50、全体呼吸 0.06、浪峰 0.95（峰值约 1.5，约底色的 3 倍）。
+            // 上一版错在把呼吸的 0.28 压过浪峰的 0.42：整排明灭盖住了那道亮带，
+             // 十道圈的 alpha 本身就是 82→8 递减，浪峰那 0.42 换算成像素只有十几个灰阶，读不出来。
+            const qreal ringPulse = 0.50 + 0.06 * breath + 0.95 * waveBump
                                     + 0.08 * lagBeat;
             // 亮度仍按当前平均能量走（这是“多响”而不是“波动”），
             // 只有胀缩/明灭的脉冲按圈延迟。
             const int alpha = light
                 ? qRound(ringA[i] * 0.55 * (0.62 + 0.75 * drive) * ringPulse)
                 : qRound(ringA[i] * (0.60 + 0.75 * drive) * ringPulse);
+            // 浪峰圈同时加粗到约 2.5px：1px 细线单靠 alpha 差在实机读不出来，
+            // 粗细是让“浪头”能被一眼看到的唯一可靠维度。
             painter.setPen(QPen(light ? withAlpha(lit.ring, alpha)
                                       : withAlpha(pal.glowMid, alpha),
-                                1.0));
+                                1.0 + 1.5 * waveBump));
             painter.drawEllipse(core, glowRadius * ringK[i] * ringScale,
                                 glowRadius * ringK[i] * ringScale);
         }

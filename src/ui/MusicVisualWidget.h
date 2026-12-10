@@ -90,8 +90,9 @@ private:
     /// “浪”由一道向外滚动的亮度浪峰表达，鼓点仍按帧逐圈延迟。
     /// 浪峰每 kRingWaveBreaths 个呼吸从核心滚到最外圈。
     static constexpr qreal kRingWaveBreaths = 5.0;
-    /// 浪峰宽度（沿归一化半径 0~1 的高斯 sigma）：0.11 约覆盖 3 道圈，越小越像一道细亮带。
-    static constexpr qreal kRingWaveSigma = 0.11;
+    /// 浪峰宽度（沿归一化半径 0~1 的高斯 sigma）：圈距是 0.1，
+    /// 0.07 让峰值圈明显亮于邻居（0.36 强度）、再下一圈几乎为 0，是一道窄亮带。
+    static constexpr qreal kRingWaveSigma = 0.07;
     /// 鼓点队列长度：第 10 圈延迟 10 帧，取 12 帧留余量。
     static constexpr int kRingPulseFrames = 12;
     QVector<qreal> m_ringBeat;
