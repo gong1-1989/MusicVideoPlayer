@@ -20,6 +20,7 @@
 #include <QUrl>
 #include <QtMath>
 
+#include <cmath>
 #include <utility>
 
 Q_LOGGING_CATEGORY(lcMusicVisual, "mvp.ui.musicvisual")
@@ -269,6 +270,11 @@ MusicVisualWidget::MusicVisualWidget(QWidget *parent)
             m_discRotation += kDiscDegreesPerFrame;
             if (m_discRotation >= 360.0)
                 m_discRotation -= 360.0;
+            // 歌名跑马灯直接借这个 33ms 节拍推进，不再为标题单开定时器：
+            // 动感视图本来每帧都要重绘，多算一个整数偏移没有额外开销。
+            m_titleScrollPx += 2.0;
+            if (m_titleScrollPx > 100000.0)
+                m_titleScrollPx = 0.0;
         }
         if (m_audioSpectrumAge < 1000)
             m_audioSpectrumAge += 33;
@@ -305,6 +311,8 @@ MusicVisualWidget::~MusicVisualWidget()
 void MusicVisualWidget::setTrack(const MediaItem &item)
 {
     m_item = item;
+    // 换歌必须把歌名跑马灯归位，否则新标题会从上一首的偏移处开始滚。
+    m_titleScrollPx = 0.0;
     m_sourceDisplayName.clear();
     m_cover = QPixmap();
     m_coverScaled = QPixmap();
@@ -396,6 +404,7 @@ void MusicVisualWidget::reset()
     m_lyricIndex = -1;
     m_phase = 0.0;
     m_discRotation = 0.0;
+    m_titleScrollPx = 0.0;
     m_playing = false;
     if (m_timer != nullptr)
         m_timer->stop();
@@ -997,9 +1006,9 @@ void MusicVisualWidget::drawTrackInfo(QPainter &painter, const QRectF &rect, int
     painter.setFont(titleFont);
 
     const QFontMetrics titleMetrics(titleFont);
-    const QString title = titleMetrics.elidedText(
-        m_item.title.isEmpty() ? tr("未知曲目") : m_item.title, Qt::ElideRight,
-        int(blockWidth));
+    const QString fullTitle = m_item.title.isEmpty() ? tr("未知曲目") : m_item.title;
+    // 放得下就按原来的右对齐静态绘制；放不下才进跑马灯，避免短标题也无谓晃动。
+    const qreal fullTitleWidth = titleMetrics.horizontalAdvance(fullTitle);
     const qreal titleTop = rect.top() + rect.height() * 0.315;
     QLinearGradient titleInk(left, titleTop, left, titleTop + titlePx * 1.35);
     if (m_lightTheme) {
@@ -1013,8 +1022,24 @@ void MusicVisualWidget::drawTrackInfo(QPainter &painter, const QRectF &rect, int
         titleInk.setColorAt(1.0, pal.titleLo);
     }
     painter.setPen(QPen(QBrush(titleInk), 1.0));
-    painter.drawText(QRectF(left, titleTop, blockWidth, titlePx * 1.35),
-                     Qt::AlignRight | Qt::AlignVCenter, title);
+    const QRectF titleBox(left, titleTop, blockWidth, titlePx * 1.35);
+    if (fullTitleWidth <= blockWidth) {
+        painter.drawText(titleBox, Qt::AlignRight | Qt::AlignVCenter, fullTitle);
+    } else {
+        // 歌名跑马灯：裁剪在标题块内横向滚动，两段首尾相接无缝回环。
+        // 相位由 33ms 主定时器推进（见构造函数），暂停时自然停住。
+        painter.save();
+        painter.setClipRect(titleBox);
+        const qreal gap = titlePx * 0.9;
+        const qreal period = fullTitleWidth + gap;
+        const qreal offset = std::fmod(m_titleScrollPx, period);
+        painter.drawText(QRectF(left - offset, titleTop, fullTitleWidth, titlePx * 1.35),
+                         Qt::AlignLeft | Qt::AlignVCenter, fullTitle);
+        painter.drawText(
+            QRectF(left - offset + period, titleTop, fullTitleWidth, titlePx * 1.35),
+            Qt::AlignLeft | Qt::AlignVCenter, fullTitle);
+        painter.restore();
+    }
 
     // 元信息：歌手 · 品质 · 来源 · 暂停，全部并成一行小字。
     QStringList metaParts;

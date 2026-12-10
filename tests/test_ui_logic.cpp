@@ -284,6 +284,7 @@ private slots:
     void musicVisualWidgetDrawsCoverOnDisc();
     void musicVisualWidgetDiscRotationFreezesWhenPaused();
     void musicVisualWidgetLyricHighlightChangesFrame();
+    void musicVisualWidgetTitleScrollsOnlyWhenTooLong();
     /// 视频层（VideoStage + VideoSurface）圆角裁剪与描边。
     void videoStageClipsSurfaceToRoundedCorners();
 };
@@ -2843,6 +2844,63 @@ void UiLogicTest::musicVisualWidgetLyricHighlightChangesFrame()
     const QImage clearedFrame = widget.grab().toImage();
     QVERIFY(!clearedFrame.isNull());
     QVERIFY(changedPixelRatio(clearedFrame, firstLine) > 0.005);
+}
+
+/// @brief 动感视图歌名只在放不下时跑马灯，放得下必须纹丝不动。
+/// @note 用户报“动感视图歌名只有省略号”：这条锁住「超宽就滚、不超宽不滚」，
+///       且滚动相位来自 33ms 主定时器，不额外开定时器。
+void UiLogicTest::musicVisualWidgetTitleScrollsOnlyWhenTooLong()
+{
+    MusicVisualWidget widget;
+    widget.resize(700, 360);
+    widget.setVisualTheme(0);
+    widget.setLightTheme(false);
+    widget.setUiFontPx(13);
+    widget.setPlaying(true);
+    widget.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&widget));
+
+    // 与 drawTrackInfo() 同一套几何：非紧凑布局下标题块 = 0.345 宽、右端贴 0.945。
+    const QImage probe = widget.grab().toImage();
+    const qreal w = probe.width();
+    const qreal h = probe.height();
+    const qreal blockWidth = qMax(140.0, w * 0.345);
+    const qreal left = w * 0.945 - blockWidth;
+    const qreal titlePx = qBound(39.0, h * 0.138, 78.0);
+    const QRect band(int(left), int(h * 0.315), int(blockWidth), int(titlePx * 1.35));
+    QVERIFY(band.isValid());
+
+    MediaItem longItem;
+    longItem.type = MediaType::Music;
+    longItem.title = QStringLiteral(
+        "张韶涵 - 周深 - 一路生花 现场版 完整超长歌名用来验证跑马灯是否真的滚动起来");
+    longItem.artist = QStringLiteral("测试歌手");
+    longItem.durationMs = 227000;
+    longItem.url = QUrl(QStringLiteral("file:///tmp/mvp_title_marquee.mp3"));
+    widget.setTrack(longItem);
+    QTest::qWait(120);
+    const QImage longFirst = widget.grab().toImage();
+    QTest::qWait(220);
+    const QImage longSecond = widget.grab().toImage();
+    const qreal longRatio = changedPixelRatio(longFirst.copy(band), longSecond.copy(band));
+
+    // 短标题：不允许任何滚动，标题块内只应剩背景自身的细微动画。
+    MediaItem shortItem = longItem;
+    shortItem.title = QStringLiteral("精卫");
+    widget.setTrack(shortItem);
+    QTest::qWait(120);
+    const QImage shortFirst = widget.grab().toImage();
+    QTest::qWait(220);
+    const QImage shortSecond = widget.grab().toImage();
+    const qreal shortRatio = changedPixelRatio(shortFirst.copy(band), shortSecond.copy(band));
+    // 实测：超长标题约 1% 像素变化（离线环境缺中文字体时字形是空心方框，实测偏小），
+    // 短标题恒为 0——标题块内只有背景自身的微弱动画。
+    qDebug() << "title band ratio long:" << longRatio << "short:" << shortRatio;
+
+    QVERIFY2(longRatio > 0.003, qPrintable(QString::number(double(longRatio))));
+    QVERIFY2(shortRatio < longRatio * 0.35,
+             qPrintable(QString::number(double(shortRatio)) + " vs "
+                        + QString::number(double(longRatio))));
 }
 
 /// @brief 视频舞台的圆角必须真的裁掉四角（否则视频会顶破圆角外框）。

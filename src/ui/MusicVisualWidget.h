@@ -87,6 +87,9 @@ private:
     int m_uiFontPx = 13;
     int m_visualTheme = 0;
     qreal m_phase = 0.0;
+    /// 歌名跑马灯的水平偏移（像素）：只在歌名放不下时由 33ms 主定时器推进，
+    /// 换歌/复位时归零，放得下的短标题不参与。
+    qreal m_titleScrollPx = 0.0;
     /// 唱片/音符顺时针旋转角（度）；只在播放时递增，暂停时冻结在最后一帧。
     qreal m_discRotation = 0.0;
     int m_coverScaledRadius = 0;
