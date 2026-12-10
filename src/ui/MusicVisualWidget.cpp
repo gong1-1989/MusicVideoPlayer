@@ -602,7 +602,7 @@ bool MusicVisualWidget::eventFilter(QObject *watched, QEvent *event)
     return QWidget::eventFilter(watched, event);
 }
 
-/// @brief 绘制“光晕核心”舞台：竖向渐变底、细网格、多色标核心光、气层与三圈内环。
+/// @brief 绘制“光晕核心”舞台：竖向渐变底、细网格、多色标核心光、十道同心光圈与结构层。
 /// @note 全部由渐变 + 描边 + 路径构成，不依赖模糊核、shader 或位图遮罩，
 ///       因此在任何平台、任何缩放比例下都能 1:1 复现同一张画面。
 void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
@@ -635,11 +635,11 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
     for (qreal y = rect.top(); y < rect.bottom(); y += gridStep)
         painter.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y));
 
-    // 音频驱动：整幅频谱的平均能量（上一帧算好）决定主光半径、各层 alpha 与弧宽。
-    // 没有这一层，背景在主光、气层、核、星芒上完全静止，只有点阵和弧在动。
+    // 音频驱动：整幅频谱的平均能量（上一帧算好）决定主光半径、各层 alpha 与光圈亮度。
+    // 没有这一层，主光、光圈、核、星芒、浮尘全都静止，只剩点阵在动。
     const qreal drive = qBound(0.0, m_energyGlow, 1.0);
-    // 呼吸是独立的低频振荡器（0→1 往返）；鼓点脉冲叠在上面，
-    // 给主光一次额外的心跳。原先副光靠错相 1.6rad 避免同步，副光取消后一并去掉。
+    // 呼吸是独立的低频振荡器（0→1 往返），频率随平均能量加快；鼓点脉冲叠在上面，
+    // 给主光一次额外的心跳。十道光圈共用这一相位，只在幅度与亮度上做外传衰减。
     const qreal breath = 0.5 - 0.5 * qCos(m_breathPhase);
     const qreal beat = qBound(0.0, m_beatPulse, 1.0);
     const qreal glowBoost =
@@ -696,20 +696,19 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
 
         painter.setPen(Qt::NoPen);
 
-        // 十道同心光圈做“气层”：半径从 0.30R 等距铺到 1.66R，alpha 逐圈递减。
-        // 原来是两套间距（内环 0.30/0.46/0.62、气层 1.06/1.22/1.44/1.66），
-        // 第 3 道与第 4 道之间空出 0.44R，实机看就是“中间缺一圈”，所以并成一条等距序列。
+        // 十道同心光圈就是主光的“气层”：半径从 0.30R 等距铺到 1.66R（每道 0.151R），
+        // alpha 依次 82/63/49/38/29/22/17/13/10/8。间距必须是单条等距序列——
+        // 拆成内环 + 外层两套间距时，内环末端 0.62R 到外层首圈 1.06R 会空出 0.44R，
+        // 实机看就是“中间缺一圈”。
         static const double ringK[10] = {0.30, 0.451, 0.602, 0.753, 0.904,
                                          1.056, 1.207, 1.358, 1.509, 1.66};
         static const int ringA[10] = {82, 63, 49, 38, 29, 22, 17, 13, 10, 8};
         painter.setBrush(Qt::NoBrush);
         for (int i = 0; i < 10; ++i) {
-            // 浪花：十道圈与主光同频同相地呼吸——同相才不会互相抵消。
-            // 上一版每圈后移半个周期（π），相邻两圈正好反相：一组外扩时另一组内收，
-            // 相邻圈的间隙几乎不变，奇数圈看着像原地不动。这是反相的必然结果，调幅度没用。
-            // 现在把“呼吸”和“浪”拆成两件事：
-            // 呼吸全体同步（频率与主光完全一致，每一圈都能看出胀缩）；
-            // “浪”是一道向外滚动的亮度浪峰，每 kRingWaveBreaths 个呼吸从核心滚到最外圈。
+            // 浪花 = 全体同步的呼吸 + 一道向外滚动的亮度浪峰。
+            // 呼吸必须同相：若逐圈错开半个周期，相邻两圈会反相（一圈外扩一圈内收），
+            // 圈间距几乎不变，读出来是原地上下振动而不是向外传的浪。
+            // 浪峰每 kRingWaveBreaths 个呼吸从核心滚到最外圈，相邻两圈亮起时间错开约半个呼吸。
             const qreal waveSpan = ringK[9] - ringK[0];
             const qreal waveS = std::fmod(m_breathPhase / (2.0 * 3.14159265)
                                               / kRingWaveBreaths + 1.0,
@@ -732,15 +731,15 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
             // 按“相对 glowRadius 的绝对位移”指数衰减（每往外 1R 衰到 e^-0.50 ≈ 0.61），
             // 再除以 ringK 换成相对本圈半径的比例——若十道圈都给固定百分比，
             // 1.66R 那道换算成像素反而比内圈更大，看着是外圈在主导，正好反了。
-            // 衰减系数从 0.76 放宽到 0.50：外圈原来只剩 1.8px，实机几乎看不见，
-            // 现在内圈 0.018R（529 高约 4.9px）、最外圈约 0.0091R（约 2.5px）。
+            // 系数取 0.50：内圈峰值 0.018R（529 高约 4.9px），最外圈约 0.0091R（约 2.5px）；
+            // 再往外衰就低于 2px，实机看不见了。
             const qreal ringAmp = 0.018 * std::exp(-0.50 * (ringK[i] - ringK[0]))
                                   * (breath + 0.90 * waveBump
                                      + 0.36 * lagBeat);
             const qreal ringScale = 1.0 + ringAmp / ringK[i];
             // alpha 分三层：底 0.50、全体呼吸 0.06、浪峰 0.95（峰值约 1.5，约底色的 3 倍）。
-            // 上一版错在把呼吸的 0.28 压过浪峰的 0.42：整排明灭盖住了那道亮带，
-             // 十道圈的 alpha 本身就是 82→8 递减，浪峰那 0.42 换算成像素只有十几个灰阶，读不出来。
+            // 呼吸只留 0.06 是刻意的：光圈 alpha 本身就从 82 递减到 8，
+            // 呼吸一旦压过浪峰，整排一起明灭会把窄亮带盖掉，只剩“全场闪”。
             const qreal ringPulse = 0.50 + 0.06 * breath + 0.95 * waveBump
                                     + 0.08 * lagBeat;
             // 亮度仍按当前平均能量走（这是“多响”而不是“波动”），
@@ -850,7 +849,7 @@ void MusicVisualWidget::drawSpectrum(QPainter &painter, const QRectF &rect)
             // 和高频乐器各自对应。dBFS 映射后再做一次 gamma，让系统音量
             // 偏低时也能看清细节。
             target = qBound(0.0, qreal(m_audioSpectrum.at(i)), 1.0);
-            // 0.60 的 gamma 比原来的 0.72 更抬低电平，安静段也有可见起伏。
+            // gamma 0.60 抬低电平，安静段也有可见起伏。
             target = qPow(target, 0.60);
             // 低频（鼓点段）多给 15%，高端收 8%：眼睛先抓到的是低频的冲击。
             if (i < 12)
@@ -887,15 +886,12 @@ void MusicVisualWidget::drawSpectrum(QPainter &painter, const QRectF &rect)
 
     energy /= count;
 
-    // 平均能量推给主光/副光/气层用：上升快、回落慢，画面才不会跟着每一帧抖。
-    // 之前主光整块是死的，只有点阵和虹彩弧在动，用户看到的是“只有一条彩虹带在律动”。
-    // 上跳系数从 0.40 收到 0.26：原来音量一抬头，整团光一两帧内就鼓到位，
-    // 实机看着是“猛地一跳”；0.26 约 4 帧跟上，仍然跟得紧，但没有硬边。
+    // 平均能量推给主光、十道光圈、核、星芒与浮尘：上跳 0.26（约 4 帧跟上）、
+    // 回落 0.12（约 8 帧收完）。上跳刻意放慢，一两帧到位会让整团光“猛地一跳”。
     m_energyGlow += (energy - m_energyGlow)
                     * (reset ? 1.0 : (energy > m_energyGlow ? 0.26 : 0.12));
-    // 起音判定：平均能量突然上跳就是一次鼓点，给光球叠一个额外脉冲。
-    // 起音不再一帧拉满：直接置 1 会让主光半径/亮度在一帧内跳 5%，看着发跳。
-    // 改成每帧向 1 靠拢 0.42（约 3 帧到峰）：鼓点还弹得出来，但没有硬边。
+    // 起音判定：平均能量突然上跳（> 0.06）就是一次鼓点，给主光叠一个额外脉冲。
+    // 每帧向 1 靠拢 0.42（约 3 帧到峰）：一帧置满会让半径/亮度一帧跳 5%，看着发跳。
     if (!reset && energy - m_lastEnergy > 0.06)
         m_beatPulse = qMin<qreal>(1.0, m_beatPulse + 0.42);
     m_lastEnergy = energy;
@@ -986,8 +982,8 @@ void MusicVisualWidget::drawSpectrum(QPainter &painter, const QRectF &rect)
 }
 
 /// @brief 在核心光里画封面圆盘；无封面时整块留空，让主光源独自承担画面。
-/// @note 圆盘从右上角挪到核心光中心、半径收到 0.235*min(w,h)，
-///       使封面成为光源本体；外圈用虹彩渐变描边，与背景那道弧同一套语言。
+/// @note 圆盘位于主光中心、半径 0.235*min(w,h)，让封面成为光源本体；
+///       外圈用虹彩渐变描边，与脊线、灯带点同一套配色。
 void MusicVisualWidget::drawDisc(QPainter &painter, const QRectF &rect)
 {
     if (m_cover.isNull())
@@ -1156,7 +1152,7 @@ void MusicVisualWidget::drawTrackInfo(QPainter &painter, const QRectF &rect, int
 
     // 右栏脊线：歌名右端外侧 4px 竖向色带，把标题块的右边界钉住，
     // 让右侧文字不再“浮”在空场里。只覆盖歌名高度、不延伸到歌词区，
-    // 否则会读成滚动条。色路取主题里的虹彩三点，与主光和弧同一套语言。
+    // 否则会读成滚动条。色路取主题里的虹彩三点，与主光同一套语言。
     const StagePalette &spinePal = paletteAt(m_visualTheme);
     const qreal spineW = compact ? 3.0 : 4.0;
     const qreal spineX = right + (compact ? 10.0 : 14.0);
