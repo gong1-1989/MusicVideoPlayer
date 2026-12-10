@@ -38,6 +38,9 @@ namespace {
 /// 解析器 stdout 上限：避免异常进程把界面内存撑满。
 constexpr int kMaxParserOutputBytes = 2 * 1024 * 1024;
 constexpr int kMaxBatchSites = 48;
+/// 批量探测并发度：每槽一个外部解析器进程。3 槽在 48 站点批次上把
+/// 最坏耗时压到串行的三分之一，同时不会把普通机器/弱网打满。
+constexpr int kProbeConcurrency = 3;
 
 QString mediaTypeText(MediaType type)
 {
@@ -112,7 +115,7 @@ SourceProbeDialog::SourceProbeDialog(MediaType type, const QString &initialUrl,
 
 SourceProbeDialog::~SourceProbeDialog()
 {
-    stopProcess();
+    abortAllSlots();
     delete ui;
 }
 
@@ -281,9 +284,8 @@ void SourceProbeDialog::startProbe()
     m_siteRows.clear();
     m_configs.clear();
     m_nextSite = 0;
-    m_output.clear();
-    m_stderr.clear();
-    m_outputOverflow = false;
+    m_doneSites = 0;
+    abortAllSlots();
     m_log->clear();
     if (truncated)
         m_log->appendPlainText(tr("单次最多探测 %1 个站点，超出部分已忽略。").arg(kMaxBatchSites));
@@ -321,8 +323,29 @@ void SourceProbeDialog::startProbe()
 
 void SourceProbeDialog::startNextSite()
 {
-    if (m_nextSite < 0 || m_nextSite >= m_sites.size()
-        || m_nextSite >= m_siteRows.size()) {
+    // 中断后仍可能有排队中的 singleShot 回调，这里直接挡住，避免中断之后
+    // 又派发新站点、或把状态改回“探测完成”。
+    if (!m_busy)
+        return;
+
+    // 槽位按需创建：只有真正开始探测才建进程对象，窗口打开时不占资源。
+    if (m_slots.isEmpty())
+        m_slots.resize(kProbeConcurrency);
+
+    while (m_nextSite < m_sites.size() && m_nextSite < m_siteRows.size()) {
+        int free = -1;
+        for (int i = 0; i < m_slots.size(); ++i) {
+            if (m_slots.at(i).process == nullptr && m_slots.at(i).siteIndex < 0) {
+                free = i;
+                break;
+            }
+        }
+        if (free < 0)
+            break;
+        startSlot(free);
+    }
+
+    if (m_nextSite >= m_sites.size() && !hasActiveSlots()) {
         m_busy = false;
         m_btnProbe->setEnabled(true);
         int successCount = 0;
@@ -337,28 +360,28 @@ void SourceProbeDialog::startNextSite()
         return;
     }
 
-    // 每个站点都要重新置为忙碌状态：上一站点的 finishCurrentProbe/onTimeout
-    // 会把 m_busy 清掉，若只靠 startProbe 开头设置，第二站点的 finished 会被
-    // 直接 return，界面就永远停在“正在探测 2/2”。
-    m_busy = true;
-    m_btnProbe->setEnabled(false);
+    updateProgress();
     updateResultActions();
-
-    const int row = m_siteRows.at(m_nextSite);
-    setRowStatus(row, tr("探测中…"), tr("正在调用外部解析器"));
-    m_status->setText(tr("正在探测 %1/%2：%3")
-                          .arg(m_nextSite + 1)
-                          .arg(m_sites.size())
-                          .arg(m_sites.at(m_nextSite).toString()));
-    startSiteProbe(m_sites.at(m_nextSite));
 }
 
-void SourceProbeDialog::startSiteProbe(const QUrl &site)
+void SourceProbeDialog::startSlot(int slot)
 {
-    stopProcess();
-    m_output.clear();
-    m_stderr.clear();
-    m_outputOverflow = false;
+    if (slot < 0 || slot >= m_slots.size() || m_nextSite < 0
+        || m_nextSite >= m_sites.size() || m_nextSite >= m_siteRows.size()) {
+        return;
+    }
+
+    ProbeSlot &state = m_slots[slot];
+    state.output.clear();
+    state.errorOutput.clear();
+    state.overflow = false;
+    state.siteIndex = m_nextSite;
+
+    const QUrl site = m_sites.at(m_nextSite);
+    const int row = m_siteRows.at(m_nextSite);
+    ++m_nextSite;
+
+    setRowStatus(row, tr("探测中…"), tr("正在调用外部解析器"));
 
     QString program = m_parser.command.trimmed();
     // 用户从命令行/文档粘贴路径时常带一对引号；QProcess 的 program 参数
@@ -386,86 +409,102 @@ void SourceProbeDialog::startSiteProbe(const QUrl &site)
         arg.replace(QStringLiteral("{mode}"), m_mode);
     }
 
-    m_process = new QProcess(this);
-    m_process->setWorkingDirectory(QCoreApplication::applicationDirPath());
+    QProcess *process = new QProcess(this);
+    process->setWorkingDirectory(QCoreApplication::applicationDirPath());
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     env.insert(QStringLiteral("MVP_SOURCE_SITE"), site.toString());
     env.insert(QStringLiteral("MVP_SOURCE_TYPE"), typeText);
     env.insert(QStringLiteral("MVP_SOURCE_MODE"), m_mode);
-    m_process->setProcessEnvironment(env);
-    connect(m_process, &QProcess::readyReadStandardOutput, this, &SourceProbeDialog::readOutput);
-    connect(m_process, &QProcess::readyReadStandardError, this, &SourceProbeDialog::readOutput);
-    connect(m_process, &QProcess::errorOccurred, this, &SourceProbeDialog::onProcessError);
-    connect(m_process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this](int, QProcess::ExitStatus) { finishCurrentProbe(); });
+    process->setProcessEnvironment(env);
+    connect(process, &QProcess::readyReadStandardOutput, this,
+            [this, slot]() { readSlotOutput(slot); });
+    connect(process, &QProcess::readyReadStandardError, this,
+            [this, slot]() { readSlotOutput(slot); });
+    connect(process, &QProcess::errorOccurred, this,
+            [this, slot](QProcess::ProcessError error) { onSlotError(slot, error); });
+    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, slot](int, QProcess::ExitStatus) { finishSlot(slot); });
 
-    m_timeout = new QTimer(this);
-    m_timeout->setSingleShot(true);
-    connect(m_timeout, &QTimer::timeout, this, &SourceProbeDialog::onTimeout);
-    m_timeout->start(qMax(5000, m_parser.timeoutMs));
+    QTimer *timeout = new QTimer(this);
+    timeout->setSingleShot(true);
+    connect(timeout, &QTimer::timeout, this, [this, slot]() { onSlotTimeout(slot); });
+    timeout->start(qMax(5000, m_parser.timeoutMs));
 
-    m_process->start(program, args);
+    state.process = process;
+    state.timeout = timeout;
+    process->start(program, args);
 }
 
-void SourceProbeDialog::finishCurrentProbe()
+void SourceProbeDialog::finishSlot(int slot)
 {
-    if (!m_busy)
+    if (slot < 0 || slot >= m_slots.size())
         return;
+    ProbeSlot &state = m_slots[slot];
+    QProcess *process = state.process;
+    if (process == nullptr)
+        return; // 已被超时或中断回收，避免同一次结束处理两遍
 
-    m_busy = false;
-    if (m_timeout != nullptr) {
-        m_timeout->stop();
-        m_timeout->deleteLater();
-        m_timeout = nullptr;
-    }
-
-    QProcess *process = m_process;
-    m_process = nullptr;
-    if (process == nullptr) {
-        // 只在被 stopProcess 主动终止后走到这里；继续下一个站点。
-        m_nextSite++;
-        QTimer::singleShot(0, this, &SourceProbeDialog::startNextSite);
-        return;
-    }
-
-    m_output.append(process->readAllStandardOutput());
-    m_stderr.append(process->readAllStandardError());
+    state.process = nullptr;
+    state.output.append(process->readAllStandardOutput());
+    state.errorOutput.append(process->readAllStandardError());
     const bool failedToStart = process->error() == QProcess::FailedToStart;
     const QProcess::ExitStatus exitStatus = process->exitStatus();
     const int exitCode = process->exitCode();
     process->deleteLater();
+    if (state.timeout != nullptr) {
+        state.timeout->stop();
+        state.timeout->deleteLater();
+        state.timeout = nullptr;
+    }
+
+    const int siteIndex = state.siteIndex;
+    const QByteArray payload = state.output;
+    const QByteArray errorBytes = state.errorOutput;
+    const bool overflow = state.overflow;
+    state.output.clear();
+    state.errorOutput.clear();
+    state.overflow = false;
+    state.siteIndex = -1;
 
     if (failedToStart) {
+        // 解析器命令本身起不来，后面每个站点都会同样失败，直接收摊。
         showFailure(tr("解析器启动失败：%1").arg(m_parser.command));
         return;
     }
-
-    if (m_nextSite < 0 || m_nextSite >= m_sites.size()
-        || m_nextSite >= m_siteRows.size()) {
+    if (siteIndex < 0 || siteIndex >= m_sites.size() || siteIndex >= m_siteRows.size()) {
         // 站点行可能因提前结束/动态增删而消失；at() 越界会直接抛异常。
-        showFailure(tr("解析器返回时站点行已不存在"));
+        ++m_doneSites;
+        QTimer::singleShot(0, this, &SourceProbeDialog::startNextSite);
         return;
     }
-    const int row = m_siteRows.at(m_nextSite);
-    const QString output = QString::fromUtf8(m_output).trimmed();
+
+    const int row = m_siteRows.at(siteIndex);
+    const QUrl site = m_sites.at(siteIndex);
+    const QString output = QString::fromUtf8(payload).trimmed();
+    ++m_doneSites;
+
+    if (overflow) {
+        setRowStatus(row, tr("失败：解析器输出超限"),
+                     tr("输出超过 %1 MB，已结束该站点探测").arg(kMaxParserOutputBytes / (1024 * 1024)));
+        QTimer::singleShot(0, this, &SourceProbeDialog::startNextSite);
+        return;
+    }
     if (exitStatus == QProcess::CrashExit && output.isEmpty()) {
         setRowStatus(row, tr("失败：解析器异常退出"),
-                     QString::fromUtf8(m_stderr).trimmed());
-        m_nextSite++;
+                     QString::fromUtf8(errorBytes).trimmed());
         QTimer::singleShot(0, this, &SourceProbeDialog::startNextSite);
         return;
     }
 
     QJsonParseError parseError{};
-    const QJsonDocument document = QJsonDocument::fromJson(m_output, &parseError);
+    const QJsonDocument document = QJsonDocument::fromJson(payload, &parseError);
     if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
         QString detail = output;
-        const QString err = QString::fromUtf8(m_stderr).trimmed();
+        const QString err = QString::fromUtf8(errorBytes).trimmed();
         if (!err.isEmpty())
             detail += (detail.isEmpty() ? QString() : QStringLiteral("\n")) + err;
         setRowStatus(row, tr("失败：输出不是 JSON"),
                      detail.isEmpty() ? tr("（没有输出）") : detail);
-        m_nextSite++;
         QTimer::singleShot(0, this, &SourceProbeDialog::startNextSite);
         return;
     }
@@ -473,7 +512,6 @@ void SourceProbeDialog::finishCurrentProbe()
     const QJsonObject root = document.object();
     if (!root.value(QStringLiteral("ok")).toBool(true)) {
         setRowStatus(row, tr("失败：%1").arg(reasonFromJson(root)), output);
-        m_nextSite++;
         QTimer::singleShot(0, this, &SourceProbeDialog::startNextSite);
         return;
     }
@@ -481,22 +519,20 @@ void SourceProbeDialog::finishCurrentProbe()
     // 协议要求成功必须正常退出且退出码为 0；不能只看 stdout 的 ok:true，
     // 否则解析器打印完 JSON 后崩溃、或脚本最后 return 1，都会被误当成成功。
     if (exitStatus != QProcess::NormalExit) {
-        QString detail = QString::fromUtf8(m_stderr).trimmed();
+        QString detail = QString::fromUtf8(errorBytes).trimmed();
         if (!detail.isEmpty())
             detail += QLatin1Char('\n');
         detail += output;
         setRowStatus(row, tr("失败：解析器异常退出"), detail);
-        m_nextSite++;
         QTimer::singleShot(0, this, &SourceProbeDialog::startNextSite);
         return;
     }
     if (exitCode != 0) {
-        QString detail = QString::fromUtf8(m_stderr).trimmed();
+        QString detail = QString::fromUtf8(errorBytes).trimmed();
         if (!detail.isEmpty())
             detail += QLatin1Char('\n');
         detail += output;
         setRowStatus(row, tr("失败：解析器退出码 %1").arg(exitCode), detail);
-        m_nextSite++;
         QTimer::singleShot(0, this, &SourceProbeDialog::startNextSite);
         return;
     }
@@ -516,29 +552,28 @@ void SourceProbeDialog::finishCurrentProbe()
     SourceConfig config = configFromJsonObject(sourceObject, &parsed);
     if (!parsed) {
         setRowStatus(row, tr("失败：source 不是有效配置"), output);
-        m_nextSite++;
         QTimer::singleShot(0, this, &SourceProbeDialog::startNextSite);
         return;
     }
 
     if (config.id.trimmed().isEmpty())
-        config.id = fallbackIdFromUrl(m_sites.at(m_nextSite));
+        config.id = fallbackIdFromUrl(site);
     if (config.name.trimmed().isEmpty())
         config.name = root.value(QStringLiteral("siteName")).toString().trimmed();
     if (config.name.trimmed().isEmpty())
-        config.name = m_sites.at(m_nextSite).host();
+        config.name = site.host();
     config.enabled = true;
     config.builtin = false;
     if (!config.isValid()) {
         setRowStatus(row, tr("失败：配置不可用"),
                      config.validationError() + QLatin1Char('\n') + output);
-        m_nextSite++;
         QTimer::singleShot(0, this, &SourceProbeDialog::startNextSite);
         return;
     }
 
     m_updating = true;
-    m_rowConfigs[row] = config;
+    if (row < m_rowConfigs.size())
+        m_rowConfigs[row] = config;
     if (QTableWidgetItem *item = m_table->item(row, 2)) {
         item->setText(config.name);
         item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsEditable);
@@ -550,12 +585,11 @@ void SourceProbeDialog::finishCurrentProbe()
         item->setCheckState(Qt::Checked);
     }
     m_updating = false;
-    MVP_LOG_INFO(lcSourceProbeDialog) << "站点探测成功" << m_sites.at(m_nextSite).host()
-                                      << config.name;
+    MVP_LOG_INFO(lcSourceProbeDialog) << "站点探测成功" << site.host() << config.name;
     setRowStatus(row, tr("成功"), config.urlTemplate);
 
     QStringList logLines;
-    logLines.append(tr("站点：%1").arg(m_sites.at(m_nextSite).toString()));
+    logLines.append(tr("站点：%1").arg(site.toString()));
     logLines.append(tr("解析器返回的源配置："));
     logLines.append(QString::fromUtf8(
         QJsonDocument(sourceConfigToJson(config, true)).toJson(QJsonDocument::Indented)));
@@ -574,80 +608,146 @@ void SourceProbeDialog::finishCurrentProbe()
         m_log->appendPlainText(QString());
     m_log->appendPlainText(logLines.join(QLatin1Char('\n')));
 
-    m_nextSite++;
     QTimer::singleShot(0, this, &SourceProbeDialog::startNextSite);
 }
 
-void SourceProbeDialog::onTimeout()
+void SourceProbeDialog::readSlotOutput(int slot)
 {
-    if (!m_busy)
+    if (slot < 0 || slot >= m_slots.size())
         return;
-    m_busy = false;
-    MVP_LOG_WARNING(lcSourceProbeDialog) << "站点探测超时" << m_parser.timeoutMs;
-    const int row = m_siteRows.value(m_nextSite, -1);
-    setRowStatus(row, tr("失败：探测超时"),
-                 tr("超过 %1 秒没有返回").arg(m_parser.timeoutMs / 1000));
-    stopProcess();
-    m_nextSite++;
-    QTimer::singleShot(0, this, &SourceProbeDialog::startNextSite);
-}
-
-void SourceProbeDialog::readOutput()
-{
-    if (m_process == nullptr || m_outputOverflow)
+    ProbeSlot &state = m_slots[slot];
+    if (state.process == nullptr || state.overflow)
         return;
-    m_output.append(m_process->readAllStandardOutput());
-    m_stderr.append(m_process->readAllStandardError());
-    if (m_output.size() + m_stderr.size() > kMaxParserOutputBytes) {
-        m_outputOverflow = true;
-        showFailure(tr("解析器输出超过 2 MB，已结束本轮探测。"));
+    state.output.append(state.process->readAllStandardOutput());
+    state.errorOutput.append(state.process->readAllStandardError());
+    if (state.output.size() + state.errorOutput.size() > kMaxParserOutputBytes) {
+        state.overflow = true;
+        // 只废掉这个站点：并发环境下别为一个站点的病态输出把整批结果作废。
+        const int siteIndex = state.siteIndex;
+        clearSlot(slot, true);
+        if (siteIndex >= 0 && siteIndex < m_siteRows.size()) {
+            setRowStatus(m_siteRows.at(siteIndex), tr("失败：解析器输出超限"),
+                         tr("输出超过 %1 MB，已结束该站点探测")
+                             .arg(kMaxParserOutputBytes / (1024 * 1024)));
+        }
+        ++m_doneSites;
+        QTimer::singleShot(0, this, &SourceProbeDialog::startNextSite);
     }
 }
 
-void SourceProbeDialog::onProcessError(QProcess::ProcessError error)
+void SourceProbeDialog::onSlotError(int slot, QProcess::ProcessError error)
 {
-    if (!m_busy)
+    if (!m_busy || slot < 0 || slot >= m_slots.size())
         return;
     if (error == QProcess::FailedToStart) {
-        m_busy = false;
         MVP_LOG_WARNING(lcSourceProbeDialog) << "解析器进程启动失败" << m_parser.command;
-        stopProcess();
         showFailure(tr("解析器启动失败：%1").arg(m_parser.command));
     }
     // 其它错误交给 finished() 统一收尾，避免同一次失败进两次。
 }
 
-void SourceProbeDialog::stopProcess()
+void SourceProbeDialog::onSlotTimeout(int slot)
 {
-    if (m_timeout != nullptr) {
-        m_timeout->stop();
-        m_timeout->deleteLater();
-        m_timeout = nullptr;
-    }
-    if (m_process == nullptr)
+    if (!m_busy || slot < 0 || slot >= m_slots.size())
         return;
-    QProcess *process = m_process;
-    m_process = nullptr;
-    process->disconnect(this);
-    if (process->state() != QProcess::NotRunning) {
-        process->kill();
-        process->waitForFinished(2000);
+    ProbeSlot &state = m_slots[slot];
+    if (state.process == nullptr)
+        return;
+    MVP_LOG_WARNING(lcSourceProbeDialog) << "站点探测超时" << m_parser.timeoutMs;
+    const int siteIndex = state.siteIndex;
+    clearSlot(slot, true);
+    if (siteIndex >= 0 && siteIndex < m_siteRows.size()) {
+        setRowStatus(m_siteRows.at(siteIndex), tr("失败：探测超时"),
+                     tr("超过 %1 秒没有返回").arg(m_parser.timeoutMs / 1000));
     }
-    process->deleteLater();
+    ++m_doneSites;
+    QTimer::singleShot(0, this, &SourceProbeDialog::startNextSite);
+}
+
+void SourceProbeDialog::clearSlot(int slot, bool killProcess)
+{
+    if (slot < 0 || slot >= m_slots.size())
+        return;
+    ProbeSlot &state = m_slots[slot];
+    if (state.timeout != nullptr) {
+        state.timeout->stop();
+        state.timeout->deleteLater();
+        state.timeout = nullptr;
+    }
+    QProcess *process = state.process;
+    state.process = nullptr;
+    if (process != nullptr) {
+        process->disconnect(this);
+        if (killProcess && process->state() != QProcess::NotRunning) {
+            process->kill();
+            process->waitForFinished(2000);
+        }
+        process->deleteLater();
+    }
+    state.output.clear();
+    state.errorOutput.clear();
+    state.siteIndex = -1;
+    state.overflow = false;
+}
+
+void SourceProbeDialog::abortAllSlots()
+{
+    for (int i = 0; i < m_slots.size(); ++i)
+        clearSlot(i, true);
+}
+
+bool SourceProbeDialog::hasActiveSlots() const
+{
+    for (const ProbeSlot &state : m_slots) {
+        if (state.process != nullptr)
+            return true;
+    }
+    return false;
+}
+
+void SourceProbeDialog::updateProgress()
+{
+    const int total = m_sites.size();
+    const int active = [this]() {
+        int count = 0;
+        for (const ProbeSlot &state : m_slots) {
+            if (state.process != nullptr)
+                ++count;
+        }
+        return count;
+    }();
+    if (active > 1) {
+        m_status->setText(tr("正在探测：%1/%2 已完成，%3 个站点并行解析中")
+                              .arg(m_doneSites)
+                              .arg(total)
+                              .arg(active));
+    } else {
+        m_status->setText(tr("正在探测 %1/%2：%3")
+                              .arg(qMin(m_nextSite, total))
+                              .arg(total)
+                              .arg(m_nextSite > 0 && m_nextSite <= total
+                                       ? m_sites.at(m_nextSite - 1).toString()
+                                       : QString()));
+    }
 }
 
 void SourceProbeDialog::showFailure(const QString &error, const QString &detail)
 {
     MVP_LOG_WARNING(lcSourceProbeDialog) << "批量探测中断" << error;
-    stopProcess();
+    // 并发下同时可能有多个站点在跑，逐个标记它们各自的行再统一收尾。
+    for (const ProbeSlot &state : m_slots) {
+        const int siteIndex = state.siteIndex;
+        if (siteIndex < 0 || siteIndex >= m_siteRows.size())
+            continue;
+        const int row = m_siteRows.at(siteIndex);
+        if (row >= 0 && row < m_rowConfigs.size() && !m_rowConfigs.at(row).isValid())
+            setRowStatus(row, tr("失败：%1").arg(error), detail);
+    }
+    abortAllSlots();
     m_busy = false;
 
-    // 只标记当前正在探测的那一行；已经成功的行保留下来，仍允许用户
-    // 确认部分结果，不能因为后面一个站点失败就把前面的成功全部作废。
-    const int row = m_nextSite < m_sites.size() ? m_siteRows.value(m_nextSite, -1) : -1;
-    if (row >= 0 && row < m_rowConfigs.size() && !m_rowConfigs.at(row).isValid())
-        setRowStatus(row, tr("失败：%1").arg(error), detail);
-
+    // 已经成功的行保留下来，仍允许用户确认部分结果，不能因为后面一个
+    // 站点失败就把前面的成功全部作废。
     int successCount = 0;
     for (const SourceConfig &config : m_rowConfigs) {
         if (config.isValid())

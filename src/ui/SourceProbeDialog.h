@@ -54,16 +54,33 @@ protected:
     void showEvent(QShowEvent *event) override;
 
 private:
+    /// 一条并发探测槽：一个外部解析器进程 + 它的超时、缓冲与所属站点。
+    /// 批量探测以前是“一站点一进程、严格串行”，48 个站点最坏要半小时；
+    /// 改成 3 槽并发后同一批站点约 1/3 时间出结果。
+    struct ProbeSlot
+    {
+        QProcess *process = nullptr;
+        QTimer *timeout = nullptr;
+        QByteArray output;
+        QByteArray errorOutput;
+        int siteIndex = -1;
+        bool overflow = false;
+    };
+
     void bindUi();
     void startProbe();
     void startNextSite();
-    void startSiteProbe(const QUrl &site);
-    void finishCurrentProbe();
-    void stopProcess();
-    void readOutput();
-    void onProcessError(QProcess::ProcessError error);
+    void startSlot(int slot);
+    void finishSlot(int slot);
+    void readSlotOutput(int slot);
+    void onSlotError(int slot, QProcess::ProcessError error);
+    void onSlotTimeout(int slot);
+    void clearSlot(int slot, bool killProcess);
+    void abortAllSlots();
+    bool hasActiveSlots() const;
+    void updateProgress();
+    void reportSlotFailure(int slot, const QString &status, const QString &detail);
     void showFailure(const QString &error, const QString &detail = QString());
-    void onTimeout();
     void updateResultActions();
     void setRowStatus(int row, const QString &status, const QString &detail = QString());
     MediaType currentType() const;
@@ -79,9 +96,10 @@ private:
     QVector<int> m_siteRows;
     QVector<SourceConfig> m_rowConfigs;
     QVector<QUrl> m_sites;
+    /// 下一个待派发的站点下标（不等于“已完成数”，并发下两者会错开）。
     int m_nextSite = 0;
+    int m_doneSites = 0;
     bool m_busy = false;
-    bool m_outputOverflow = false;
     bool m_updating = false;
 
     QPlainTextEdit *m_sitesEdit = nullptr;
@@ -93,10 +111,7 @@ private:
     QTableWidget *m_table = nullptr;
     QPlainTextEdit *m_log = nullptr;
 
-    QProcess *m_process = nullptr;
-    QTimer *m_timeout = nullptr;
-    QByteArray m_output;
-    QByteArray m_stderr;
+    QVector<ProbeSlot> m_slots;
 };
 
 #endif // SOURCEPROBEDIALOG_H
