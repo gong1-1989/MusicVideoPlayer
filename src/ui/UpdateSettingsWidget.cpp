@@ -518,8 +518,9 @@ void UpdateSettingsWidget::refreshCacheInfo()
     if (!m_rollbackButton)
         return;
     const QString backupVersion = UpdateCache::latestBackupVersion();
-    // 没有备份、正在下载时都不允许回退：前者没有回退材料，后者替换会被打断。
-    m_rollbackButton->setEnabled(!backupVersion.isEmpty() && !m_session->isDownloading());
+    // 按钮始终保持可点：点下去必须有弹窗说明“有没有可回退版本、为什么不能退”，
+    // 静默置灰会让用户以为按钮坏了。真正的拒绝理由在槽里逐条弹窗。
+    m_rollbackButton->setEnabled(true);
     m_rollbackButton->setToolTip(
         backupVersion.isEmpty()
             ? tr("没有可回退的上一版本：更新成功后才会保留一份备份。")
@@ -559,12 +560,24 @@ void UpdateSettingsWidget::rollbackToPreviousVersion()
         return;
     }
 
-    const auto answer = QMessageBox::question(
-        this, tr("回退到上一版本"),
-        tr("将把程序文件回退到 %1，完成后程序会自动重启。\n"
-           "播放列表、设置和 Data 目录不受影响。是否继续？")
-            .arg(backupVersion));
-    if (answer != QMessageBox::Yes)
+    // 二次确认：必须写清“这份备份会被消费、回退后不能一键切回来”，
+    // 默认按钮放在“取消”上，避免误点直接退出主程序去替换文件。
+    QMessageBox confirm(QMessageBox::Question, tr("回退到上一版本"),
+                        tr("将把程序文件回退到 %1，完成后程序会自动重启。\n\n"
+                           "回退用的这份备份会被删除，之后无法直接切回当前版本，"
+                           "需要再下载一次更新包才能升回来。\n"
+                           "播放列表、设置和 Data 目录不受影响。\n\n确定要回退吗？")
+                            .arg(backupVersion),
+                        QMessageBox::NoButton, this);
+    // 用 addButton 而不是 setButtonText：后者在 Qt 6 已废弃，会被 -Wdeprecated 抓。
+    QAbstractButton *rollbackButton =
+        confirm.addButton(tr("回退"), QMessageBox::AcceptRole);
+    QAbstractButton *cancelButton =
+        confirm.addButton(tr("取消"), QMessageBox::RejectRole);
+    confirm.setDefaultButton(qobject_cast<QPushButton *>(cancelButton));
+    confirm.setEscapeButton(cancelButton);
+    confirm.exec();
+    if (confirm.clickedButton() != rollbackButton)
         return;
 
     QString launchError;
