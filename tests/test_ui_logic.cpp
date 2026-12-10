@@ -2274,18 +2274,30 @@ void UiLogicTest::parserSettingsDialogKeepsParserConfiguration()
     QLineEdit *command = dialog.findChild<QLineEdit *>(QStringLiteral("edit_command"));
     QLineEdit *arguments = dialog.findChild<QLineEdit *>(QStringLiteral("edit_arguments"));
     QSpinBox *timeout = dialog.findChild<QSpinBox *>(QStringLiteral("spin_timeout"));
-    QLabel *details = dialog.findChild<QLabel *>(QStringLiteral("label_details"));
     QVERIFY(command != nullptr);
     QVERIFY(arguments != nullptr);
     QVERIFY(timeout != nullptr);
-    QVERIFY(details != nullptr);
 
     QCOMPARE(command->text(), input.command);
     QCOMPARE(arguments->text(), input.arguments);
     QCOMPARE(timeout->value(), input.timeoutMs);
-    QVERIFY(details->text().contains(QStringLiteral("{site}")));
-    QVERIFY(details->text().contains(QStringLiteral("MVP_SOURCE_SITE")));
-    QVERIFY(details->text().contains(QStringLiteral("退出码")));
+
+    // 探测词典改成“一张词典一张卡片、右键管理”，协议说明卡已经删除：
+    // 这里锁住“三张表都在、都能右键、协议卡不在”这三个可回归的点。
+    QVERIFY(dialog.findChild<QLabel *>(QStringLiteral("label_details")) == nullptr);
+    QVERIFY(dialog.findChild<QWidget *>(QStringLiteral("card_protocol")) == nullptr);
+    QWidget *wordsContainer = dialog.findChild<QWidget *>(QStringLiteral("words_container"));
+    QVERIFY(wordsContainer != nullptr);
+    const QList<QTableWidget *> wordTables = wordsContainer->findChildren<QTableWidget *>();
+    QCOMPARE(wordTables.size(), 3);
+    int wordRows = 0;
+    for (QTableWidget *table : wordTables) {
+        QCOMPARE(table->contextMenuPolicy(), Qt::CustomContextMenu);
+        // 词条不可就地编辑，只能走右键菜单改。
+        QCOMPARE(table->editTriggers(), QAbstractItemView::NoEditTriggers);
+        wordRows += table->rowCount();
+    }
+    QVERIFY(wordRows >= 3);
 
     command->setText(QStringLiteral("my-parser.exe"));
     timeout->setValue(5000);

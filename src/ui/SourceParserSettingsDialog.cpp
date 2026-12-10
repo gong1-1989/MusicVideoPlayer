@@ -1,29 +1,37 @@
 /// @file SourceParserSettingsDialog.cpp
-/// @brief 外部解析器配置窗口的实现：命令、参数模板、超时、探测词典与协议说明。
+/// @brief 外部解析器配置窗口的实现：命令、参数模板、超时，以及三张探测词典卡片。
 #include "ui/SourceParserSettingsDialog.h"
 
 #include "ui/ThemeManager.h"
 #include "ui_SourceParserSettingsDialog.h"
 #include "util/Logging.h"
 
-#include <QComboBox>
+#include <QAction>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFrame>
 #include <QHeaderView>
+#include <QInputDialog>
+#include <QLabel>
 #include <QLineEdit>
 #include <QLoggingCategory>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QStyle>
 #include <QTableWidget>
 #include <QTableWidgetItem>
+#include <QVBoxLayout>
 
 Q_LOGGING_CATEGORY(lcSourceParserSettings, "mvp.ui.sources")
 
 namespace {
+
+/// 词条列：取值放在这里，右键菜单靠它反查 m_words 里的下标。
+constexpr int kColumnText = 1;
 
 /// 词典类型的中文标签：只有“试搜关联词”需要区分音乐/影视，其余两组对两种类型都生效。
 QString typeTitle(const QString &type)
@@ -46,6 +54,19 @@ void normalizeEntry(ProbeWords::Entry *entry)
     entry->type = entry->type.trimmed().toLower();
 }
 
+/// 刷新后把用户刚操作过的那条词条选中，省得他在表里再找一遍。
+void selectRowForKey(QTableWidget *table, const QString &key)
+{
+    for (int row = 0; row < table->rowCount(); ++row) {
+        const QTableWidgetItem *item = table->item(row, kColumnText);
+        if (item != nullptr && item->data(Qt::UserRole).toString() == key) {
+            table->selectRow(row);
+            table->scrollToItem(item);
+            return;
+        }
+    }
+}
+
 } // namespace
 
 SourceParserSettingsDialog::SourceParserSettingsDialog(
@@ -62,50 +83,13 @@ SourceParserSettingsDialog::SourceParserSettingsDialog(
     ui->edit_arguments->setText(settings.arguments);
     ui->spin_timeout->setValue(qBound(5000, settings.timeoutMs, 600000));
 
-    // 卡片用的是统一 settingsCard 样式，显式开启 styled background 才会绘制。
-    for (QWidget *card : {static_cast<QWidget *>(ui->card_protocol),
-                          static_cast<QWidget *>(ui->card_words)}) {
-        card->setAttribute(Qt::WA_StyledBackground, true);
-        card->style()->unpolish(card);
-        card->style()->polish(card);
-    }
-
-    // 词典分组下拉：itemData 存 JSON 里的分组 id，显示用中文标题。
-    for (const ProbeWords::Group group : {ProbeWords::Group::Keyword,
-                                          ProbeWords::Group::HomeWord,
-                                          ProbeWords::Group::KeywordField}) {
-        ui->combo_wordGroup->addItem(ProbeWords::groupTitle(group),
-                                     ProbeWords::groupId(group));
-    }
-    ui->combo_wordType->addItem(tr("音乐"), QStringLiteral("music"));
-    ui->combo_wordType->addItem(tr("影视"), QStringLiteral("video"));
-    ui->combo_wordType->addItem(tr("通用"), QStringLiteral("any"));
-
-    QHeaderView *header = ui->table_words->horizontalHeader();
-    header->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    header->setSectionResizeMode(1, QHeaderView::Stretch);
-    header->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    header->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    header->setSectionResizeMode(4, QHeaderView::ResizeToContents);
-    ui->table_words->verticalHeader()->setVisible(false);
-
     connect(ui->btn_browse, &QPushButton::clicked, this,
             &SourceParserSettingsDialog::browseCommand);
     connect(ui->btn_cancel, &QPushButton::clicked, this, &QDialog::reject);
     connect(ui->btn_save, &QPushButton::clicked, this, &QDialog::accept);
-    connect(ui->btn_addWord, &QPushButton::clicked, this,
-            &SourceParserSettingsDialog::addWord);
-    connect(ui->btn_removeWord, &QPushButton::clicked, this,
-            &SourceParserSettingsDialog::removeSelectedWord);
-    connect(ui->edit_newWord, &QLineEdit::returnPressed, this,
-            &SourceParserSettingsDialog::addWord);
-    connect(ui->combo_wordGroup, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-            &SourceParserSettingsDialog::syncAddControls);
-    connect(ui->table_words, &QTableWidget::itemChanged, this,
-            &SourceParserSettingsDialog::onWordItemChanged);
 
-    syncAddControls();
-    reloadWordTable();
+    buildWordCards();
+    refreshWordTables();
 
     ThemeManager::instance().applyWindowChrome(this);
 }
@@ -142,125 +126,344 @@ void SourceParserSettingsDialog::browseCommand()
     ui->edit_command->setText(QDir::toNativeSeparators(path));
 }
 
-void SourceParserSettingsDialog::reloadWordTable()
+void SourceParserSettingsDialog::buildWordCards()
 {
+    // 一张卡片管一张词典：三张词典管的是三件不同的事（拿什么词去试搜、怎么认出
+    // 一个音乐站、哪些参数名算搜索框），混在一张表里既难读也难解释，所以拆开。
+    struct CardSpec
+    {
+        ProbeWords::Group group;
+        QString hint;
+        bool typed; ///< 只有试搜关联词分音乐/影视，需要多一列“类型”
+    };
+
+    const QVector<CardSpec> specs = {
+        {ProbeWords::Group::Keyword,
+         tr("探测网页型音乐源时，真的拿这个词去站内搜一次；搜不出结果才换下一个。"
+            "建议至少留一个启用的词，否则试搜这一步无从下手。"),
+         true},
+        {ProbeWords::Group::HomeWord,
+         tr("先打开首页看正文：命中任意一个词就按“能听歌的站”去猜搜索入口。"
+            "词越多越容易命中，但误判也会跟着变多。"),
+         false},
+        {ProbeWords::Group::KeywordField,
+         tr("首页表单或接口参数里出现这些名字，才认它是搜索框。"
+            "作用是把翻页、分类、登录这些长得像搜索的表单排除掉。"),
+         false},
+    };
+
+    for (const CardSpec &spec : specs) {
+        const int slot = static_cast<int>(spec.group);
+
+        QFrame *card = new QFrame(ui->words_container);
+        card->setObjectName(QStringLiteral("settingsCard"));
+        card->setFrameShape(QFrame::NoFrame);
+        // 卡片用的是统一 settingsCard 样式，显式开启 styled background 才会绘制。
+        card->setAttribute(Qt::WA_StyledBackground, true);
+        card->style()->unpolish(card);
+        card->style()->polish(card);
+
+        QVBoxLayout *cardLayout = new QVBoxLayout(card);
+        cardLayout->setContentsMargins(16, 12, 16, 12);
+        cardLayout->setSpacing(6);
+
+        QLabel *title = new QLabel(card);
+        title->setObjectName(QStringLiteral("label_sectionTitle"));
+        title->setText(ProbeWords::groupTitle(spec.group));
+        cardLayout->addWidget(title);
+        m_wordTitle[slot] = title;
+
+        QLabel *hint = new QLabel(card);
+        hint->setObjectName(QStringLiteral("label_hint"));
+        hint->setWordWrap(true);
+        hint->setTextFormat(Qt::PlainText);
+        hint->setText(spec.hint);
+        cardLayout->addWidget(hint);
+
+        QTableWidget *table = new QTableWidget(card);
+        table->setColumnCount(spec.typed ? 4 : 3);
+        QStringList headers;
+        headers << tr("启用") << tr("词条");
+        if (spec.typed)
+            headers << tr("类型");
+        headers << tr("来源");
+        table->setHorizontalHeaderLabels(headers);
+
+        table->setSelectionBehavior(QAbstractItemView::SelectRows);
+        table->setSelectionMode(QAbstractItemView::SingleSelection);
+        // 词条一律不可就地编辑：内置词不允许改，自定义词走右键重命名/删除，
+        // 免得屏幕上改了一个字、盘里还是旧词。
+        table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        table->setShowGrid(false);
+        table->setWordWrap(false);
+        table->verticalHeader()->setVisible(false);
+        table->verticalHeader()->setDefaultSectionSize(24);
+        table->setMinimumHeight(96);
+        table->setContextMenuPolicy(Qt::CustomContextMenu);
+        table->setToolTip(tr("在这个表上右键：添加、重命名、删除、启用/禁用。"));
+        QHeaderView *header = table->horizontalHeader();
+        header->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+        header->setSectionResizeMode(kColumnText, QHeaderView::Stretch);
+        for (int column = 2; column < table->columnCount(); ++column)
+            header->setSectionResizeMode(column, QHeaderView::ResizeToContents);
+
+        connect(table, &QTableWidget::customContextMenuRequested, this,
+                [this, table, group = spec.group](const QPoint &pos) {
+                    showWordMenu(table, group, pos);
+                });
+        connect(table, &QTableWidget::itemChanged, this,
+                &SourceParserSettingsDialog::onWordItemChanged);
+
+        cardLayout->addWidget(table, 1);
+        m_wordTable[slot] = table;
+
+        ui->layout_wordCards->addWidget(card);
+    }
+    ui->layout_wordCards->addStretch(1);
+}
+
+void SourceParserSettingsDialog::refreshWordTables()
+{
+    // 一次性读盘再分发：三张表必须基于同一份快照，否则用户新增的词可能只出现在一张表里。
     m_words = ProbeWords::entries();
-    rebuildWordRows();
+    for (const ProbeWords::Group group : {ProbeWords::Group::Keyword,
+                                          ProbeWords::Group::HomeWord,
+                                          ProbeWords::Group::KeywordField}) {
+        refreshWordTable(group);
+    }
     MVP_LOG_INFO(lcSourceParserSettings) << "探测词典面板已刷新，共" << m_words.size() << "条";
 }
 
-void SourceParserSettingsDialog::rebuildWordRows()
+void SourceParserSettingsDialog::refreshWordTable(ProbeWords::Group group)
 {
+    QTableWidget *table = m_wordTable[static_cast<int>(group)];
+    if (table == nullptr)
+        return;
+
     // 只按内存里的 m_words 重画：增删词时不能再去读盘，否则用户尚未保存的
     // 勾选状态会被上次落盘的内容盖回去。
     m_updatingWords = true;
-    ui->table_words->setRowCount(m_words.size());
-    for (int row = 0; row < m_words.size(); ++row) {
-        const ProbeWords::Entry &entry = m_words.at(row);
+
+    QVector<int> indexes;
+    int enabledCount = 0;
+    for (int index = 0; index < m_words.size(); ++index) {
+        if (m_words.at(index).group != group)
+            continue;
+        indexes.append(index);
+        if (m_words.at(index).enabled)
+            ++enabledCount;
+    }
+
+    const int sourceColumn = table->columnCount() - 1;
+    table->setRowCount(indexes.size());
+    for (int row = 0; row < indexes.size(); ++row) {
+        const ProbeWords::Entry &entry = m_words.at(indexes.at(row));
 
         QTableWidgetItem *check = new QTableWidgetItem;
         check->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
         check->setCheckState(entry.enabled ? Qt::Checked : Qt::Unchecked);
-        ui->table_words->setItem(row, 0, check);
+        table->setItem(row, 0, check);
 
-        // 词条与词典列一律只读：内置词不允许改，用户词要改就删掉重加，
-        // 避免出现“面板里改了一个字、文件里却是另一个词”的错位。
         QTableWidgetItem *text = new QTableWidgetItem(entry.text);
         text->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-        ui->table_words->setItem(row, 1, text);
+        text->setData(Qt::UserRole, entry.key());
+        table->setItem(row, kColumnText, text);
 
-        QTableWidgetItem *group = new QTableWidgetItem(ProbeWords::groupTitle(entry.group));
-        group->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-        ui->table_words->setItem(row, 2, group);
-
-        QTableWidgetItem *type =
-            new QTableWidgetItem(entry.group == ProbeWords::Group::Keyword
-                                     ? typeTitle(entry.type)
-                                     : QStringLiteral("-"));
-        type->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-        ui->table_words->setItem(row, 3, type);
+        if (table->columnCount() == 4) {
+            QTableWidgetItem *type = new QTableWidgetItem(typeTitle(entry.type));
+            type->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+            table->setItem(row, 2, type);
+        }
 
         QTableWidgetItem *origin =
             new QTableWidgetItem(entry.builtin ? tr("内置") : tr("自定义"));
         origin->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-        ui->table_words->setItem(row, 4, origin);
+        table->setItem(row, sourceColumn, origin);
     }
+
+    QLabel *title = m_wordTitle[static_cast<int>(group)];
+    if (title != nullptr) {
+        title->setText(tr("%1（%2 条，启用 %3）")
+                           .arg(ProbeWords::groupTitle(group))
+                           .arg(indexes.size())
+                           .arg(enabledCount));
+    }
+
     m_updatingWords = false;
 }
 
-void SourceParserSettingsDialog::syncAddControls()
+void SourceParserSettingsDialog::showWordMenu(QTableWidget *table, ProbeWords::Group group,
+                                              const QPoint &pos)
 {
-    // 只有“试搜关联词”分音乐/影视，另外两组对两种类型都生效，隐藏类型下拉。
-    const QString groupId = ui->combo_wordGroup->currentData().toString();
-    ui->combo_wordType->setEnabled(groupId == ProbeWords::groupId(ProbeWords::Group::Keyword));
+    const int row = table->rowAt(pos.y());
+    QTableWidgetItem *textItem = row >= 0 ? table->item(row, kColumnText) : nullptr;
+    const QString key = textItem != nullptr ? textItem->data(Qt::UserRole).toString() : QString();
+    const int index = key.isEmpty() ? -1 : indexOfKey(key);
+
+    QMenu menu(this);
+
+    // 添加：试搜关联词要先定类型（音乐/影视/通用），另两张词典对两种类型都生效。
+    if (group == ProbeWords::Group::Keyword) {
+        QMenu *addMenu = menu.addMenu(tr("添加词条"));
+        addMenu->addAction(tr("添加音乐试搜词…"), this, [this, group]() {
+            addWord(group, QStringLiteral("music"));
+        });
+        addMenu->addAction(tr("添加影视试搜词…"), this, [this, group]() {
+            addWord(group, QStringLiteral("video"));
+        });
+        addMenu->addAction(tr("添加通用试搜词…"), this, [this, group]() {
+            addWord(group, QStringLiteral("any"));
+        });
+    } else {
+        menu.addAction(tr("添加词条…"), this, [this, group]() {
+            addWord(group, QStringLiteral("any"));
+        });
+    }
+
+    if (index >= 0) {
+        const ProbeWords::Entry entry = m_words.at(index);
+        menu.addSeparator();
+        if (entry.builtin) {
+            // 内置词的“不能改”写在菜单项里，比弹窗解释更省事。
+            QAction *renameAction = menu.addAction(tr("重命名…（内置词不可修改）"));
+            renameAction->setEnabled(false);
+            QAction *removeAction = menu.addAction(tr("删除（内置词不可删除）"));
+            removeAction->setEnabled(false);
+        } else {
+            menu.addAction(tr("重命名…"), this, [this, key]() { renameWord(key); });
+            menu.addAction(tr("删除"), this, [this, key]() { removeWord(key); });
+        }
+        menu.addSeparator();
+        menu.addAction(entry.enabled ? tr("停用") : tr("启用"), this, [this, key]() {
+            toggleWord(key);
+        });
+    }
+
+    menu.exec(table->viewport()->mapToGlobal(pos));
 }
 
-void SourceParserSettingsDialog::addWord()
+int SourceParserSettingsDialog::indexOfKey(const QString &key) const
 {
-    const QString text = ui->edit_newWord->text().trimmed();
-    if (text.isEmpty())
-        return;
+    for (int index = 0; index < m_words.size(); ++index) {
+        if (m_words.at(index).key() == key)
+            return index;
+    }
+    return -1;
+}
 
-    ProbeWords::Group group = ProbeWords::Group::Keyword;
-    ProbeWords::groupFromId(ui->combo_wordGroup->currentData().toString(), &group);
+void SourceParserSettingsDialog::addWord(ProbeWords::Group group, const QString &type)
+{
+    bool ok = false;
+    const QString text =
+        QInputDialog::getText(this, tr("添加词条"),
+                              tr("要加入“%1”的词：").arg(ProbeWords::groupTitle(group)),
+                              QLineEdit::Normal, QString(), &ok)
+            .trimmed();
+    if (!ok || text.isEmpty())
+        return;
 
     ProbeWords::Entry entry;
     entry.group = group;
     entry.text = text;
-    entry.type = group == ProbeWords::Group::Keyword
-                     ? ui->combo_wordType->currentData().toString()
-                     : QStringLiteral("any");
+    entry.type = group == ProbeWords::Group::Keyword ? type : QStringLiteral("any");
     entry.builtin = false;
     entry.enabled = true;
     normalizeEntry(&entry);
 
-    for (const ProbeWords::Entry &existing : m_words) {
-        if (existing.key() == entry.key()) {
-            QMessageBox::information(
-                this, tr("词条已存在"),
-                tr("“%1”已经在“%2”里了，不需要重复添加。")
-                    .arg(entry.text, ProbeWords::groupTitle(group)));
-            return;
-        }
+    if (indexOfKey(entry.key()) >= 0) {
+        QMessageBox::information(
+            this, tr("词条已存在"),
+            tr("“%1”已经在“%2”里了，不需要重复添加。")
+                .arg(entry.text, ProbeWords::groupTitle(group)));
+        return;
     }
 
+    const QString key = entry.key();
     m_words.append(entry);
     MVP_LOG_INFO(lcSourceParserSettings) << "新增探测词" << entry.text
                                          << ProbeWords::groupTitle(group);
-    rebuildWordRows();
-    ui->edit_newWord->clear();
-    ui->edit_newWord->setFocus();
-    const int row = m_words.size() - 1;
-    if (row >= 0) {
-        ui->table_words->selectRow(row);
-        ui->table_words->scrollToItem(ui->table_words->item(row, 1));
-    }
+    refreshWordTable(group);
+    selectRowForKey(m_wordTable[static_cast<int>(group)], key);
 }
 
-void SourceParserSettingsDialog::removeSelectedWord()
+void SourceParserSettingsDialog::renameWord(const QString &key)
 {
-    const int row = ui->table_words->currentRow();
-    if (row < 0 || row >= m_words.size())
+    const int index = indexOfKey(key);
+    if (index < 0)
         return;
-    if (m_words.at(row).builtin) {
+    const ProbeWords::Entry &entry = m_words.at(index);
+    if (entry.builtin)
+        return;
+
+    bool ok = false;
+    const QString text =
+        QInputDialog::getText(this, tr("重命名词条"), tr("新的词条内容："), QLineEdit::Normal,
+                              entry.text, &ok)
+            .trimmed();
+    if (!ok || text.isEmpty())
+        return;
+
+    ProbeWords::Entry candidate = entry;
+    candidate.text = text;
+    normalizeEntry(&candidate);
+    if (candidate.text == entry.text)
+        return;
+
+    if (indexOfKey(candidate.key()) >= 0) {
         QMessageBox::information(
-            this, tr("内置词不可删除"),
-            tr("内置词随程序发布，只能取消勾选来临时停用。"));
+            this, tr("词条已存在"),
+            tr("“%1”已经在“%2”里了，请换一个词。")
+                .arg(candidate.text, ProbeWords::groupTitle(entry.group)));
         return;
     }
-    MVP_LOG_INFO(lcSourceParserSettings) << "删除自定义探测词" << m_words.at(row).text;
-    m_words.removeAt(row);
-    rebuildWordRows();
+
+    const ProbeWords::Group group = entry.group;
+    m_words[index].text = candidate.text;
+    m_words[index].type = candidate.type;
+    MVP_LOG_INFO(lcSourceParserSettings) << "重命名探测词" << entry.text << "->"
+                                         << candidate.text;
+    refreshWordTable(group);
+    selectRowForKey(m_wordTable[static_cast<int>(group)], candidate.key());
+}
+
+void SourceParserSettingsDialog::removeWord(const QString &key)
+{
+    const int index = indexOfKey(key);
+    if (index < 0)
+        return;
+    const ProbeWords::Entry entry = m_words.at(index);
+    if (entry.builtin)
+        return;
+
+    MVP_LOG_INFO(lcSourceParserSettings) << "删除自定义探测词" << entry.text;
+    m_words.removeAt(index);
+    refreshWordTable(entry.group);
+}
+
+void SourceParserSettingsDialog::toggleWord(const QString &key)
+{
+    const int index = indexOfKey(key);
+    if (index < 0)
+        return;
+    m_words[index].enabled = !m_words.at(index).enabled;
+    MVP_LOG_INFO(lcSourceParserSettings) << (m_words.at(index).enabled ? "启用" : "停用")
+                                         << "探测词" << m_words.at(index).text;
+    refreshWordTable(m_words.at(index).group);
 }
 
 void SourceParserSettingsDialog::onWordItemChanged(QTableWidgetItem *item)
 {
     if (m_updatingWords || item == nullptr || item->column() != 0)
         return;
-    const int row = item->row();
-    if (row < 0 || row >= m_words.size())
+    QTableWidget *table = item->tableWidget();
+    if (table == nullptr)
         return;
-    m_words[row].enabled = item->checkState() == Qt::Checked;
+    const QTableWidgetItem *textItem = table->item(item->row(), kColumnText);
+    if (textItem == nullptr)
+        return;
+    const int index = indexOfKey(textItem->data(Qt::UserRole).toString());
+    if (index >= 0)
+        m_words[index].enabled = item->checkState() == Qt::Checked;
 }
 
 bool SourceParserSettingsDialog::saveWords()
