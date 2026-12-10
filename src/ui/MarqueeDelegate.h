@@ -40,10 +40,6 @@ private:
     /// advance 认为放得下、paint 却已经裁切，导致某些列表（音乐 QListView）
     /// 永远不推进相位。
     QRect textRectFor(const QModelIndex &index) const;
-    /// 记录悬停行并只重绘受影响的两行（旧行与新行）。
-    /// @note 悬停改成“鼠标事件优先、样式状态兜底”：只在两者都不可用时才退回
-    ///       paint 里的 State_MouseOver，避免事件与状态互相清掉对方的记录。
-    void setHoveredIndex(const QModelIndex &index) const;
 
     QAbstractItemView *m_view = nullptr;
     QTimer m_timer;
@@ -52,10 +48,6 @@ private:
     mutable QPersistentModelIndex m_hoveredIndex;
     /// 正在播放的条目。主窗每次切歌同步，用户点选别的行不会把它带走。
     QPersistentModelIndex m_playingIndex;
-    /** 是否已经通过 viewport 的鼠标事件拿到过悬停信息。拿到过之后就以事件为准，
-        paint 里的样式状态不再反向清空悬停行（否则两者会互相擦除，
-        悬停行只滚一帧就停）。 */
-    mutable bool m_hoverFromEvents = false;
     mutable int m_phase = 0;
 };
 
