@@ -713,8 +713,14 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
             // 鼓点是一次性冲击，没法用相位表达，仍按帧延迟：第 1 圈 1 帧、第 10 圈 10 帧。
             const int idx = qBound(0, kRingPulseFrames - 1 - (i + 1), kRingPulseFrames - 1);
             const qreal lagBeat = m_ringBeat.at(idx);
-            // 半径摆动 6%、alpha 摆动 35%：浪峰最亮、浪谷最暗，十道圈才有一道潮水过去。
-            const qreal ringScale = 1.0 + 0.060 * lagBreath + 0.022 * lagBeat;
+            // 涨缩幅度要随半径自然衰减：浪从核心往外滚，同样的能量摊在越来越长的周长上，
+            // 越远越弱。幅度按“相对 glowRadius 的绝对位移”指数衰减（每往外 1R 衰到 e^-0.76 ≈ 0.47），
+            // 再除以 ringK 换成相对本圈半径的比例——若十道圈都给固定百分比，
+            // 1.66R 那道换算成像素反而比内圈更大，看着是外圈在主导，正好反了。
+            // 内圈峰值位移 0.018R（529 高约 4.9px），最外圈约 0.0064R（约 1.8px）。
+            const qreal ringAmp = 0.018 * std::exp(-0.76 * (ringK[i] - ringK[0]))
+                                  * (lagBreath + 0.36 * lagBeat);
+            const qreal ringScale = 1.0 + ringAmp / ringK[i];
             const qreal ringPulse = 0.65 + 0.35 * lagBreath + 0.08 * lagBeat;
             // 亮度仍按当前平均能量走（这是“多响”而不是“波动”），
             // 只有胀缩/明灭的脉冲按圈延迟。
