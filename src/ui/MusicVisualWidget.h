@@ -1,4 +1,4 @@
-#ifndef MUSICVISUALWIDGET_H
+﻿#ifndef MUSICVISUALWIDGET_H
 #define MUSICVISUALWIDGET_H
 
 #include "media/MediaItem.h"
@@ -86,6 +86,11 @@ private:
     qreal m_beatPulse = 0.0;
     /// 上一帧的平均能量，只用于起音判定。
     qreal m_lastEnergy = 0.0;
+    /// 光圈延迟涟漪：保留最近 kRingPulseFrames 帧的呼吸/鼓点快照（最新一帧在末尾）。
+    /// 第 i 圈读 i+1 帧前的值，十道圈不再同时胀缩，而是一圈接一圈向外扩散。
+    static constexpr int kRingPulseFrames = 12;
+    QVector<qreal> m_ringBreath;
+    QVector<qreal> m_ringBeat;
     /// 右上浮尘：取消第二颗光球后，右上角靠这一小片缓慢上浮的细点补位。
     /// 位置存归一化坐标（映射到一块固定归一化区域），改窗口大小不会跑出去。
     struct DustParticle {

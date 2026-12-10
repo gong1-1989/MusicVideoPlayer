@@ -1,4 +1,4 @@
-/// @file MusicVisualWidget.cpp
+﻿/// @file MusicVisualWidget.cpp
 /// @brief 音乐动感视图的绘制与频谱状态实现。
 #include "ui/MusicVisualWidget.h"
 #include "util/Logging.h"
@@ -276,6 +276,12 @@ MusicVisualWidget::MusicVisualWidget(QWidget *parent)
             m_breathPhase = 0.0;
         // 鼓点脉冲衰减：起音时在 drawSpectrum() 置 1，这里每帧收 12%。
         m_beatPulse *= 0.88;
+        // 光圈延迟队列：把本帧的呼吸/鼓点推进队尾，队头挤掉最老一帧。
+        // 绘制时第 i 圈读 i+1 帧前的快照，于是十道圈依次错开一帧波动。
+        m_ringBreath.removeFirst();
+        m_ringBeat.removeFirst();
+        m_ringBreath.append(0.5 - 0.5 * qCos(m_breathPhase));
+        m_ringBeat.append(qBound(0.0, m_beatPulse, 1.0));
         if (m_playing) {
             // 浮尘上浮：纯归一化坐标累减，出顶后从底部折返，位置永不越界。
             for (auto &dust : m_dust) {
@@ -297,6 +303,10 @@ MusicVisualWidget::MusicVisualWidget(QWidget *parent)
             m_audioSpectrumAge += 33;
         update();
     });
+
+    // 光圈延迟队列：定长 12 帧先填 0，第一帧之前也不能越界读。
+    m_ringBreath.fill(0.0, kRingPulseFrames);
+    m_ringBeat.fill(0.0, kRingPulseFrames);
 
     // 浮尘每次启动重新随机分布：用 QRandomGenerator 取真随机，
     // 同一个程序多开几次、换台机器也不会有两块一模一样的“星座”。
@@ -690,24 +700,32 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
 
         painter.setPen(Qt::NoPen);
 
-        // 三圈递减描边做“气层”：半径逐级外扩、alpha 逐级衰减，
-        // 等效于极淡的辉光，但完全由描边构成，不引入模糊核。
-        // 第四道 1.66R 只负责把光“托”到画布外，alpha 5，肉眼几乎只感到边界更远。
-        // 浅色把原来的“对半减”改成 0.62 倍：底是白的，减半等于把气层抹掉。
-        static const double auraK[4] = {1.06, 1.22, 1.44, 1.66};
-        static const int auraA[4] = {26, 15, 8, 5};
-        // 气层跟着球体一起呼吸：半径外扩、alpha 随呼吸亮度再乘一档。
-        const qreal auraScale = 1.0 + 0.030 * breath + 0.02 * beat;
-        const qreal auraPulse = 0.80 + 0.20 * breath + 0.08 * beat;
-        for (int i = 0; i < 4; ++i) {
+        // 十道同心光圈做“气层”：半径从 0.30R 等距铺到 1.66R，alpha 逐圈递减。
+        // 原来是两套间距（内环 0.30/0.46/0.62、气层 1.06/1.22/1.44/1.66），
+        // 第 3 道与第 4 道之间空出 0.44R，实机看就是“中间缺一圈”，所以并成一条等距序列。
+        static const double ringK[10] = {0.30, 0.451, 0.602, 0.753, 0.904,
+                                         1.056, 1.207, 1.358, 1.509, 1.66};
+        static const int ringA[10] = {82, 63, 49, 38, 29, 22, 17, 13, 10, 8};
+        painter.setBrush(Qt::NoBrush);
+        for (int i = 0; i < 10; ++i) {
+            // 第 i+1 圈读 i+1 帧前的呼吸/鼓点：波动由内向外一圈接一圈传开，
+            // 十圈同时胀缩会读成一整块在抖，错开之后才像涟漪从核里荡出去。
+            const int lag = i + 1;
+            const int idx = qBound(0, kRingPulseFrames - 1 - lag, kRingPulseFrames - 1);
+            const qreal lagBreath = m_ringBreath.at(idx);
+            const qreal lagBeat = m_ringBeat.at(idx);
+            const qreal ringScale = 1.0 + 0.035 * lagBreath + 0.02 * lagBeat;
+            const qreal ringPulse = 0.80 + 0.20 * lagBreath + 0.08 * lagBeat;
+            // 亮度仍按当前平均能量走（这是“多响”而不是“波动”），
+            // 只有胀缩/明灭的脉冲按圈延迟。
             const int alpha = light
-                ? qRound(auraA[i] * 0.62 * (0.62 + 0.80 * drive) * auraPulse)
-                : qRound(auraA[i] * (0.45 + 1.15 * drive) * auraPulse);
-            painter.setPen(QPen(light ? withAlpha(lit.aura, alpha)
+                ? qRound(ringA[i] * 0.55 * (0.62 + 0.75 * drive) * ringPulse)
+                : qRound(ringA[i] * (0.60 + 0.75 * drive) * ringPulse);
+            painter.setPen(QPen(light ? withAlpha(lit.ring, alpha)
                                       : withAlpha(pal.glowMid, alpha),
                                 1.0));
-            painter.drawEllipse(core, glowRadius * auraK[i] * auraScale,
-                                glowRadius * auraK[i] * auraScale);
+            painter.drawEllipse(core, glowRadius * ringK[i] * ringScale,
+                                glowRadius * ringK[i] * ringScale);
         }
 
         // 结构层：白核 + 三道内环 + 四条星芒。没有这一层，主光只是一团
@@ -729,22 +747,6 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
         painter.setBrush(kernel);
         painter.drawEllipse(core, coreRadius, coreRadius);
 
-        painter.setBrush(Qt::NoBrush);
-        static const double ringK[3] = {0.30, 0.46, 0.62};
-        static const int ringA[3] = {82, 56, 34};
-        // 三圈内环是“光环”的主体，半径与亮度都按呼吸值一起推。
-        const qreal ringScale = 1.0 + 0.035 * breath + 0.02 * beat;
-        const qreal ringPulse = 0.80 + 0.20 * breath + 0.08 * beat;
-        for (int i = 0; i < 3; ++i) {
-            const int alpha = light
-                ? qRound(ringA[i] * 0.55 * (0.62 + 0.75 * drive) * ringPulse)
-                : qRound(ringA[i] * (0.60 + 0.75 * drive) * ringPulse);
-            painter.setPen(QPen(light ? withAlpha(lit.ring, alpha)
-                                      : withAlpha(pal.glowMid, alpha),
-                                1.0));
-            painter.drawEllipse(core, glowRadius * ringK[i] * ringScale,
-                                glowRadius * ringK[i] * ringScale);
-        }
 
         // 星芒：横一对略短、竖一对略长，笔刷用线性渐变自然衰减到透明。
         // 长度随能量伸 20%，像被声压顶出去的四道细线。
