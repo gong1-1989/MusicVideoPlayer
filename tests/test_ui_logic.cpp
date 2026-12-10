@@ -243,6 +243,7 @@ private slots:
     void uiSourcesAvoidCacheImplementationHeaders();
     /// 长标题在列表里放不下时，当前行必须真的横向滚动。
     void marqueeScrollsOverlongCurrentRow();
+    void marqueeScrollsWhenTextOnlyJustOverflows();
     /// 用户点选别的行后，正在播放的长标题必须继续滚。
     void marqueeKeepsPlayingRowScrollingAfterUserSelectsAnotherRow();
     void externalThemeFilesAreIgnored();
@@ -989,6 +990,64 @@ void UiLogicTest::marqueeScrollsOverlongCurrentRow()
     }
     QVERIFY2(idleChanged <= 8,
              qPrintable(QStringLiteral("非当前行也在滚，变化像素 %1").arg(idleChanged)));
+    qApp->setStyleSheet(QString());
+}
+
+void UiLogicTest::marqueeScrollsWhenTextOnlyJustOverflows()
+{
+    // 真实歌单里的长标题多是“刚刚被省略号截断”的长度：比行内文本区宽十几到
+    // 几十像素，却没宽到超出整个视口。旧实现把 QStyleSheetStyle 返回的
+    // “控件宽度”当文本区，这种标题会被判成放得下，跑马灯永远不启动——用户
+    // 看到的仍是纯省略号。这里专门锁住这个临界长度。
+    QListView view;
+    view.resize(320, 200);
+    QFile qssFile(QStringLiteral(":/themes/dark.qss"));
+    if (qssFile.open(QIODevice::ReadOnly))
+        qApp->setStyleSheet(QString::fromUtf8(qssFile.readAll()));
+    QStandardItemModel model;
+    view.setModel(&model);
+    view.show();
+    QTest::qWait(60);
+
+    const int viewportWidth = view.viewport()->width();
+    QVERIFY(viewportWidth > 40);
+    QFontMetrics metrics(view.font());
+    // 造到“比视口窄一点、比行内文本区宽一点”的长度。
+    QString title;
+    int measured = 0;
+    while (measured < viewportWidth - 12) {
+        title.append(QStringLiteral("宽"));
+        measured = metrics.horizontalAdvance(title);
+    }
+    QVERIFY(measured > viewportWidth - 30);
+    QVERIFY(measured < viewportWidth + 20);
+    model.appendRow(new QStandardItem(title));
+
+    MarqueeDelegate delegate(&view);
+    view.setItemDelegate(&delegate);
+    view.setCurrentIndex(model.index(0, 0));
+    QTest::qWait(120);
+
+    const QImage before = view.viewport()->grab().toImage();
+    QTest::qWait(800);
+    const QImage after = view.viewport()->grab().toImage();
+    QCOMPARE(after.size(), before.size());
+
+    int changedPixels = 0;
+    for (int y = 0; y < before.height(); ++y) {
+        const QRgb *rowA = reinterpret_cast<const QRgb *>(before.constScanLine(y));
+        const QRgb *rowB = reinterpret_cast<const QRgb *>(after.constScanLine(y));
+        for (int x = 0; x < before.width(); ++x) {
+            const int delta = qAbs(qRed(rowA[x]) - qRed(rowB[x]))
+                            + qAbs(qGreen(rowA[x]) - qGreen(rowB[x]))
+                            + qAbs(qBlue(rowA[x]) - qBlue(rowB[x]));
+            if (delta > 24)
+                ++changedPixels;
+        }
+    }
+    QVERIFY2(changedPixels > 100,
+             qPrintable(QStringLiteral("临界长度标题没有滚动，变化像素 %1")
+                            .arg(changedPixels)));
     qApp->setStyleSheet(QString());
 }
 

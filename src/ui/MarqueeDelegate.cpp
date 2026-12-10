@@ -8,6 +8,7 @@
 #include <QEvent>
 #include <QFontMetrics>
 #include <QModelIndex>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QStyle>
 #include <QStyleOptionViewItem>
@@ -24,24 +25,47 @@ QRect MarqueeDelegate::textRectFor(const QModelIndex &index) const
     if (!index.isValid() || m_view == nullptr)
         return QRect();
 
+    const QRect itemRect = m_view->visualRect(index);
+    if (!itemRect.isValid())
+        return QRect();
+
     QStyleOptionViewItem opt;
     opt.initFrom(m_view);
     opt.widget = m_view;
-    opt.rect = m_view->visualRect(index);
+    opt.rect = itemRect;
     opt.state |= QStyle::State_Enabled;
     initStyleOption(&opt, index);
 
     QStyle *style = m_view->style() != nullptr ? m_view->style() : QApplication::style();
     QRect textRect = style->subElementRect(QStyle::SE_ItemViewItemText, &opt, m_view);
-    // 部分样式（尤其 QStyleSheetStyle 接管 QListView 时）对
-    // SE_ItemViewItemText 返回空矩形；这时退回行矩形并手工扣掉 QSS 的
-    // 左右 padding，避免跑马灯因为“文本区为空”而永远走基类的省略号绘制。
-    if (!textRect.isValid())
-        textRect = opt.rect.adjusted(10, 0, -10, 0);
-    // QStyleSheetStyle 在部分 QListView 上会按控件宽度返回文本区，而不是按
-    // 当前 item 的 visualRect；必须再和 viewport 求交，否则列表被侧栏裁窄后
-    // 仍会误判“文字放得下”，跑马灯永远不推进。
-    return textRect.intersected(m_view->viewport()->rect());
+    // QStyleSheetStyle 接管 QListView 时经常按“控件宽度”而不是当前 item 的矩形
+    // 返回文本区：宽度一旦大于行矩形就不可信，否则会得出“文字放得下”的错误
+    // 结论，正在播放的长标题永远停在省略号上（这正是用户反复反馈的“还是没有”）。
+    // 不可信时退回“行矩形 + QSS 的左右 padding”。
+    if (!textRect.isValid() || textRect.width() >= itemRect.width())
+        textRect = itemRect.adjusted(10, 0, -10, 0);
+
+    // 文本区必须落在本行内，再与视口求交：列表被侧栏裁窄后行矩形可能超出视口。
+    return textRect.intersected(itemRect).intersected(m_view->viewport()->rect());
+}
+
+/// @brief 记录悬停行并只重绘受影响的两行。
+void MarqueeDelegate::setHoveredIndex(const QModelIndex &index) const
+{
+    if (m_hoveredIndex == index)
+        return;
+
+    const QPersistentModelIndex previous = m_hoveredIndex;
+    m_hoveredIndex = index;
+    if (m_view == nullptr)
+        return;
+    for (const QPersistentModelIndex &candidate : {previous, m_hoveredIndex}) {
+        if (!candidate.isValid())
+            continue;
+        const QRect rect = m_view->visualRect(candidate).intersected(m_view->viewport()->rect());
+        if (rect.isValid())
+            m_view->viewport()->update(rect);
+    }
 }
 
 /// @brief 构造委托并启动 40ms 推进定时器。
@@ -102,6 +126,16 @@ bool MarqueeDelegate::eventFilter(QObject *object, QEvent *event)
                    || event->type() == QEvent::Paint) {
             if (!m_timer.isActive() && m_view->isVisible())
                 m_timer.start();
+        } else if (event->type() == QEvent::MouseMove) {
+            // 悬停行改为“鼠标事件优先”。只靠 paint 里的 State_MouseOver 时，
+            // QSS 主题不同/浮层窗口不追鼠标都会让状态时有时无，表现为
+            // “悬停行永远不滚”。这里直接按坐标问视图命中哪一行。
+            const QMouseEvent *mouse = static_cast<QMouseEvent *>(event);
+            m_hoverFromEvents = true;
+            setHoveredIndex(m_view->indexAt(mouse->position().toPoint()));
+        } else if (event->type() == QEvent::Leave) {
+            m_hoverFromEvents = true;
+            setHoveredIndex(QModelIndex());
         }
     }
     return QStyledItemDelegate::eventFilter(object, event);
@@ -139,12 +173,12 @@ void MarqueeDelegate::paint(QPainter *painter, const QStyleOptionViewItem &optio
     initStyleOption(&opt, index);
 
     const bool mouseOver = (option.state & QStyle::State_MouseOver) != 0;
-    // 悬停行按样式状态记录：只有被悬停的行会在本帧带 State_MouseOver，
-    // 悬停移走后该行重绘时会被这里清掉，不依赖任何鼠标事件。
+    // 鼠标事件已经能给出悬停行时，样式状态只做补充，不再反向清空：
+    // 两种来源同时写一个成员会互相擦除，悬停行只滚一帧就停。
     if (mouseOver)
-        m_hoveredIndex = index;
-    else if (m_hoveredIndex == index)
-        m_hoveredIndex = QPersistentModelIndex();
+        setHoveredIndex(index);
+    else if (!m_hoverFromEvents && m_hoveredIndex == index)
+        setHoveredIndex(QModelIndex());
 
     const QString text = opt.text;
     const QWidget *widget = opt.widget;
