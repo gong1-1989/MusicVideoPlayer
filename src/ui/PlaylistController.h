@@ -3,6 +3,7 @@
 
 #include "media/MediaItem.h"
 
+#include <QModelIndex>
 #include <QObject>
 #include <QPoint>
 #include <QStringList>
@@ -148,8 +149,19 @@ private:
     /// 文件夹导入扫描：只收允许的本地后缀和播放器专用后缀（后者仍由
     /// addLocalFiles 统一拦截提示），并按数字感知的自然顺序排序。
     QStringList localFolderFiles(MediaType type, const QString &folder) const;
-    /// 播放列表拖拽：只接受本列表的私有 MIME，按投影后的目标行算新顺序。
-    bool handlePlaylistDragEvent(MediaType type, QAbstractItemView *view, QEvent *event);
+    /// 影视列表拖拽：只接受本列表的私有 MIME，按投影后的目标行算新顺序。
+    bool handleVideoDragEvent(QTreeView *view, QEvent *event);
+    /// 音乐列表演手工拖拽：按下记忆起点，越过拖拽阈值后接管，释放时按插入点重排。
+    /// @param pos 视口坐标。
+    void beginMusicDrag(const QPoint &pos);
+    /// 更新插入位置与指示线，并在贴近上下边缘时自动滚动。
+    void updateMusicDrag(const QPoint &pos);
+    /// 结束手工拖拽：commit 为 true 时按最后插入点重排，否则只清状态。
+    bool finishMusicDrag(const QPoint &pos, bool commit);
+    /// 视口坐标换算成“插到第几行之前”（模型坐标，rowCount 表示追加到末尾）。
+    int musicInsertBeforeAt(const QPoint &pos) const;
+    /// 插入位置指示线（viewport 子控件，惰性创建）。
+    QWidget *musicDropLine();
     /// 当前视图选中的真实源行；视频分组节点展开为整组，子节点只取自身。
     QVector<int> selectedSourceRows(MediaType type, QStringList *groupKeys = nullptr) const;
     /// 拖拽影视条目时以“整部剧”为单位：选中任意一集即移动所属分组，
@@ -206,9 +218,15 @@ private:
     bool m_skipGroupRelease = false;
     /// 拖拽进入时保存的源行：Drop 发生在同一视图内，但菜单/下载回调
     /// 可能已在拖拽过程中改动模型，使用进入时快照并在重排前重新校验。
-    QVector<int> m_musicDragRows;
     QVector<int> m_videoDragRows;
     QStringList m_videoDragGroupKeys;
+    /// 音乐列表手工拖拽状态：按下位置、按下行、按下前的选区与被拖动的源行。
+    QModelIndex m_musicPressIndex;
+    QPoint m_musicPressPos;
+    QVector<int> m_musicPressRows;
+    QVector<int> m_musicDragRows;
+    bool m_musicDragging = false;
+    QWidget *m_musicDropLine = nullptr;
 };
 
 #endif // PLAYLISTCONTROLLER_H

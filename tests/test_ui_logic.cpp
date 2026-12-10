@@ -46,6 +46,10 @@
 #include <QComboBox>
 #include <QDir>
 #include <QDirIterator>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
+#include <QMimeData>
 #include <QElapsedTimer>
 #include <QItemSelection>
 #include <QFile>
@@ -191,6 +195,50 @@ int distinctColors(const QImage &image)
     return colors.size();
 }
 
+/// 指定区域内最暗像素的亮度（0~255）；用来量“字是不是真的比底色深”。
+/// @param area 采样区域，越界部分自动裁掉。
+/// @return 区域内全空时返回 0。
+qreal darkestLuma(const QImage &image, const QRect &area)
+{
+    if (image.isNull())
+        return 0.0;
+    const QRect clipped = area.intersected(image.rect());
+    if (!clipped.isValid())
+        return 0.0;
+    int darkest = 255;
+    for (int y = clipped.top(); y <= clipped.bottom(); ++y) {
+        const QRgb *row = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+        for (int x = clipped.left(); x <= clipped.right(); ++x)
+            darkest = qMin(darkest, qGray(row[x]));
+    }
+    return qreal(darkest);
+}
+
+/// 亮像素的平均饱和度（0~1）；用来看“字背后的底是不是被彩色光晕洗过”。
+/// @param lumaFloor 只统计亮度不低于该值的像素（跳过文字笔画本身）。
+qreal meanSaturationOfLightPixels(const QImage &image, const QRect &area,
+                                  int lumaFloor = 180)
+{
+    if (image.isNull())
+        return 0.0;
+    const QRect clipped = area.intersected(image.rect());
+    if (!clipped.isValid())
+        return 0.0;
+    qreal sum = 0.0;
+    int sampled = 0;
+    for (int y = clipped.top(); y <= clipped.bottom(); ++y) {
+        const QRgb *row = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+        for (int x = clipped.left(); x <= clipped.right(); ++x) {
+            if (qGray(row[x]) < lumaFloor)
+                continue;
+            const QColor color = QColor::fromRgb(row[x]);
+            sum += color.saturation() / 255.0;
+            ++sampled;
+        }
+    }
+    return sampled == 0 ? 0.0 : sum / qreal(sampled);
+}
+
 /// 与 MusicVisualWidget::drawDisc() 保持同一套几何：圆心 (0.26w, 0.42h)、
 /// 半径 0.235×短边；只取圆盘内侧 80% 区域，避开外圈光晕。
 QRect discInnerRect(const QImage &frame)
@@ -263,6 +311,8 @@ private slots:
     void addSearchItemsAddsWholeCollectionInOneBatch();
     void playlistSplitsCollectionsWhenSearchKeyIsReused();
     void playlistReordersRowsAndBatchRemovesSelection();
+    /// 音乐列表拖拽必须是真实 DnD 事件链就能改序，不能只测视图属性与模型重排。
+    void musicPlaylistDragDropMovesRows();
     /// 一次删几十条：界面线程里不能再按条目做上千次磁盘探测。
     void playlistBatchRemoveManyItemsStaysResponsive();
     void playlistBatchDownloadExpandsVideoSeries();
@@ -1629,12 +1679,17 @@ void UiLogicTest::playlistReordersRowsAndBatchRemovesSelection()
     controller.addSearchItems(songs, MediaType::Music);
     QCOMPARE(controller.musicModel()->size(), 4);
 
-    // Ctrl/Shift 多选与拖拽开关必须在控制器构造后立即生效。
+    // Ctrl/Shift 多选必须在控制器构造后立即生效。
     QCOMPARE(musicView->selectionMode(), QAbstractItemView::ExtendedSelection);
     QCOMPARE(videoView->selectionMode(), QAbstractItemView::ExtendedSelection);
-    QCOMPARE(musicView->dragDropMode(), QAbstractItemView::DragDrop);
-    QVERIFY(musicView->dragEnabled());
-    QVERIFY(musicView->acceptDrops());
+    // 音乐列表走手工拖拽：显式关掉原生 DnD，避免两套拖拽同时抢鼠标事件。
+    QCOMPARE(musicView->dragDropMode(), QAbstractItemView::NoDragDrop);
+    QVERIFY(!musicView->dragEnabled());
+    QVERIFY(!musicView->acceptDrops());
+    // 影视列表仍用原生 DnD（分组折叠树的目标语义按原生事件实现）。
+    QCOMPARE(videoView->dragDropMode(), QAbstractItemView::DragDrop);
+    QVERIFY(videoView->dragEnabled());
+    QVERIFY(videoView->acceptDrops());
     QVERIFY(controller.musicModel()->mimeTypes().contains(
         QString::fromLatin1(PlaylistMime::MusicRows)));
 
@@ -1671,6 +1726,82 @@ void UiLogicTest::playlistReordersRowsAndBatchRemovesSelection()
     QCOMPARE(saved.size(), 2);
     QCOMPARE(saved.at(0).title, QStringLiteral("歌曲0"));
     QCOMPARE(saved.at(1).title, QStringLiteral("歌曲3"));
+
+    player.shutdownStreamProxy();
+    if (oldDataDir.isEmpty())
+        qunsetenv("MVP_DATA_DIR");
+    else
+        qputenv("MVP_DATA_DIR", oldDataDir);
+}
+
+/// @brief 音乐列表必须能被真实鼠标事件链（按下-移动-松开）改序。
+/// @note 音乐列表已改成手工拖拽（不依赖系统拖放会话），所以这里不再伪造
+///       DragEnter/DragMove/Drop，而是按用户真实操作发鼠标事件：
+///       只有这条链能落位，才说明“拖得动”而不是属性开关摆对了。
+void UiLogicTest::musicPlaylistDragDropMovesRows()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QByteArray oldDataDir = qgetenv("MVP_DATA_DIR");
+    qputenv("MVP_DATA_DIR", temp.path().toUtf8());
+
+    PlaybackController player;
+    QTabWidget tabs;
+    QListView *musicView = new QListView;
+    QTreeView *videoView = new QTreeView;
+    tabs.resize(360, 240);
+    tabs.addTab(musicView, QStringLiteral("音乐"));
+    tabs.addTab(videoView, QStringLiteral("视频"));
+    tabs.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tabs));
+
+    PlaylistController controller(&player, PlaylistUi{musicView, videoView, &tabs});
+    controller.setDestructiveConfirmationEnabled(false);
+
+    QVector<MediaItem> songs;
+    for (int i = 0; i < 4; ++i) {
+        MediaItem song;
+        song.type = MediaType::Music;
+        song.title = QStringLiteral("歌曲%1").arg(i);
+        song.url = QUrl(QStringLiteral("https://example.com/song-%1.mp3").arg(i));
+        song.online = true;
+        songs.append(song);
+    }
+    controller.addSearchItems(songs, MediaType::Music);
+    QCOMPARE(controller.musicModel()->size(), 4);
+
+    const QRect firstRect = musicView->visualRect(controller.musicModel()->index(0));
+    const QRect lastRect = musicView->visualRect(controller.musicModel()->index(3));
+    QVERIFY(firstRect.isValid());
+    QVERIFY(lastRect.isValid());
+
+    const QPoint from = firstRect.center();
+    // 拖到第 3 行下半区：行中心以下算“插到该行之后”，即列表末尾。
+    const QPoint to(lastRect.center().x(), lastRect.bottom() - 2);
+
+    auto sendMouse = [musicView](QEvent::Type type, const QPoint &pos, Qt::MouseButtons buttons) {
+        QMouseEvent event(type, pos, musicView->viewport()->mapToGlobal(pos), Qt::LeftButton,
+                          buttons, Qt::NoModifier);
+        QApplication::sendEvent(musicView->viewport(), &event);
+    };
+
+    // 单击不拖动：顺序必须原样，避免把“点一下”误当拖拽。
+    sendMouse(QEvent::MouseButtonPress, from, Qt::LeftButton);
+    sendMouse(QEvent::MouseButtonRelease, from, Qt::NoButton);
+    QCOMPARE(controller.musicModel()->itemAt(0).title, QStringLiteral("歌曲0"));
+
+    // 真实拖动：按下 → 分步移动越过拖拽阈值 → 在最后一行下半区松开。
+    sendMouse(QEvent::MouseButtonPress, from, Qt::LeftButton);
+    const int steps = 6;
+    for (int step = 1; step <= steps; ++step) {
+        const QPoint pos = from + (to - from) * step / steps;
+        sendMouse(QEvent::MouseMove, pos, Qt::LeftButton);
+    }
+    sendMouse(QEvent::MouseButtonRelease, to, Qt::NoButton);
+
+    QCOMPARE(controller.musicModel()->size(), 4);
+    QCOMPARE(controller.musicModel()->itemAt(0).title, QStringLiteral("歌曲1"));
+    QCOMPARE(controller.musicModel()->itemAt(3).title, QStringLiteral("歌曲0"));
 
     player.shutdownStreamProxy();
     if (oldDataDir.isEmpty())
@@ -2755,13 +2886,18 @@ void UiLogicTest::musicVisualWidgetLightThemeStaysReadable()
     widget.setVisualTheme(1);
     const QImage darkWarmFrame = widget.grab().toImage();
 
-    widget.setVisualTheme(2);
+    // 两套浅色色表都要验：0 冷（冰川蓝）、1 暖（樱粉）。
+    widget.setVisualTheme(0);
     widget.setLightTheme(true);
     const QImage lightCoolFrame = widget.grab().toImage();
+
+    widget.setVisualTheme(1);
+    const QImage lightWarmFrame = widget.grab().toImage();
 
     QVERIFY(!darkCoolFrame.isNull());
     QVERIFY(!darkWarmFrame.isNull());
     QVERIFY(!lightCoolFrame.isNull());
+    QVERIFY(!lightWarmFrame.isNull());
 
     const qreal darkLuma = meanLuma(darkCoolFrame);
     const qreal lightLuma = meanLuma(lightCoolFrame);
@@ -2778,6 +2914,26 @@ void UiLogicTest::musicVisualWidgetLightThemeStaysReadable()
     QVERIFY2(lightRatio > 0.05, qPrintable(QString::number(double(lightRatio))));
     QVERIFY2(distinctColors(lightCoolFrame) > 16,
              qPrintable(QString::number(distinctColors(lightCoolFrame))));
+
+    // 用户报的是“浅色下完全看不清”，所以必须量对比度而不是只量“更亮”。
+    // 右栏（歌名/元信息/歌词）要同时满足三条：
+    //   1) 真有深色笔画（最暗像素压到 140 以下）；
+    //   2) 底子够浅（中位亮度 200 以上）；
+    //   3) 底子基本无彩（亮像素平均饱和度 0.10 以下）——旧版浅色就是被
+    //      一大团粉紫光晕铺到右栏，字还浮在这层洗色上，看着像“糊掉”。
+    const QRect textArea = [&] {
+        const QRect image = lightCoolFrame.rect();
+        return QRect(int(image.width() * 0.70), int(image.height() * 0.28),
+                     int(image.width() * 0.24), int(image.height() * 0.56));
+    }();
+    for (const QImage &frame : {lightCoolFrame, lightWarmFrame}) {
+        const qreal darkest = darkestLuma(frame, textArea);
+        const qreal median = meanLuma(frame.copy(textArea));
+        const qreal saturation = meanSaturationOfLightPixels(frame, textArea);
+        QVERIFY2(darkest < 140.0, qPrintable(QString::number(double(darkest))));
+        QVERIFY2(median > 200.0, qPrintable(QString::number(double(median))));
+        QVERIFY2(saturation < 0.10, qPrintable(QString::number(double(saturation))));
+    }
 }
 
 /// @brief 本地封面必须真的画进圆盘，且不是用纯色块糊掉整张图。

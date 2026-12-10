@@ -13,6 +13,7 @@
 
 #include <QAbstractItemView>
 #include <QAction>
+#include <QApplication>
 #include <QCollator>
 #include <QDir>
 #include <QDirIterator>
@@ -31,6 +32,7 @@
 #include <QJsonParseError>
 #include <QJsonValue>
 #include <QKeySequence>
+#include <QKeyEvent>
 #include <QListView>
 #include <QLoggingCategory>
 #include <QMenu>
@@ -38,9 +40,11 @@
 #include <QMimeData>
 #include <QModelIndex>
 #include <QMouseEvent>
+#include <QPalette>
 #include <QPoint>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScrollBar>
 #include <QSet>
 #include <QShortcut>
 #include <QTabWidget>
@@ -235,22 +239,28 @@ PlaylistController::PlaylistController(PlaybackController *player, const Playlis
     m_ui.videoView->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_ui.musicView->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_ui.musicView->setSelectionBehavior(QAbstractItemView::SelectRows);
-    // 两个列表都启用内部拖拽；Drop 由本控制器接管并重排底层扁平模型。
-    // 使用 DragDrop 而不是 InternalMove：QAbstractItemView 在 InternalMove 下
-    // 会在拖拽结束后自行删除源行，和这里的“先重排、再统一保存”重复。
-    for (QAbstractItemView *view :
-         {static_cast<QAbstractItemView *>(m_ui.musicView),
-          static_cast<QAbstractItemView *>(m_ui.videoView)}) {
-        view->setDragEnabled(true);
-        view->setAcceptDrops(true);
-        view->setDragDropMode(QAbstractItemView::DragDrop);
-        view->setDefaultDropAction(Qt::MoveAction);
-        view->setDropIndicatorShown(true);
-        view->setDragDropOverwriteMode(false);
-    }
+    // 影视列表继续用 Qt 原生拖放；音乐列表改成手工拖拽（见 eventFilter）。
+    // 原因：原生拖放要跨系统拖放会话（Windows 上是 OLE），而播放列表面板被做成
+    // 带透明底的无激活顶层工具窗，实机里拖动音乐行时系统侧不派发 DragEnter，
+    // 拖到一半整条链路就断掉，表现为“条目拖不动”。改用按下-移动-释放自己算
+    // 插入点后不再依赖系统会话，行为确定且可以在离屏测试里逐事件复现。
+    // 影视行保留原生拖放：分组折叠树的目标语义（整部剧）已经按这套事件实现。
+    // 两者都不使用 InternalMove：QAbstractItemView 在 InternalMove 下会在拖拽
+    // 结束后自行删除源行，和这里的“先重排、再统一保存”重复。
+    m_ui.videoView->setDragEnabled(true);
+    m_ui.videoView->setAcceptDrops(true);
+    m_ui.videoView->setDragDropMode(QAbstractItemView::DragDrop);
+    m_ui.videoView->setDefaultDropAction(Qt::MoveAction);
+    m_ui.videoView->setDropIndicatorShown(true);
+    m_ui.videoView->setDragDropOverwriteMode(false);
+    m_ui.musicView->setDragEnabled(false);
+    m_ui.musicView->setAcceptDrops(false);
+    m_ui.musicView->setDragDropMode(QAbstractItemView::NoDragDrop);
     // 剧头单击展开/收起需要看到整行点击位置；箭头点击仍由 QTreeView 原生处理。
     m_ui.videoView->viewport()->installEventFilter(this);
     m_ui.musicView->viewport()->installEventFilter(this);
+    // 键盘事件（Esc 取消拖拽）落在视图本身，不在 viewport 上。
+    m_ui.musicView->installEventFilter(this);
     m_musicTabTitle = m_ui.tabs->tabText(0);
     m_videoTabTitle = m_ui.tabs->tabText(1);
 
@@ -1403,17 +1413,77 @@ bool PlaylistController::isGroupIndex(MediaType type, const QModelIndex &index) 
 /// @note 分支区已关闭，没有了原生箭头，剧头行的任意位置都由这里统一切换。
 bool PlaylistController::eventFilter(QObject *watched, QEvent *event)
 {
-    if (watched == m_ui.musicView->viewport()) {
+    QListView *musicView = m_ui.musicView;
+    if (watched == musicView->viewport()) {
+        QPoint pos;
+        if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseMove
+            || event->type() == QEvent::MouseButtonRelease) {
+            pos = static_cast<QMouseEvent *>(event)->position().toPoint();
+        }
         switch (event->type()) {
-        case QEvent::DragEnter:
-        case QEvent::DragMove:
-        case QEvent::DragLeave:
-        case QEvent::Drop:
-            return handlePlaylistDragEvent(
-                MediaType::Music, static_cast<QAbstractItemView *>(m_ui.musicView), event);
+        case QEvent::MouseButtonPress: {
+            const QMouseEvent *mouse = static_cast<QMouseEvent *>(event);
+            m_musicDragRows.clear();
+            if (mouse->button() == Qt::LeftButton) {
+                m_musicPressPos = pos;
+                m_musicPressIndex = musicView->indexAt(pos);
+                // 按下之前的选区：视图还没处理这次按下，正好是本轮拖拽的“原始选区”。
+                m_musicPressRows = selectedSourceRows(MediaType::Music);
+            } else {
+                m_musicPressIndex = QModelIndex();
+                m_musicPressRows.clear();
+            }
+            // 不拦截：选中、焦点、双击计数都还要交给 QListView 自己处理。
+            return QObject::eventFilter(watched, event);
+        }
+        case QEvent::MouseMove: {
+            const QMouseEvent *mouse = static_cast<QMouseEvent *>(event);
+            if (m_musicDragging) {
+                updateMusicDrag(pos);
+                // 拖动期间吞掉移动事件：否则视图会同时做框选/悬停焦点切换。
+                return true;
+            }
+            if ((mouse->buttons() & Qt::LeftButton) == 0 || !m_musicPressIndex.isValid()
+                || m_musicModel == nullptr) {
+                return QObject::eventFilter(watched, event);
+            }
+            // 按住左键在行上移动时全部自己接管：QListView 的按住拖动是“扩选”，
+            // 不接管的话越过阈值之前那几像素就已经把下一条也扩进选区，
+            // 拖一条会变成拖两条。
+            if ((pos - m_musicPressPos).manhattanLength() < QApplication::startDragDistance())
+                return true;
+            beginMusicDrag(pos);
+            if (m_musicDragging) {
+                updateMusicDrag(pos);
+                return true;
+            }
+            return QObject::eventFilter(watched, event);
+        }
+        case QEvent::MouseButtonRelease: {
+            const QMouseEvent *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() != Qt::LeftButton)
+                return QObject::eventFilter(watched, event);
+            const bool wasDragging = m_musicDragging;
+            // 拖动结束时先按最后位置重排，再清状态；未拖动就是普通单击。
+            finishMusicDrag(pos, true);
+            m_musicPressIndex = QModelIndex();
+            if (wasDragging)
+                return true;
+            return QObject::eventFilter(watched, event);
+        }
         default:
             return QObject::eventFilter(watched, event);
         }
+    }
+    // Esc 取消拖拽要走视图的按键事件：鼠标事件在 viewport，键盘在 view 本身。
+    if (watched == musicView) {
+        if (event->type() == QEvent::KeyPress && m_musicDragging
+            && static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
+            finishMusicDrag(QPoint(), false);
+            m_musicPressIndex = QModelIndex();
+            return true;
+        }
+        return QObject::eventFilter(watched, event);
     }
     if (watched != m_ui.videoView->viewport())
         return QObject::eventFilter(watched, event);
@@ -1424,7 +1494,7 @@ bool PlaylistController::eventFilter(QObject *watched, QEvent *event)
     case QEvent::DragMove:
     case QEvent::DragLeave:
     case QEvent::Drop:
-        return handlePlaylistDragEvent(MediaType::Video, view, event);
+        return handleVideoDragEvent(view, event);
     case QEvent::MouseButtonPress: {
         const QMouseEvent *mouse = static_cast<QMouseEvent *>(event);
         m_skipGroupRelease = false;
@@ -1482,10 +1552,10 @@ bool PlaylistController::eventFilter(QObject *watched, QEvent *event)
     return QObject::eventFilter(watched, event);
 }
 
-/// @brief 播放列表内部拖拽：DragEnter/Move 交给视图画插入线，Drop 在这里
+/// @brief 影视列表内部拖拽：DragEnter/Move 交给视图画插入线，Drop 在这里
 /// 统一换算成扁平模型新顺序，避免 Qt 默认拖拽直接改树模型而与播放行号脱节。
-bool PlaylistController::handlePlaylistDragEvent(MediaType type, QAbstractItemView *view,
-                                                QEvent *event)
+/// @note 音乐列表已改用手工拖拽，这里只处理影视折叠树。
+bool PlaylistController::handleVideoDragEvent(QTreeView *view, QEvent *event)
 {
     const QMimeData *mime = nullptr;
     switch (event->type()) {
@@ -1504,9 +1574,7 @@ bool PlaylistController::handlePlaylistDragEvent(MediaType type, QAbstractItemVi
         return false;
     }
 
-    const QString expectedMime =
-        QString::fromLatin1(type == MediaType::Music ? PlaylistMime::MusicRows
-                                                     : PlaylistMime::VideoRows);
+    const QString expectedMime = QString::fromLatin1(PlaylistMime::VideoRows);
     const bool ownsMime = mime != nullptr && mime->hasFormat(expectedMime);
 
     if (event->type() == QEvent::DragEnter) {
@@ -1515,14 +1583,9 @@ bool PlaylistController::handlePlaylistDragEvent(MediaType type, QAbstractItemVi
             event->ignore();
             return true;
         }
-        if (type == MediaType::Music) {
-            m_musicDragRows = selectedSourceRows(MediaType::Music);
-        } else {
-            QStringList selectedGroups;
-            const QVector<int> selected =
-                selectedSourceRows(MediaType::Video, &selectedGroups);
-            m_videoDragRows = videoRowsForDrag(selected, &m_videoDragGroupKeys);
-        }
+        QStringList selectedGroups;
+        const QVector<int> selected = selectedSourceRows(MediaType::Video, &selectedGroups);
+        m_videoDragRows = videoRowsForDrag(selected, &m_videoDragGroupKeys);
         // 让基类按 dropIndicatorPosition 画插入位置。
         return false;
     }
@@ -1536,7 +1599,6 @@ bool PlaylistController::handlePlaylistDragEvent(MediaType type, QAbstractItemVi
     }
 
     if (event->type() == QEvent::DragLeave) {
-        m_musicDragRows.clear();
         m_videoDragRows.clear();
         m_videoDragGroupKeys.clear();
         return false;
@@ -1549,27 +1611,6 @@ bool PlaylistController::handlePlaylistDragEvent(MediaType type, QAbstractItemVi
     }
     const QPoint pos = static_cast<QDropEvent *>(event)->position().toPoint();
     QDropEvent *drop = static_cast<QDropEvent *>(event);
-    if (type == MediaType::Music) {
-        QVector<int> rows = m_musicDragRows;
-        m_musicDragRows.clear();
-        if (rows.isEmpty())
-            rows = selectedSourceRows(MediaType::Music);
-
-        int insertBefore = m_musicModel->rowCount();
-        const QModelIndex index = view->indexAt(pos);
-        if (index.isValid()) {
-            const QRect rect = view->visualRect(index);
-            if (rect.isValid())
-                insertBefore = pos.y() < rect.center().y() ? index.row() : index.row() + 1;
-            else
-                insertBefore = index.row();
-        }
-        reorderMusicSelection(rows, insertBefore);
-        drop->setDropAction(Qt::MoveAction);
-        drop->accept();
-        return true;
-    }
-
     QVector<int> rows = m_videoDragRows;
     QStringList groups = m_videoDragGroupKeys;
     m_videoDragRows.clear();
@@ -1595,6 +1636,117 @@ bool PlaylistController::handlePlaylistDragEvent(MediaType type, QAbstractItemVi
     drop->setDropAction(Qt::MoveAction);
     drop->accept();
     return true;
+}
+
+/// @brief 视口坐标换算成“插到第几行之前”。
+/// @param pos 视口坐标。
+/// @return 模型坐标插入点；等于 rowCount() 表示追加到末尾，落在空白处也按末尾处理。
+int PlaylistController::musicInsertBeforeAt(const QPoint &pos) const
+{
+    if (m_musicModel == nullptr)
+        return -1;
+    const int count = m_musicModel->rowCount();
+    const QModelIndex index = m_ui.musicView->indexAt(pos);
+    if (!index.isValid())
+        return count;
+    const QRect rect = m_ui.musicView->visualRect(index);
+    if (!rect.isValid())
+        return index.row();
+    // 以行中心为界：上半区插到该行之前，下半区插到该行之后。
+    return pos.y() < rect.center().y() ? index.row() : index.row() + 1;
+}
+
+/// @brief 插入位置指示线：一条 3px 的强调色横线，贴着目标行的上边缘。
+/// @note 只是视觉提示，必须完全穿透鼠标事件，否则会挡住后续拖动判定。
+QWidget *PlaylistController::musicDropLine()
+{
+    if (m_musicDropLine != nullptr)
+        return m_musicDropLine;
+    QWidget *viewport = m_ui.musicView->viewport();
+    m_musicDropLine = new QWidget(viewport);
+    m_musicDropLine->setObjectName(QStringLiteral("musicDropLine"));
+    m_musicDropLine->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    m_musicDropLine->setAutoFillBackground(true);
+    // 颜色直接取视图的 Highlight，换主题时指示线跟着主题走。
+    QPalette pal = m_musicDropLine->palette();
+    pal.setColor(QPalette::Window, viewport->palette().color(QPalette::Highlight));
+    m_musicDropLine->setPalette(pal);
+    m_musicDropLine->hide();
+    return m_musicDropLine;
+}
+
+/// @brief 越过拖拽阈值：记下要移动的源行，进入手工拖拽状态。
+/// @param pos 视口坐标（当前实现只用于初始化，插入点交给 updateMusicDrag）。
+void PlaylistController::beginMusicDrag(const QPoint &pos)
+{
+    Q_UNUSED(pos)
+    if (m_musicModel == nullptr || m_musicModel->rowCount() == 0)
+        return;
+    const int pressedRow = sourceRowForIndex(MediaType::Music, m_musicPressIndex);
+    if (pressedRow < 0)
+        return;
+    // 多选时整块移动；按住的行不在原选区里（如 Ctrl 单击刚加进来）就只拖它自己。
+    // 这里必须用按下时的快照，不能读当前选区：QListView 的按住拖动会顺带扩选。
+    m_musicDragRows = m_musicPressRows.contains(pressedRow) ? m_musicPressRows
+                                                           : QVector<int>{pressedRow};
+    m_musicDragging = true;
+    musicDropLine();
+}
+
+/// @brief 拖动中：更新指示线位置，并在贴近上下边缘时自动滚动。
+/// @param pos 视口坐标。
+void PlaylistController::updateMusicDrag(const QPoint &pos)
+{
+    QListView *view = m_ui.musicView;
+    if (m_musicModel == nullptr)
+        return;
+    QWidget *viewport = view->viewport();
+    const int count = m_musicModel->rowCount();
+    const int insertBefore = musicInsertBeforeAt(pos);
+
+    int y = 0;
+    if (insertBefore >= count && count > 0) {
+        const QRect last = view->visualRect(m_musicModel->index(count - 1));
+        y = last.isValid() ? last.bottom() + 1 : viewport->height() - 3;
+    } else if (m_musicModel->index(insertBefore).isValid()) {
+        const QRect rect = view->visualRect(m_musicModel->index(insertBefore));
+        y = rect.isValid() ? rect.top() : 0;
+    }
+    QWidget *line = musicDropLine();
+    line->setGeometry(6, qBound(0, y - 1, qMax(0, viewport->height() - 3)),
+                      qMax(24, viewport->width() - 12), 3);
+    line->show();
+    line->raise();
+
+    // 贴边自动滚动：长列表里把条目拖到屏幕外的位置也能落到正确插入点。
+    const int margin = 24;
+    QScrollBar *bar = view->verticalScrollBar();
+    if (bar == nullptr)
+        return;
+    if (pos.y() < margin)
+        bar->setValue(bar->value() - 18);
+    else if (pos.y() > viewport->height() - margin)
+        bar->setValue(bar->value() + 18);
+}
+
+/// @brief 结束手工拖拽：commit 时按最后位置重排。
+/// @param pos 松开位置（视口坐标）；取消时传空点。
+/// @param commit true 落位重排，false 只清状态（Esc 取消）。
+/// @return 顺序确实改变返回 true。
+bool PlaylistController::finishMusicDrag(const QPoint &pos, bool commit)
+{
+    const bool wasDragging = m_musicDragging;
+    const QVector<int> rows = m_musicDragRows;
+    m_musicDragging = false;
+    m_musicDragRows.clear();
+    if (m_musicDropLine != nullptr)
+        m_musicDropLine->hide();
+    if (!wasDragging || !commit || rows.isEmpty() || m_musicModel == nullptr)
+        return false;
+    const int insertBefore = musicInsertBeforeAt(pos);
+    if (insertBefore < 0)
+        return false;
+    return reorderMusicSelection(rows, insertBefore);
 }
 
 /// @brief 当前视图选中的源行集合。
