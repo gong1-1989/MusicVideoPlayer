@@ -788,9 +788,6 @@ void MusicVisualWidget::drawSpectrum(QPainter &painter, const QRectF &rect)
     if (span <= 0 || rect.height() <= 0)
         return;
     const qreal baseY = rect.top() + rect.height() * 0.905;
-    // 光点只映射到很小的半径区间；暂停时收窄，避免静止画面里出现一圈大点。
-    // 播放时给到 0.150h：灯带要靠纵向位移和点径读电平，幅度不够就看不出起伏。
-    const qreal maxHeight = rect.height() * ((m_playing || live) ? 0.150 : 0.045);
 
     const bool reset = m_spectrumDisplay.size() != count || m_spectrumPeaks.size() != count;
     if (reset) {
