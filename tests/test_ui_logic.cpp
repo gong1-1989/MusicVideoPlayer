@@ -285,6 +285,9 @@ private slots:
     void musicVisualWidgetDiscRotationFreezesWhenPaused();
     void musicVisualWidgetLyricHighlightChangesFrame();
     void musicVisualWidgetTitleScrollsOnlyWhenTooLong();
+    void musicVisualTitleFontFollowsUiFontPx();
+    void musicVisualSpectrumBandsRespondToLevel();
+    void musicVisualGlowBreathesWithoutBeat();
     /// 视频层（VideoStage + VideoSurface）圆角裁剪与描边。
     void videoStageClipsSurfaceToRoundedCorners();
 };
@@ -2866,8 +2869,8 @@ void UiLogicTest::musicVisualWidgetTitleScrollsOnlyWhenTooLong()
     const qreal h = probe.height();
     const qreal blockWidth = qMax(140.0, w * 0.345);
     const qreal left = w * 0.945 - blockWidth;
-    const qreal titlePx = qBound(39.0, h * 0.138, 78.0);
-    const QRect band(int(left), int(h * 0.315), int(blockWidth), int(titlePx * 1.35));
+    const qreal titlePx = qMax<qreal>(12.0, qRound(13 * 2.31 * qBound(0.90, h / 529.0, 1.30)));
+    const QRect band(int(left), int(h * 0.315), int(blockWidth), int(titlePx * 1.30));
     QVERIFY(band.isValid());
 
     MediaItem longItem;
@@ -3001,6 +3004,173 @@ void UiLogicTest::marqueeKeepsPlayingRowScrollingAfterUserSelectsAnotherRow()
     QVERIFY2(selectedChanged < 40,
              qPrintable(QStringLiteral("被点选的行不应该滚动，却变化了 %1 像素")
                             .arg(selectedChanged)));
+}
+
+namespace {
+
+/// @brief 区域内“亮墨迹”的最高行；阈值按深色舞台取，背景网格远达不到。
+int brightTopRow(const QImage &image, const QRect &area, int threshold)
+{
+    for (int y = area.top(); y <= qMin(area.bottom(), image.height() - 1); ++y) {
+        const QRgb *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+        for (int x = qMax(0, area.left()); x <= qMin(area.right(), image.width() - 1); ++x) {
+            if (qGray(line[x]) >= threshold)
+                return y;
+        }
+    }
+    return -1;
+}
+
+/// @brief 区域内亮像素的总数，用来判断“墨水/亮点是不是明显变多”。
+int brightCount(const QImage &image, const QRect &area, int threshold)
+{
+    int count = 0;
+    for (int y = qMax(0, area.top()); y <= qMin(area.bottom(), image.height() - 1); ++y) {
+        const QRgb *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+        for (int x = qMax(0, area.left()); x <= qMin(area.right(), image.width() - 1); ++x) {
+            if (qGray(line[x]) >= threshold)
+                ++count;
+        }
+    }
+    return count;
+}
+
+/// @brief 区域内“有亮像素”的行数，即字形/灯带的纵向跨度。
+int brightRowSpan(const QImage &image, const QRect &area, int threshold)
+{
+    int rows = 0;
+    for (int y = qMax(0, area.top()); y <= qMin(area.bottom(), image.height() - 1); ++y) {
+        const QRgb *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+        for (int x = qMax(0, area.left()); x <= qMin(area.right(), image.width() - 1); ++x) {
+            if (qGray(line[x]) >= threshold) {
+                ++rows;
+                break;
+            }
+        }
+    }
+    return rows;
+}
+
+} // namespace
+
+/// @brief 歌名默认约 30px，并跟随设置页的界面字号。
+/// @note 用户先报“歌名字体太大”，再要求“设置页能调字号、这里也要动态跟随”。
+void UiLogicTest::musicVisualTitleFontFollowsUiFontPx()
+{
+    MusicVisualWidget widget;
+    widget.resize(1050, 529);
+    widget.setVisualTheme(0);
+    widget.setLightTheme(false);
+    widget.setPlaying(true);
+    widget.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&widget));
+
+    MediaItem item;
+    item.type = MediaType::Music;
+    item.title = QStringLiteral("一路生花");
+    item.artist = QStringLiteral("张韶涵");
+    item.durationMs = 227000;
+    item.url = QUrl(QStringLiteral("file:///tmp/mvp_title_font.mp3"));
+    widget.setTrack(item);
+
+    // 标题块几何与 drawTrackInfo() 一致：宽 0.345w、右端 0.945w、顶 0.315h。
+    // 纵向取到 0.46h，既覆盖 46px 字号，又不会把元信息行算进来。
+    const int blockWidth = int(qMax(140.0, widget.width() * 0.345));
+    const QRect band(int(widget.width() * 0.945 - blockWidth), int(widget.height() * 0.300),
+                     blockWidth, int(widget.height() * 0.160));
+
+    widget.setUiFontPx(13);
+    QTest::qWait(80);
+    const QImage small = widget.grab().toImage();
+    const int spanSmall = brightRowSpan(small, band, 190);
+
+    widget.setUiFontPx(20);
+    QTest::qWait(80);
+    const QImage large = widget.grab().toImage();
+    const int spanLarge = brightRowSpan(large, band, 190);
+    qDebug() << "title ink span default13:" << spanSmall << "font20:" << spanLarge
+             << "top small:" << brightTopRow(small, band, 190)
+             << "top large:" << brightTopRow(large, band, 190);
+
+    // 默认界面字号 13 → 约 30px：中文字面几乎占满 em，跨度落在 22~36 行。
+    QVERIFY2(spanSmall >= 22 && spanSmall <= 36, qPrintable(QString::number(spanSmall)));
+    // 界面字号推到 20 必须跟着变大（46px 对 30px）。
+    QVERIFY2(spanLarge >= spanSmall * 5 / 4,
+             qPrintable(QStringLiteral("%1 vs %2").arg(spanLarge).arg(spanSmall)));
+}
+
+/// @brief 两段灯带必须对音量有可见响应：响的时候整体更高、点更大更亮。
+void UiLogicTest::musicVisualSpectrumBandsRespondToLevel()
+{
+    MusicVisualWidget widget;
+    widget.resize(900, 529);
+    widget.setVisualTheme(0);
+    widget.setLightTheme(false);
+    widget.setPlaying(true);
+    widget.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&widget));
+
+    // 灯带落在 0.7~1.0h：安静 vs 全响两组频谱，比较最上沿与亮点数量。
+    const QRect bandArea(0, int(widget.height() * 0.700), widget.width(),
+                         int(widget.height() * 0.290));
+
+    // 拟真动画的尾巴要按 0.12 的回落系数走够帧数，否则“安静”帧里还留着半截高度。
+    for (int i = 0; i < 32; ++i) {
+        widget.setAudioSpectrum(QVector<float>(46, 0.02f));
+        QTest::qWait(40);
+    }
+    const QImage quiet = widget.grab().toImage();
+    const int quietTop = brightTopRow(quiet, bandArea, 90);
+    const int quietPixels = brightCount(quiet, bandArea, 90);
+
+    for (int i = 0; i < 8; ++i) {
+        widget.setAudioSpectrum(QVector<float>(46, 1.0f));
+        QTest::qWait(40);
+    }
+    const QImage loud = widget.grab().toImage();
+    const int loudTop = brightTopRow(loud, bandArea, 90);
+    const int loudPixels = brightCount(loud, bandArea, 90);
+
+    qDebug() << "spectrum top quiet:" << quietTop << "loud:" << loudTop
+             << "pixels quiet:" << quietPixels << "loud:" << loudPixels;
+
+    // 位移 + 点径 + 亮度三重放大后，响的时候最上沿至少高出 8px。
+    QVERIFY2(quietTop > 0 && loudTop > 0, "灯带必须可见");
+    QVERIFY2(quietTop - loudTop >= 8,
+             qPrintable(QStringLiteral("quiet %1 loud %2").arg(quietTop).arg(loudTop)));
+    QVERIFY2(loudPixels > quietPixels * 3 / 2, qPrintable(QString::number(loudPixels)));
+}
+
+/// @brief 没有鼓点时两颗光球也要呼吸：固定频谱下主光区域随相位变化。
+void UiLogicTest::musicVisualGlowBreathesWithoutBeat()
+{
+    MusicVisualWidget widget;
+    widget.resize(900, 529);
+    widget.setVisualTheme(0);
+    widget.setLightTheme(false);
+    widget.setPlaying(true);
+    widget.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&widget));
+
+    // 恒定频谱：平均能量不变就没有起音脉冲，只剩呼吸在动。
+    for (int i = 0; i < 8; ++i) {
+        widget.setAudioSpectrum(QVector<float>(46, 0.40f));
+        QTest::qWait(40);
+    }
+    const QImage first = widget.grab().toImage();
+    // 呼吸相位约 0.088/帧，600ms ≈ 18 帧 ≈ 1.5rad，走完半个周期。
+    for (int i = 0; i < 16; ++i) {
+        widget.setAudioSpectrum(QVector<float>(46, 0.40f));
+        QTest::qWait(40);
+    }
+    const QImage second = widget.grab().toImage();
+
+    // 只取主光/副光所在区域，避开右侧标题、底部灯带和歌词。
+    const QRect glowArea(0, int(first.height() * 0.12),
+                         int(first.width() * 0.58), int(first.height() * 0.58));
+    const qreal ratio = changedPixelRatio(first.copy(glowArea), second.copy(glowArea));
+    qDebug() << "breath glow ratio:" << ratio;
+    QVERIFY2(ratio > 0.002, qPrintable(QString::number(double(ratio))));
 }
 
 QTEST_MAIN(UiLogicTest)
