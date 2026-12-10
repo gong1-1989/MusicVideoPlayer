@@ -47,6 +47,9 @@ private:
     void buildWordCards();
     void refreshWordTables();
     void refreshWordTable(ProbeWords::Group group);
+    /// 按“表单高度 + 三张卡片总高 + 按钮”算窗口该多大，再被屏幕可用区域截断。
+    void adjustDialogSize();
+    int wordCardsNaturalHeight() const;
     void showWordMenu(QTableWidget *table, ProbeWords::Group group, const QPoint &pos);
     void addWord(ProbeWords::Group group, const QString &type);
     void renameWord(const QString &key);
@@ -62,6 +65,8 @@ private:
     /// 按 ProbeWords::Group 的枚举值索引：Keyword=0、HomeWord=1、KeywordField=2。
     QTableWidget *m_wordTable[3] = {nullptr, nullptr, nullptr};
     QLabel *m_wordTitle[3] = {nullptr, nullptr, nullptr};
+    /// 首次打开按内容定尺寸；之后增删词只允许把窗口撑大，不抢用户手动拉过的尺寸。
+    bool m_sizeAdjusted = false;
 };
 
 #endif // SOURCEPARSERSETTINGSDIALOG_H

@@ -92,16 +92,7 @@ SourceParserSettingsDialog::SourceParserSettingsDialog(
 
     buildWordCards();
     refreshWordTables();
-
-    // 三张词典卡片 + 表单在 768 高的屏上放不下：窗口高度按可用桌面截断，
-    // 宁可让中间的词典区出滚动条，也不能把“取消/确定”顶到屏幕外面。
-    if (const QScreen *screen = QGuiApplication::primaryScreen()) {
-        const QRect available = screen->availableGeometry();
-        const int maxWidth = qMax(640, available.width() - 40);
-        const int maxHeight = qMax(480, available.height() - 60);
-        resize(qMin(width(), maxWidth), qMin(height(), maxHeight));
-        setMinimumSize(qMin(minimumWidth(), maxWidth), qMin(minimumHeight(), maxHeight));
-    }
+    adjustDialogSize();
 
     ThemeManager::instance().applyWindowChrome(this);
 }
@@ -210,9 +201,10 @@ void SourceParserSettingsDialog::buildWordCards()
         table->setWordWrap(false);
         table->verticalHeader()->setVisible(false);
         table->verticalHeader()->setDefaultSectionSize(24);
-        // 表格高度固定在 84–120：三张卡片加起来才放得进屏幕，多出来的词条靠表内滚动条翻。
+        // 表格不自己滚：高度按行数长出来（见 refreshWordTable），需要滚动时交给整页，
+        // 否则滚轮在表上只会滚表、翻不到下一张词典卡片。
+        table->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         table->setMinimumHeight(84);
-        table->setMaximumHeight(120);
         table->setContextMenuPolicy(Qt::CustomContextMenu);
         table->setToolTip(tr("在这个表上右键：添加、重命名、删除、启用/禁用。"));
         QHeaderView *header = table->horizontalHeader();
@@ -305,7 +297,83 @@ void SourceParserSettingsDialog::refreshWordTable(ProbeWords::Group group)
                            .arg(enabledCount));
     }
 
+    // 表高跟着行数走：一行不落地露出来，窗口高度才能由“内容总高”算出来，
+    // 而不是靠给表拍一个固定的 84~120 再靠表内滚动条去藏词条。
+    const int headerHeight = table->horizontalHeader()->sizeHint().height();
+    const int rowsHeight = table->rowCount() * table->verticalHeader()->defaultSectionSize();
+    table->setFixedHeight(
+        qMax(84, headerHeight + rowsHeight + 2 * table->frameWidth() + 4));
+
     m_updatingWords = false;
+}
+
+int SourceParserSettingsDialog::wordCardsNaturalHeight() const
+{
+    // 三张卡片都按内容取高（表格已经按行数定了固定高），这里只是把它们的
+    // 真实高度加起来，作为“词典区完整露出来需要多少像素”的答案。
+    const QVBoxLayout *cards = ui->layout_wordCards;
+    int height = cards->contentsMargins().top() + cards->contentsMargins().bottom();
+    for (int i = 0; i < cards->count(); ++i) {
+        const QLayoutItem *item = cards->itemAt(i);
+        if (item->widget() != nullptr)
+            height += item->widget()->sizeHint().height();
+        if (i > 0)
+            height += cards->spacing();
+    }
+    return height;
+}
+
+void SourceParserSettingsDialog::adjustDialogSize()
+{
+    const QMargins margins = ui->layout_root->contentsMargins();
+    const int textWidth = qMax(320, width() - margins.left() - margins.right());
+
+    // 内容总高 = 表单 + 提示 + 词典卡片 + 按钮 + 间距。词典区换成卡片的自然高度，
+    // 因为滚动区自己的 sizeHint 只有最小高度，算不出“全部露出来要多少”。
+    int desiredHeight = margins.top() + margins.bottom();
+    int counted = 0;
+    for (int i = 0; i < ui->layout_root->count(); ++i) {
+        QLayoutItem *item = ui->layout_root->itemAt(i);
+        int height = 0;
+        if (item->widget() == ui->scroll_words) {
+            height = wordCardsNaturalHeight() + 2 * ui->scroll_words->frameWidth();
+        } else if (const QLayout *childLayout = item->layout()) {
+            height = childLayout->sizeHint().height();
+        } else if (const QWidget *child = item->widget()) {
+            height = child->hasHeightForWidth() ? child->heightForWidth(textWidth)
+                                                : child->sizeHint().height();
+        } else if (item->spacerItem() != nullptr) {
+            height = item->sizeHint().height();
+        }
+        desiredHeight += height;
+        if (++counted > 1)
+            desiredHeight += ui->layout_root->spacing();
+    }
+
+    const QScreen *screen = QGuiApplication::primaryScreen();
+    const QRect available = screen != nullptr ? screen->availableGeometry() : QRect(0, 0, 1280, 800);
+    // 用户看到的“可用高度”是客户区之外的整屏：标题栏和边框得先扣掉，
+    // 否则窗口本体贴到任务栏时，底部的确定按钮还是会被盖住。
+    const int frameHeight = style()->pixelMetric(QStyle::PM_TitleBarHeight) +
+                            2 * style()->pixelMetric(QStyle::PM_DefaultFrameWidth) + 6;
+    const int maxWidth = qMax(640, available.width() - 16);
+    const int maxHeight = qMax(420, available.height() - frameHeight - 10);
+    const int minHeight = qMin(520, maxHeight);
+
+    setMinimumSize(qMin(780, maxWidth), minHeight);
+
+    // 首次打开：内容多高就开多高，装不下再被屏幕截断（此时由词典区滚动兜住）。
+    // 之后增删词只往大里长，不把用户手动拉过的窗口尺寸强行收回去。
+    int targetWidth = m_sizeAdjusted ? qMax(width(), 880) : 880;
+    int targetHeight = m_sizeAdjusted ? qMax(height(), desiredHeight) : desiredHeight;
+    targetWidth = qMin(targetWidth, maxWidth);
+    targetHeight = qBound(minHeight, targetHeight, maxHeight);
+    resize(targetWidth, targetHeight);
+    m_sizeAdjusted = true;
+
+    MVP_LOG_INFO(lcSourceParserSettings) << "解析器配置窗口按内容定尺寸：需要" << desiredHeight
+                                         << "px，可用" << maxHeight << "px，最终"
+                                         << targetHeight << "px";
 }
 
 void SourceParserSettingsDialog::showWordMenu(QTableWidget *table, ProbeWords::Group group,
@@ -400,6 +468,8 @@ void SourceParserSettingsDialog::addWord(ProbeWords::Group group, const QString 
                                          << ProbeWords::groupTitle(group);
     refreshWordTable(group);
     selectRowForKey(m_wordTable[static_cast<int>(group)], key);
+    // 新词让表变高，窗口跟着长（不会超过屏幕可用高度）。
+    adjustDialogSize();
 }
 
 void SourceParserSettingsDialog::renameWord(const QString &key)
@@ -454,6 +524,7 @@ void SourceParserSettingsDialog::removeWord(const QString &key)
     MVP_LOG_INFO(lcSourceParserSettings) << "删除自定义探测词" << entry.text;
     m_words.removeAt(index);
     refreshWordTable(entry.group);
+    adjustDialogSize();
 }
 
 void SourceParserSettingsDialog::toggleWord(const QString &key)

@@ -62,6 +62,7 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QPalette>
+#include <QScreen>
 #include <QMainWindow>
 #include <QMessageBox>
 #include <QMouseEvent>
@@ -2303,6 +2304,11 @@ void UiLogicTest::parserSettingsDialogKeepsParserConfiguration()
     QVERIFY2(dialog.minimumSizeHint().height() <= 700,
              qPrintable(QStringLiteral("minHeight=") +
                         QString::number(dialog.minimumSizeHint().height())));
+    // 窗口高度是按“内容总高 + 屏幕可用高度”算的，结果必须落在屏幕里，
+    // 否则底部的取消/确定又会跑到任务栏后面。
+    const QScreen *dialogScreen = dialog.screen();
+    QVERIFY(dialogScreen != nullptr);
+    QVERIFY(dialog.height() <= dialogScreen->availableGeometry().height());
 
     command->setText(QStringLiteral("my-parser.exe"));
     timeout->setValue(5000);
