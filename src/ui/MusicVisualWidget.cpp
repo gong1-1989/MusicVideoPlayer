@@ -276,11 +276,8 @@ MusicVisualWidget::MusicVisualWidget(QWidget *parent)
             m_breathPhase = 0.0;
         // 鼓点脉冲衰减：起音时在 drawSpectrum() 置 1，这里每帧收 12%。
         m_beatPulse *= 0.88;
-        // 光圈延迟队列：把本帧的呼吸/鼓点推进队尾，队头挤掉最老一帧。
-        // 绘制时第 i 圈读 i+1 帧前的快照，于是十道圈依次错开一帧波动。
-        m_ringBreath.removeFirst();
+        // 鼓点队列：只有鼓点需要按帧延迟，呼吸改用相位偏移（见绘制处的 kRingPhaseStep）。
         m_ringBeat.removeFirst();
-        m_ringBreath.append(0.5 - 0.5 * qCos(m_breathPhase));
         m_ringBeat.append(qBound(0.0, m_beatPulse, 1.0));
         if (m_playing) {
             // 浮尘上浮：纯归一化坐标累减，出顶后从底部折返，位置永不越界。
@@ -304,8 +301,7 @@ MusicVisualWidget::MusicVisualWidget(QWidget *parent)
         update();
     });
 
-    // 光圈延迟队列：定长 12 帧先填 0，第一帧之前也不能越界读。
-    m_ringBreath.fill(0.0, kRingPulseFrames);
+    // 鼓点延迟队列：定长 12 帧先填 0，第一帧之前也不能越界读。
     m_ringBeat.fill(0.0, kRingPulseFrames);
 
     // 浮尘每次启动重新随机分布：用 QRandomGenerator 取真随机，
@@ -708,17 +704,18 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
         static const int ringA[10] = {82, 63, 49, 38, 29, 22, 17, 13, 10, 8};
         painter.setBrush(Qt::NoBrush);
         for (int i = 0; i < 10; ++i) {
-            // 第 i+1 圈读 (i+1)*2 帧前的呼吸/鼓点：波动由内向外一圈接一圈传开。
-            // 一帧只有 33ms、半径波动不到 10px，错开 1 帧实机看不出来，
-            // 改成每圈错开 2 帧（66ms），十圈走完 0.66 秒，传导才读得出来。
-            const int lag = (i + 1) * kRingPulseStep;
-            const int idx = qBound(0, kRingPulseFrames - 1 - lag, kRingPulseFrames - 1);
-            const qreal lagBreath = m_ringBreath.at(idx);
+            // 浪花：呼吸按相位逐圈后移，而不是按帧延迟。
+            // 帧延迟是“固定时间差”，呼吸越快，同样的延迟在弧度上占得越少：
+            // 快歌时十道圈被挤成同步、慢歌时才散开，观感不稳定。
+            // 改成每圈固定后移 kRingPhaseStep 弧度，十道圈恒定跨约半圈，
+            // 0.29Hz 与 0.63Hz 都是同一个浪：浪峰从核心匀速滚到最外圈。
+            const qreal lagBreath = 0.5 - 0.5 * qCos(m_breathPhase - (i + 1) * kRingPhaseStep);
+            // 鼓点是一次性冲击，没法用相位表达，仍按帧延迟：第 1 圈 1 帧、第 10 圈 10 帧。
+            const int idx = qBound(0, kRingPulseFrames - 1 - (i + 1), kRingPulseFrames - 1);
             const qreal lagBeat = m_ringBeat.at(idx);
-            // 幅度同步放大：半径 3.5%→5.5%、alpha 摆动 20%→30%，
-            // 否则时间差再大，圈本身的“呼吸”太浅也看不出来。
-            const qreal ringScale = 1.0 + 0.055 * lagBreath + 0.025 * lagBeat;
-            const qreal ringPulse = 0.70 + 0.30 * lagBreath + 0.10 * lagBeat;
+            // 半径摆动 6%、alpha 摆动 35%：浪峰最亮、浪谷最暗，十道圈才有一道潮水过去。
+            const qreal ringScale = 1.0 + 0.060 * lagBreath + 0.022 * lagBeat;
+            const qreal ringPulse = 0.65 + 0.35 * lagBreath + 0.08 * lagBeat;
             // 亮度仍按当前平均能量走（这是“多响”而不是“波动”），
             // 只有胀缩/明灭的脉冲按圈延迟。
             const int alpha = light
@@ -863,11 +860,15 @@ void MusicVisualWidget::drawSpectrum(QPainter &painter, const QRectF &rect)
 
     // 平均能量推给主光/副光/气层用：上升快、回落慢，画面才不会跟着每一帧抖。
     // 之前主光整块是死的，只有点阵和虹彩弧在动，用户看到的是“只有一条彩虹带在律动”。
+    // 上跳系数从 0.40 收到 0.26：原来音量一抬头，整团光一两帧内就鼓到位，
+    // 实机看着是“猛地一跳”；0.26 约 4 帧跟上，仍然跟得紧，但没有硬边。
     m_energyGlow += (energy - m_energyGlow)
-                    * (reset ? 1.0 : (energy > m_energyGlow ? 0.40 : 0.14));
+                    * (reset ? 1.0 : (energy > m_energyGlow ? 0.26 : 0.12));
     // 起音判定：平均能量突然上跳就是一次鼓点，给光球叠一个额外脉冲。
+    // 起音不再一帧拉满：直接置 1 会让主光半径/亮度在一帧内跳 5%，看着发跳。
+    // 改成每帧向 1 靠拢 0.42（约 3 帧到峰）：鼓点还弹得出来，但没有硬边。
     if (!reset && energy - m_lastEnergy > 0.06)
-        m_beatPulse = 1.0;
+        m_beatPulse = qMin<qreal>(1.0, m_beatPulse + 0.42);
     m_lastEnergy = energy;
 
     // 点阵分两段错位：前半留在基线，后半整体抬高一级，中间用 1px 竖线接住台阶。

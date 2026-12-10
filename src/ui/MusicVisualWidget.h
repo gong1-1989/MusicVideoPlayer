@@ -86,12 +86,12 @@ private:
     qreal m_beatPulse = 0.0;
     /// 上一帧的平均能量，只用于起音判定。
     qreal m_lastEnergy = 0.0;
-    /// 光圈延迟涟漪：保留最近 kRingPulseFrames 帧的呼吸/鼓点快照（最新一帧在末尾）。
-    /// 第 i 圈读 (i+1)*kRingPulseStep 帧前的值：相邻两圈错开 2 帧（66ms），
-    /// 一个鼓点从内圈荡到外圈约 0.66 秒，眼睛才追得到这道传导。
-    static constexpr int kRingPulseStep = 2;
-    static constexpr int kRingPulseFrames = 24;
-    QVector<qreal> m_ringBreath;
+    /// 光圈浪花：呼吸按相位逐圈后移、鼓点按帧逐圈延迟。
+    /// 相邻两圈相位差 kRingPhaseStep，十道圈恒定跨约半圈：浪峰从核心匀速滚向外圈，
+    /// 不随呼吸快慢变化（按帧延迟会：快歌挤成同步、慢歌才散开）。
+    static constexpr qreal kRingPhaseStep = 0.32;
+    /// 鼓点队列长度：第 10 圈延迟 10 帧，取 12 帧留余量。
+    static constexpr int kRingPulseFrames = 12;
     QVector<qreal> m_ringBeat;
     /// 右上浮尘：取消第二颗光球后，右上角靠这一小片缓慢上浮的细点补位。
     /// 位置存归一化坐标（映射到一块固定归一化区域），改窗口大小不会跑出去。
