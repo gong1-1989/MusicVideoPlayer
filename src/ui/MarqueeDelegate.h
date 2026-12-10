@@ -32,7 +32,15 @@ protected:
 private:
     void advance();
     /// 该行是否应该滚动：正在播放、鼠标悬停，或（兜底）视图当前行。
-    bool shouldScroll(const QModelIndex &index, bool mouseOver) const;
+    /// @param hovered 该行此刻是否处于悬停态（样式状态 / 鼠标事件 / 光标位置
+    ///        三者任一成立即算）。
+    bool shouldScroll(const QModelIndex &index, bool hovered) const;
+    /// 按全局光标位置直接算出“鼠标压在哪一行”。
+    /// @note 不能只信 QStyle 的 State_MouseOver：QSS 接管列表后悬停胶囊由
+    ///       QStyleSheetStyle 自己按内部 hoverWidget 绘制，委托拿到的
+    ///       option.state 里常常没有 State_MouseOver，于是悬停行永远被判成
+    ///       “不该滚”，界面上只剩省略号。
+    QModelIndex cursorRow() const;
     /// 文字是否超出该行可用宽度。advance 与 paint 共用同一套度量，
     /// 避免一边认为放得下、另一边已经裁切。
     bool overflows(const QModelIndex &index) const;

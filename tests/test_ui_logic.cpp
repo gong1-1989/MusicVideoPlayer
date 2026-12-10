@@ -64,6 +64,7 @@
 #include <QPalette>
 #include <QMainWindow>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QPixmap>
 #include <QPushButton>
@@ -244,6 +245,8 @@ private slots:
     /// 长标题在列表里放不下时，当前行必须真的横向滚动。
     void marqueeScrollsOverlongCurrentRow();
     void marqueeScrollsWhenTextOnlyJustOverflows();
+    /// 只悬停、不选中也不播放时，悬停行必须自己滚起来。
+    void marqueeScrollsHoveredRowWithoutSelection();
     /// 用户点选别的行后，正在播放的长标题必须继续滚。
     void marqueeKeepsPlayingRowScrollingAfterUserSelectsAnotherRow();
     void externalThemeFilesAreIgnored();
@@ -1048,6 +1051,76 @@ void UiLogicTest::marqueeScrollsWhenTextOnlyJustOverflows()
     QVERIFY2(changedPixels > 100,
              qPrintable(QStringLiteral("临界长度标题没有滚动，变化像素 %1")
                             .arg(changedPixels)));
+    qApp->setStyleSheet(QString());
+}
+
+void UiLogicTest::marqueeScrollsHoveredRowWithoutSelection()
+{
+    // 真实界面里常见的情形：正在播放的是短标题（不该滚），用户把鼠标停在
+    // 一条长标题上，既没点选也没播放它。此时 QSS 的悬停胶囊照样会亮，但
+    // 委托在 paint 里拿到的 option.state 往往没有 State_MouseOver，
+    // 旧实现只认这个状态，于是悬停行永远是省略号——用户看到的就是
+    // “跑马灯还是没有”。这里用真实鼠标移动事件锁定这条路径。
+    QListView view;
+    view.resize(320, 200);
+    QFile qssFile(QStringLiteral(":/themes/dark.qss"));
+    if (qssFile.open(QIODevice::ReadOnly))
+        qApp->setStyleSheet(QString::fromUtf8(qssFile.readAll()));
+
+    QStandardItemModel model;
+    model.appendRow(new QStandardItem(
+        QStringLiteral("第一条超长歌曲名称用来确认悬停行能滚起来而不是停在省略号上")));
+    model.appendRow(new QStandardItem(
+        QStringLiteral("第二条超长歌曲名称既没被悬停也没在播放必须保持静止不动")));
+    view.setModel(&model);
+
+    MarqueeDelegate delegate(&view);
+    view.setItemDelegate(&delegate);
+    view.show();
+    QTest::qWait(60);
+
+    // 不选中、不播放任何行：只剩“悬停”这一条理由能让它滚。
+    view.clearSelection();
+    view.setCurrentIndex(QModelIndex());
+    delegate.setPlayingIndex(QModelIndex());
+
+    const QRect row0 = view.visualRect(model.index(0, 0));
+    QVERIFY(row0.isValid());
+    const QPoint hoverPos = row0.center();
+    QMouseEvent moveEvent(QEvent::MouseMove, hoverPos,
+                          view.viewport()->mapToGlobal(hoverPos), Qt::NoButton,
+                          Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(view.viewport(), &moveEvent);
+    QTest::qWait(120);
+
+    const QImage before = view.viewport()->grab().toImage();
+    QTest::qWait(800);
+    const QImage after = view.viewport()->grab().toImage();
+    QCOMPARE(after.size(), before.size());
+
+    const auto changedIn = [&before, &after](const QRect &rect) {
+        int changed = 0;
+        for (int y = rect.top(); y <= rect.bottom(); ++y) {
+            const QRgb *rowA = reinterpret_cast<const QRgb *>(before.constScanLine(y));
+            const QRgb *rowB = reinterpret_cast<const QRgb *>(after.constScanLine(y));
+            for (int x = rect.left(); x <= rect.right(); ++x) {
+                const int delta = qAbs(qRed(rowA[x]) - qRed(rowB[x]))
+                                + qAbs(qGreen(rowA[x]) - qGreen(rowB[x]))
+                                + qAbs(qBlue(rowA[x]) - qBlue(rowB[x]));
+                if (delta > 24)
+                    ++changed;
+            }
+        }
+        return changed;
+    };
+
+    const int hoverChanged = changedIn(row0.intersected(view.viewport()->rect()));
+    QVERIFY2(hoverChanged > 100,
+             qPrintable(QStringLiteral("悬停行没有滚动，变化像素 %1").arg(hoverChanged)));
+    const int idleChanged =
+        changedIn(view.visualRect(model.index(1, 0)).intersected(view.viewport()->rect()));
+    QVERIFY2(idleChanged <= 8,
+             qPrintable(QStringLiteral("非悬停行也在滚，变化像素 %1").arg(idleChanged)));
     qApp->setStyleSheet(QString());
 }
 

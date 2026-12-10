@@ -5,6 +5,7 @@
 
 #include <QApplication>
 #include <QAbstractItemView>
+#include <QCursor>
 #include <QEvent>
 #include <QFontMetrics>
 #include <QModelIndex>
@@ -141,11 +142,29 @@ bool MarqueeDelegate::eventFilter(QObject *object, QEvent *event)
     return QStyledItemDelegate::eventFilter(object, event);
 }
 
-/// @brief 该行是否应该滚动。
-/// @param mouseOver 本次绘制时该行是否处于悬停态（由样式给出）。
-bool MarqueeDelegate::shouldScroll(const QModelIndex &index, bool mouseOver) const
+/// @brief 按全局光标位置算出鼠标当前压在哪一行。
+/// @note QSS 接管列表后，悬停胶囊由 QStyleSheetStyle 按它自己的 hoverWidget
+///       绘制，委托在 paint 里拿到的 option.state 经常没有 State_MouseOver。
+///       只认这个状态会让“悬停行”永远进不了跑马灯分支，界面上恒为省略号；
+///       光标位置是绘制这一刻的事实，既不受事件投递影响，也不受样式实现影响。
+QModelIndex MarqueeDelegate::cursorRow() const
 {
-    if (mouseOver || index == m_playingIndex)
+    if (m_view == nullptr || m_view->viewport() == nullptr)
+        return QModelIndex();
+    QWidget *viewport = m_view->viewport();
+    if (!viewport->underMouse())
+        return QModelIndex();
+    const QPoint pos = viewport->mapFromGlobal(QCursor::pos());
+    if (!viewport->rect().contains(pos))
+        return QModelIndex();
+    return m_view->indexAt(pos);
+}
+
+/// @brief 该行是否应该滚动。
+/// @param hovered 该行此刻是否处于悬停态（样式状态、鼠标事件、光标位置任一成立）。
+bool MarqueeDelegate::shouldScroll(const QModelIndex &index, bool hovered) const
+{
+    if (hovered || index == m_playingIndex)
         return true;
     // 兜底：没有外部同步播放行时（例如测试或其它复用场景）仍按当前行处理。
     return !m_playingIndex.isValid() && index == m_view->currentIndex();
@@ -180,11 +199,17 @@ void MarqueeDelegate::paint(QPainter *painter, const QStyleOptionViewItem &optio
     else if (!m_hoverFromEvents && m_hoveredIndex == index)
         setHoveredIndex(QModelIndex());
 
+    // 悬停判定三路合一：样式状态、鼠标事件、当前光标位置。QSS 下样式状态经常
+    // 缺失，只靠它会让悬停行恒为省略号——这正是用户反复报的“还是没有”。
+    const QModelIndex cursorIndex = cursorRow();
+    const bool hovered = mouseOver || (cursorIndex.isValid() && cursorIndex == index)
+                      || (m_hoveredIndex.isValid() && m_hoveredIndex == index);
+
     const QString text = opt.text;
     const QWidget *widget = opt.widget;
     QStyle *style = widget != nullptr ? widget->style() : QApplication::style();
 
-    if (text.isEmpty() || !shouldScroll(index, mouseOver) || !overflows(index)) {
+    if (text.isEmpty() || !shouldScroll(index, hovered) || !overflows(index)) {
         // 放得下或不该滚，就整行走主题默认绘制，选中态颜色完全跟 QSS 一致
         QStyledItemDelegate::paint(painter, option, index);
         return;
@@ -248,6 +273,9 @@ void MarqueeDelegate::advance()
     const QModelIndex playing(m_playingIndex);
     appendRow(playing.isValid() ? playing : m_view->currentIndex());
     appendRow(QModelIndex(m_hoveredIndex));
+    // 光标压住的行也要推进：鼠标事件没送达时 m_hoveredIndex 可能是空的，
+    // 但界面上这一行确实是悬停态。
+    appendRow(cursorRow());
     if (rows.isEmpty())
         return;
 
