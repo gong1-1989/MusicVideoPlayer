@@ -276,7 +276,7 @@ MusicVisualWidget::MusicVisualWidget(QWidget *parent)
             m_breathPhase = 0.0;
         // 鼓点脉冲衰减：起音时在 drawSpectrum() 置 1，这里每帧收 12%。
         m_beatPulse *= 0.88;
-        // 鼓点队列：只有鼓点需要按帧延迟，呼吸改用相位偏移（见绘制处的 kRingPhaseStep）。
+        // 鼓点队列：只有鼓点需要按帧延迟，呼吸与主光同相同频（见绘制处的 kRingWaveBreaths）。
         m_ringBeat.removeFirst();
         m_ringBeat.append(qBound(0.0, m_beatPulse, 1.0));
         if (m_playing) {
@@ -704,13 +704,21 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
         static const int ringA[10] = {82, 63, 49, 38, 29, 22, 17, 13, 10, 8};
         painter.setBrush(Qt::NoBrush);
         for (int i = 0; i < 10; ++i) {
-            // 浪花：呼吸按相位逐圈后移，而不是按帧延迟。
-            // 帧延迟是“固定时间差”，呼吸越快，同样的延迟在弧度上占得越少：
-            // 快歌时十道圈被挤成同步、慢歌时才散开，观感不稳定。
-            // 现在每圈后移 π（半个呼吸）：相邻两圈正好一明一暗，浪峰每半个呼吸推一道圈，
-            // 十道圈合计约五个呼吸走完。原先跨半圈（0.32 rad/圈）等于一次呼吸内浪就走完全程，
-            // 太快，眼睛抓到的是一整排同时明灭，才觉得“看不到浪”。
-            const qreal lagBreath = 0.5 - 0.5 * qCos(m_breathPhase - (i + 1) * kRingPhaseStep);
+            // 浪花：十道圈与主光同频同相地呼吸——同相才不会互相抵消。
+            // 上一版每圈后移半个周期（π），相邻两圈正好反相：一组外扩时另一组内收，
+            // 相邻圈的间隙几乎不变，奇数圈看着像原地不动。这是反相的必然结果，调幅度没用。
+            // 现在把“呼吸”和“浪”拆成两件事：
+            // 呼吸全体同步（频率与主光完全一致，每一圈都能看出胀缩）；
+            // “浪”是一道向外滚动的亮度浪峰，每 kRingWaveBreaths 个呼吸从核心滚到最外圈。
+            const qreal waveSpan = ringK[9] - ringK[0];
+            const qreal waveS = std::fmod(m_breathPhase / (2.0 * 3.14159265)
+                                              / kRingWaveBreaths + 1.0,
+                                          1.0);
+            const qreal wavePos = (ringK[i] - ringK[0]) / waveSpan;
+            const qreal waveDist = std::fmod(waveS - wavePos + 1.5, 1.0) - 0.5;
+            const qreal waveBump =
+                std::exp(-(waveDist * waveDist)
+                         / (2.0 * kRingWaveSigma * kRingWaveSigma));
             // 鼓点是一次性冲击，没法用相位表达，仍按帧延迟：第 1 圈 1 帧、第 10 圈 10 帧。
             const int idx = qBound(0, kRingPulseFrames - 1 - (i + 1), kRingPulseFrames - 1);
             const qreal lagBeat = m_ringBeat.at(idx);
@@ -721,11 +729,13 @@ void MusicVisualWidget::drawBackground(QPainter &painter, const QRectF &rect)
             // 衰减系数从 0.76 放宽到 0.50：外圈原来只剩 1.8px，实机几乎看不见，
             // 现在内圈 0.018R（529 高约 4.9px）、最外圈约 0.0091R（约 2.5px）。
             const qreal ringAmp = 0.018 * std::exp(-0.50 * (ringK[i] - ringK[0]))
-                                  * (lagBreath + 0.36 * lagBeat);
+                                  * (breath + 0.55 * waveBump
+                                     + 0.36 * lagBeat);
             const qreal ringScale = 1.0 + ringAmp / ringK[i];
-            // alpha 摆动从 0.35 加深到 0.45：慢速浪能不能看见，主要靠“亮”这一维，
-            // 半径那几像素在小屏上很难分辨。
-            const qreal ringPulse = 0.55 + 0.45 * lagBreath + 0.08 * lagBeat;
+            // alpha 分两层：全体呼吸 0.28、浪峰再叠 0.42（0.58~1.28）。
+            // 慢速浪能不能看见主要靠“亮”这一维，半径那几像素在小屏上很难分辨。
+            const qreal ringPulse = 0.58 + 0.28 * breath + 0.42 * waveBump
+                                    + 0.08 * lagBeat;
             // 亮度仍按当前平均能量走（这是“多响”而不是“波动”），
             // 只有胀缩/明灭的脉冲按圈延迟。
             const int alpha = light

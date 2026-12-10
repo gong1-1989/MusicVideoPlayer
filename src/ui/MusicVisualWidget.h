@@ -86,10 +86,12 @@ private:
     qreal m_beatPulse = 0.0;
     /// 上一帧的平均能量，只用于起音判定。
     qreal m_lastEnergy = 0.0;
-    /// 光圈浪花：呼吸按相位逐圈后移、鼓点按帧逐圈延迟。
-    /// 相邻两圈相位差 kRingPhaseStep = π（半个呼吸周期）：浪峰每半个呼吸前进一道圈，
-    /// 从核心爬到最外圈要走五个呼吸，慢到眼睛能一段段跟上去。
-    static constexpr qreal kRingPhaseStep = 3.14159265;
+    /// 光圈浪花：涨缩与主光同频同相（十道圈一起呼吸，同相才不会互相抵消）；
+    /// “浪”由一道向外滚动的亮度浪峰表达，鼓点仍按帧逐圈延迟。
+    /// 浪峰每 kRingWaveBreaths 个呼吸从核心滚到最外圈。
+    static constexpr qreal kRingWaveBreaths = 5.0;
+    /// 浪峰宽度（沿归一化半径 0~1 的高斯 sigma）：0.11 约覆盖 3 道圈，越小越像一道细亮带。
+    static constexpr qreal kRingWaveSigma = 0.11;
     /// 鼓点队列长度：第 10 圈延迟 10 帧，取 12 帧留余量。
     static constexpr int kRingPulseFrames = 12;
     QVector<qreal> m_ringBeat;
