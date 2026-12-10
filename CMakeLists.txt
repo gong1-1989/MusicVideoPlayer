@@ -108,6 +108,8 @@ qt_add_library(mvp_core STATIC
     src/net/NeteasePlaylistResolver.cpp
     src/net/SourceProbe.h
     src/net/SourceProbe.cpp
+    src/net/ProbeWords.h
+    src/net/ProbeWords.cpp
     src/net/ExternalSearchProvider.h
     src/net/ExternalSearchProvider.cpp
     src/net/SourceRegistry.h
@@ -499,6 +501,28 @@ qt_add_resources(MusicVideoPlayer "app_icons"
     BASE "resources/icons"
     FILES resources/icons/app-icon.png
 )
+
+# 探测词典的内置层：源码里的三张词表搬到这份 JSON，随程序编译进 qrc，
+# 用户只能通过解析器配置面板追加自己的词，改不了、删不掉这份清单。
+qt_add_resources(MusicVideoPlayer "app_probe_rules"
+    PREFIX "/"
+    BASE "resources"
+    FILES resources/probe-rules.json
+)
+if(BUILD_TESTING)
+    # 测试进程也要读到内置词表，否则 ProbeWords 只能走代码兜底分支，
+    # 词表内容一改测试就测不到真实数据。
+    qt_add_resources(mvp_tests "app_probe_rules_test"
+        PREFIX "/"
+        BASE "resources"
+        FILES resources/probe-rules.json
+    )
+    qt_add_resources(mvp_ui_tests "app_probe_rules_ui_test"
+        PREFIX "/"
+        BASE "resources"
+        FILES resources/probe-rules.json
+    )
+endif()
 
 # 用户外观目录：自定义图标、说明文档。主题已完全内置进 qrc，
 # 不再向程序目录复制 themes，避免旧版遗留的 json/qss 被误认为可自定义。

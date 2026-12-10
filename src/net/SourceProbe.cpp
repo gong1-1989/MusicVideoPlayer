@@ -8,6 +8,7 @@
 #include "net/MaccmsWebProvider.h"
 #include "net/MusicWebProvider.h"
 #include "net/NetLimits.h"
+#include "net/ProbeWords.h"
 #include "util/HtmlEncoding.h"
 #include "util/NetworkAddressPolicy.h"
 
@@ -45,13 +46,17 @@ constexpr int kMusicWebValidationMax = 4;
 // 导航搜索页只用来补一个表单，不属于核心探测步骤，给 6 秒就够；
 // 超时后按“没找到入口”继续走，不能拖住整轮探测。
 constexpr int kMusicWebNavTimeoutMs = 6000;
-// 网页型音乐的试搜关键词。先用中文曲名：国内站一定把它当歌名搜，
-// 结果页才能看出“按关键词搜”是否真的生效；搜空再换一个英文词
-// （部分站只对英文词有结果，或必须完整曲名才返回）。
-const QStringList &musicWebKeywords()
+// 网页型音乐的试搜关键词不再写死在代码里：来自探测词典（内置 probe-rules.json
+// 的 validateKeywords 段，加上用户在解析器配置面板里追加的词），保持内置词在前。
+// 先用中文曲名：国内站一定把它当歌名搜，结果页才能看出“按关键词搜”是否真的生效；
+// 搜空再换下一个词（部分站只对英文词有结果，或必须完整曲名才返回）。
+const QStringList musicWebKeywords()
 {
-    static const QStringList list = {QStringLiteral("夜曲"), QStringLiteral("love")};
-    return list;
+    // 词典被用户全部禁用或文件损坏时也要能试搜一次，不能拿空词表去搜。
+    const QStringList configured = ProbeWords::musicValidationKeywords();
+    if (configured.isEmpty())
+        return {QStringLiteral("夜曲")};
+    return configured;
 }
 // 内置路径影视 10 条、音乐 11 条，首页还可能抓到 /from/xxx/ 等非标准接口。
 // 上限必须给首页线索留出余量，否则后面的内置路径根本没机会被尝试。
@@ -914,16 +919,10 @@ QStringList defaultPaths(MediaType mediaType)
 namespace {
 
 /// 首页搜索框的常见参数名。只认这些，避免把翻页/分类表单当成搜索入口。
+/// 词表来自探测词典（keywordFields 段），用户可以在面板里追加本地站点的参数名。
 bool isKeywordFieldName(const QString &name)
 {
-    static const QStringList names = {
-        QStringLiteral("wd"),   QStringLiteral("keyword"), QStringLiteral("keywords"),
-        QStringLiteral("key"),  QStringLiteral("searchkey"), QStringLiteral("searchword"),
-        QStringLiteral("kw"),   QStringLiteral("q"),       QStringLiteral("s"),
-        QStringLiteral("k"),    QStringLiteral("w"),       QStringLiteral("word"),
-        QStringLiteral("text"), QStringLiteral("str"),     QStringLiteral("query"),
-    };
-    return names.contains(name.trimmed().toLower());
+    return ProbeWords::keywordFields().contains(name.trimmed().toLower());
 }
 
 /// 取标签上的属性值，单双引号都认。
@@ -1001,18 +1000,11 @@ QString templateFromForm(const QString &formTag, const QString &formBody, const 
 }
 
 /// 首页是否像音乐站：命中任意一个词就生成路径猜测。
-/// 词表覆盖中文站常见的“听歌/电台/有声”，以及英文站的 music/song/track。
+/// 词表来自探测词典（musicHomeWords 段），内置词覆盖中文站常见的“听歌/电台/有声”
+/// 与英文站的 music/song/track，用户可以在面板里补自己遇到的站。
 bool looksLikeMusicHome(const QString &lower)
 {
-    static const QStringList words = {
-        QStringLiteral("音乐"), QStringLiteral("歌曲"), QStringLiteral("歌单"),
-        QStringLiteral("听歌"), QStringLiteral("电台"), QStringLiteral("有声"),
-        QStringLiteral("专辑"), QStringLiteral("歌手"), QStringLiteral("曲库"),
-        QStringLiteral("mp3"),  QStringLiteral("audio"), QStringLiteral("music"),
-        QStringLiteral("song"), QStringLiteral("track"), QStringLiteral("album"),
-        QStringLiteral("playlist"), QStringLiteral("flac"), QStringLiteral("m4a"),
-    };
-    for (const QString &word : words) {
+    for (const QString &word : ProbeWords::homeWords()) {
         if (lower.contains(word))
             return true;
     }
@@ -2323,8 +2315,11 @@ void Prober::startMusicWebValidation(const QString &tpl)
         return;
     }
 
+    // 词表可配置后条数不再固定为 2，这里取一次快照，避免同一次试搜里
+    // 因为用户中途改词而前后取到不同长度。
+    const QStringList keywords = musicWebKeywords();
     const QString keyword =
-        musicWebKeywords().value(m_musicWebKeywordIndex, musicWebKeywords().first());
+        keywords.value(m_musicWebKeywordIndex, keywords.first());
 
     // 轻量试搜：搜索页 + 前两条详情页；探测期还会对第一条音频地址做可播校验。
     MusicWebProvider *provider = new MusicWebProvider(config, m_http, this);
@@ -2343,9 +2338,9 @@ void Prober::startMusicWebValidation(const QString &tpl)
     });
 
     connect(provider, &SearchProviderBase::finished, this,
-            [this, config, guard, tpl](const QString &sourceId,
-                                       const QVector<MediaItem> &items, int filtered,
-                                       const QString &error) {
+            [this, config, guard, tpl, keywords](const QString &sourceId,
+                                                 const QVector<MediaItem> &items, int filtered,
+                                                 const QString &error) {
                 Q_UNUSED(sourceId)
                 Q_UNUSED(filtered)
                 if (m_finished)
@@ -2366,7 +2361,7 @@ void Prober::startMusicWebValidation(const QString &tpl)
                 // 关键词搜空时换一个词再试同一条入口：有些站对中文词没结果、
                 // 或必须完整曲名才返回，直接判死会把能听的站漏掉。
                 if (error.contains(QStringLiteral("没有解析到"))
-                    && m_musicWebKeywordIndex + 1 < musicWebKeywords().size()) {
+                    && m_musicWebKeywordIndex + 1 < keywords.size()) {
                     ++m_musicWebKeywordIndex;
                     startMusicWebValidation(tpl);
                     return;

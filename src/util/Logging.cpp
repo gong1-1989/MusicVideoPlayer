@@ -90,6 +90,7 @@ QString moduleForCategory(const QString &category)
         {QStringLiteral("mvp.net.netease.tracks"), QStringLiteral("歌单曲目")},
         {QStringLiteral("mvp.net.page"), QStringLiteral("播放页解析")},
         {QStringLiteral("mvp.net.probe"), QStringLiteral("源探查")},
+        {QStringLiteral("mvp.net.probewords"), QStringLiteral("探测词典")},
         {QStringLiteral("mvp.search"), QStringLiteral("搜索")},
         {QStringLiteral("mvp.sources"), QStringLiteral("源注册")},
         {QStringLiteral("mvp.sources.package"), QStringLiteral("源配置包")},

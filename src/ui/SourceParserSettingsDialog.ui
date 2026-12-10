@@ -6,14 +6,14 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>720</width>
-    <height>560</height>
+    <width>900</width>
+    <height>820</height>
    </rect>
   </property>
   <property name="minimumSize">
    <size>
-    <width>600</width>
-    <height>480</height>
+    <width>760</width>
+    <height>640</height>
    </size>
   </property>
   <property name="windowTitle">
@@ -165,6 +165,150 @@
          <string>&lt;b&gt;占位符&lt;/b&gt;：{site} / {url} 为站点地址（{url} 是别名）；{type} 为 video 或 music；{mode} 为 add 或 update。&lt;br/&gt;&lt;b&gt;环境变量&lt;/b&gt;：MVP_SOURCE_SITE、MVP_SOURCE_TYPE、MVP_SOURCE_MODE。&lt;br/&gt;&lt;b&gt;退出码&lt;/b&gt;：0 成功；1 探测失败；2 参数错误；3 内部超时。&lt;br/&gt;&lt;b&gt;stdout&lt;/b&gt;：成功输出 {"ok":true,"source":{...}}，失败输出 {"ok":false,"error":"原因"}。stderr 只用于诊断，不要混入 JSON。&lt;br/&gt;&lt;b&gt;注意&lt;/b&gt;：{mode} 目前只传给解析器，是否区分 add/update 行为由解析器自行决定。</string>
         </property>
        </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
+    <widget class="QFrame" name="card_words">
+     <property name="objectName">
+      <string>settingsCard</string>
+     </property>
+     <property name="frameShape">
+      <enum>QFrame::NoFrame</enum>
+     </property>
+     <layout class="QVBoxLayout" name="layout_words">
+      <property name="spacing">
+       <number>8</number>
+      </property>
+      <property name="leftMargin">
+       <number>16</number>
+      </property>
+      <property name="topMargin">
+       <number>12</number>
+      </property>
+      <property name="rightMargin">
+       <number>16</number>
+      </property>
+      <property name="bottomMargin">
+       <number>12</number>
+      </property>
+      <item>
+       <widget class="QLabel" name="label_wordsTitle">
+        <property name="objectName">
+         <string>label_sectionTitle</string>
+        </property>
+        <property name="text">
+         <string>探测词典</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QLabel" name="label_wordsHint">
+        <property name="objectName">
+         <string>label_hint</string>
+        </property>
+        <property name="textFormat">
+         <enum>Qt::RichText</enum>
+        </property>
+        <property name="wordWrap">
+         <bool>true</bool>
+        </property>
+        <property name="text">
+         <string>这三张词表决定“拿什么词去试搜、怎么判断一个站能听歌”。&lt;b&gt;内置词随程序发布，不能改也不能删&lt;/b&gt;，只能勾选启用或禁用；你自己加的词语保存在程序目录 &lt;b&gt;Data/probe-words.json&lt;/b&gt;，随时可以删除。改完点“确定”立即生效，不需要重编译。&lt;br/&gt;&lt;b&gt;试搜关联词&lt;/b&gt;：探测网页型音乐源时真的拿它去搜一次，搜空才换下一个词。&lt;b&gt;音乐站特征词&lt;/b&gt;：首页命中任意一个就当音乐站，去猜它的搜索入口。&lt;b&gt;搜索参数名&lt;/b&gt;：表单里出现这些名字才算搜索框，避免把翻页、分类表单当成搜索入口。</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QTableWidget" name="table_words">
+        <property name="columnCount">
+         <number>5</number>
+        </property>
+        <property name="rowCount">
+         <number>0</number>
+        </property>
+        <property name="selectionBehavior">
+         <enum>QAbstractItemView::SelectRows</enum>
+        </property>
+        <property name="selectionMode">
+         <enum>QAbstractItemView::SingleSelection</enum>
+        </property>
+        <attribute name="horizontalHeaderStretchLastSection">
+         <bool>true</bool>
+        </attribute>
+        <column>
+         <property name="text">
+          <string>启用</string>
+         </property>
+        </column>
+        <column>
+         <property name="text">
+          <string>词条</string>
+         </property>
+        </column>
+        <column>
+         <property name="text">
+          <string>词典</string>
+         </property>
+        </column>
+        <column>
+         <property name="text">
+          <string>类型</string>
+         </property>
+        </column>
+        <column>
+         <property name="text">
+          <string>来源</string>
+         </property>
+        </column>
+       </widget>
+      </item>
+      <item>
+       <layout class="QHBoxLayout" name="layout_addWord">
+        <property name="spacing">
+         <number>8</number>
+        </property>
+        <item>
+         <widget class="QComboBox" name="combo_wordGroup"/>
+        </item>
+        <item>
+         <widget class="QLineEdit" name="edit_newWord">
+          <property name="placeholderText">
+           <string>输入要追加的词，回车即加入</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QComboBox" name="combo_wordType"/>
+        </item>
+        <item>
+         <widget class="QPushButton" name="btn_addWord">
+          <property name="text">
+           <string>加入</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="btn_removeWord">
+          <property name="text">
+           <string>删除选中</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <spacer name="spacer_addWord">
+          <property name="orientation">
+           <enum>Qt::Horizontal</enum>
+          </property>
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>20</width>
+            <height>20</height>
+           </size>
+          </property>
+         </spacer>
+        </item>
+       </layout>
       </item>
      </layout>
     </widget>

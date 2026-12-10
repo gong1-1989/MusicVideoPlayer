@@ -22,6 +22,8 @@
 #include "net/HttpClient.h"
 #include "net/MediaPageResolver.h"
 #include "net/MusicWebProvider.h"
+#include "net/ProbeWords.h"
+#include "storage/StoragePaths.h"
 #include "net/SourceConfig.h"
 #include "net/SourcePackage.h"
 #include "net/SourceProbe.h"
@@ -1065,6 +1067,7 @@ private slots:
     void networkAddressPolicyBlocksPrivateMediaTargets();
     void htmlTextPoliciesPreserveSiteDifferences();
     void htmlEncodingDecodesGbFamily();
+    void probeWordsMergeBuiltinAndUserLayer();
     void pageMediaExtractorReadsPlayerConfig();
     void pageMediaExtractorScansAllCandidates();
     void pageMediaExtractorReadsAudioPages();
@@ -3276,6 +3279,76 @@ void CoreLogicTest::htmlEncodingDecodesGbFamily()
     QCOMPARE(HtmlEncoding::decode(QStringLiteral("歌曲").toUtf8()), QStringLiteral("歌曲"));
     QCOMPARE(HtmlEncoding::decode(QByteArrayLiteral("\xE4\xB8\x80\xFF")), QStringLiteral("一\uFFFD"));
     QCOMPARE(HtmlEncoding::decode(QByteArray()), QString());
+}
+
+void CoreLogicTest::probeWordsMergeBuiltinAndUserLayer()
+{
+    // 内置层在 qrc 里：三张词表都要读得到，且内置词默认启用。
+    QString error;
+    QVERIFY(ProbeWords::reload(&error));
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QVERIFY(ProbeWords::musicValidationKeywords().contains(QStringLiteral("夜曲")));
+    QVERIFY(ProbeWords::musicValidationKeywords().contains(QStringLiteral("love")));
+    QVERIFY(ProbeWords::homeWords().contains(QStringLiteral("mp3")));
+    QVERIFY(ProbeWords::keywordFields().contains(QStringLiteral("wd")));
+
+    // 用户层单独一个文件：只写用户新增的词与内置词的禁用名单。
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QByteArray oldDataDir = qgetenv("MVP_DATA_DIR");
+    qputenv("MVP_DATA_DIR", temp.path().toUtf8());
+    struct RestoreEnv
+    {
+        QByteArray value;
+        ~RestoreEnv()
+        {
+            if (value.isEmpty())
+                qunsetenv("MVP_DATA_DIR");
+            else
+                qputenv("MVP_DATA_DIR", value);
+        }
+    } restore{oldDataDir};
+
+    QVector<ProbeWords::Entry> words = ProbeWords::entries();
+    for (ProbeWords::Entry &entry : words) {
+        if (entry.builtin && entry.key() == QStringLiteral("keyword:love"))
+            entry.enabled = false; // 用户在内置词上取消勾选
+    }
+    ProbeWords::Entry custom;
+    custom.group = ProbeWords::Group::Keyword;
+    custom.text = QStringLiteral("七里香");
+    custom.type = QStringLiteral("music");
+    custom.builtin = false;
+    custom.enabled = true;
+    words.append(custom);
+    QVERIFY2(ProbeWords::saveUserConfig(words, &error), qPrintable(error));
+
+    // 重新读盘后：自定义词只多一条，禁用名单生效，内置词条本身没被复制。
+    int builtinCount = 0;
+    int userCount = 0;
+    for (const ProbeWords::Entry &entry : ProbeWords::entries()) {
+        if (entry.builtin)
+            ++builtinCount;
+        else
+            ++userCount;
+    }
+    QCOMPARE(userCount, 1);
+    QVERIFY(builtinCount > 20);
+    QVERIFY(!ProbeWords::musicValidationKeywords().contains(QStringLiteral("love")));
+    QVERIFY(ProbeWords::musicValidationKeywords().contains(QStringLiteral("七里香")));
+
+    // 写坏的用户文件不能把内置词一起带走：只忽略该文件，探测仍有一个词可用。
+    QFile broken(StoragePaths::dataFile(QStringLiteral("probe-words.json")));
+    QVERIFY(broken.open(QIODevice::WriteOnly));
+    broken.write("{ 这不是 JSON");
+    broken.close();
+    QVERIFY(ProbeWords::reload(&error));
+    QVERIFY(ProbeWords::musicValidationKeywords().contains(QStringLiteral("夜曲")));
+    QVERIFY(!error.isEmpty());
+
+    // 收尾：删掉用户文件并重新加载，避免影响同进程后续用例。
+    QFile::remove(StoragePaths::dataFile(QStringLiteral("probe-words.json")));
+    QVERIFY(ProbeWords::reload(&error));
 }
 
 void CoreLogicTest::pageMediaExtractorReadsPlayerConfig()
