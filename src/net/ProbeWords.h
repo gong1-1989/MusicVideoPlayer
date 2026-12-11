@@ -17,11 +17,13 @@ namespace ProbeWords {
 
 /// 词表分组。分组决定它参与哪一步判定，不能混用。
 enum class Group {
-    Keyword,       ///< 试搜关联词：探测网页型音乐源时真正拿去做一次搜索
-    HomeWord,      ///< 音乐站特征词：判断首页是不是“能听歌的站”
-    KeywordField,  ///< 搜索参数名：判断首页表单/接口参数是不是搜索框
-    VideoHomeWord, ///< 影视站特征词：首页正文命中即认苹果 CMS/影视站
-    VideoPathWord, ///< 影视路径特征词：正文或路径里出现即认搜索/详情路由
+    Keyword,           ///< 试搜关联词：探测网页型音乐源时真正拿去做一次搜索
+    HomeWord,          ///< 音乐站特征词：判断首页是不是“能听歌的站”
+    KeywordField,      ///< 搜索参数名：判断首页表单/接口参数是不是搜索框
+    VideoHomeWord,     ///< 影视站特征词：首页正文命中即认苹果 CMS/影视站
+    VideoPathWord,     ///< 影视路径特征词：正文或路径里出现即认搜索/详情路由
+    DownloadShellWord, ///< 下载壳特征词：首页只剩“下载 App”按钮时判定为推广页
+    UnauthorizedHint,  ///< 接口授权提示词：区分 IP 未授权/到期与普通 HTTP 失败
 };
 
 QString groupId(Group group);
@@ -63,6 +65,10 @@ QStringList keywordFields();
 QStringList videoHomeWords();
 /// 启用中的影视路径特征词（正文或 URL 路径命中即认）。
 QStringList videoPathWords();
+/// 启用中的下载壳特征词（首页无音视频痕迹、只剩下载 App 文案时判推广页）。
+QStringList downloadShellWords();
+/// 启用中的接口授权提示词（正文命中即把该候选项判为 IP 未授权/到期）。
+QStringList unauthorizedHints();
 
 /// 内置候选接口模板（只读，不进面板）：影视、音乐，以及音乐站的兜底搜索猜测。
 QStringList videoPaths();

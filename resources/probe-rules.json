@@ -1,6 +1,6 @@
 {
-  "_comment": "内置探测配置，随程序发布、用户不可编辑。词表部分（validateKeywords / musicHomeWords / keywordFields / videoHomeWords / videoPathWords）参与探测判定，用户新增的词写入 Data/probe-words.json，勾选禁用的内置词按 key（<group>:<text>）记在用户文件的 disabledBuiltin 里。weak=true 的词单独命中不成立，必须同一组里凑够 2 个不同弱词（或任意一个强词命中），用来压掉宣传页/应用壳的误判。路径表部分（videoPaths / musicPaths / musicSearchGuesses / videoSearchGuesses）是候选接口模板，只读：改条数会同时影响探测预算，预算已按候选条数自适应。pagePatterns 是影视站详情页/播放页的正则片段（外置后加一种模板写法不用改代码）。sites 是按域名覆盖：host 命中时先试该站的 search 入口，detail/play 片段排在全局片段之前。",
-  "version": 3,
+  "_comment": "内置探测配置，随程序发布、用户不可编辑。词表部分（validateKeywords / musicHomeWords / keywordFields / videoHomeWords / videoPathWords / downloadShellWords / unauthorizedHints）参与探测判定，用户新增的词写入 Data/probe-words.json，勾选禁用的内置词按 key（<group>:<text>）记在用户文件的 disabledBuiltin 里。weak=true 的词单独命中不成立，必须同一组里凑够 2 个不同弱词（或任意一个强词命中），用来压掉宣传页/应用壳的误判。downloadShellWords 是“只剩下载 App 按钮”的推广页特征，unauthorizedHints 是资源接口的授权失败提示，两者原本写死在 SourceProbe，现在同样可在面板里增删。路径表部分（videoPaths / musicPaths / musicSearchGuesses / videoSearchGuesses）是候选接口模板，只读：改条数会同时影响探测预算，预算已按候选条数自适应。pagePatterns 是影视站详情页/播放页的正则片段（外置后加一种模板写法不用改代码）。sites 是按域名覆盖：host 命中时先试该站的 search 入口，detail/play 片段排在全局片段之前。",
+  "version": 4,
   "validateKeywords": [
     { "text": "夜曲", "type": "music", "note": "中文曲名：国内站一定把它当歌名搜，能看出搜索是否真的生效" },
     { "text": "love", "type": "music", "note": "英文词：部分站只对英文词有结果，或必须完整曲名才返回" },
@@ -57,6 +57,24 @@
     { "text": "/dianying/", "note": "同上：电影频道详情目录" },
     { "text": "/fengche/", "note": "同上：风车模板的详情目录" },
     { "text": "m3u8", "weak": true, "note": "播放列表后缀：单个宣传视频/产品演示页也有它，必须再有一条 vod 路由/CMS 署名才算影视站" }
+  ],
+  "downloadShellWords": [
+    { "text": "下载app", "note": "下载壳页的按钮文案；首页没有音视频痕迹又命中 2 条以上时判推广页，直接跳过 10~20 条候选路径" },
+    { "text": "下载 app", "note": "同上，带空格的写法" },
+    { "text": "下载应用", "note": "同上" },
+    { "text": "安卓版", "note": "同上" },
+    { "text": "安卓客户端", "note": "同上" },
+    { "text": "ios版", "note": "同上" },
+    { "text": "扫码下载", "note": "同上" },
+    { "text": "应用宝", "note": "同上" },
+    { "text": ".apk", "note": "同上：直接给安装包链接" },
+    { "text": "app下载", "note": "同上" },
+    { "text": "立即下载app", "note": "同上" }
+  ],
+  "unauthorizedHints": [
+    { "text": "未授权", "note": "苹果系/资源接口把 IP 未授权写在正文；命中后按授权失败计数，不改试其它路径" },
+    { "text": "已到期", "note": "同上：授权到期" },
+    { "text": "授权已到期", "note": "同上：完整写法" }
   ],
   "pagePatterns": {
     "_comment": "详情页/播放页的 href 正则片段（不带引号包裹）。videoSid 片段必须含一个捕获组，取线路号。",

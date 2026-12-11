@@ -3334,6 +3334,12 @@ void CoreLogicTest::probeWordsMergeBuiltinAndUserLayer()
     QVERIFY(ProbeWords::videoHomeWords().contains(QStringLiteral("phpvod")));
     QVERIFY(ProbeWords::videoPathWords().contains(QStringLiteral("m3u8")));
     QVERIFY(ProbeWords::videoPathWords().contains(QStringLiteral("ac=detail")));
+    // 下载壳与授权提示两组词同属探测判定输入：原先写死在 SourceProbe，
+    // 外置后必须能读到，否则推广页过滤和“IP 未授权”归类都会退化成纯 HTTP 码判断。
+    QVERIFY(ProbeWords::downloadShellWords().contains(QStringLiteral("下载app")));
+    QVERIFY(ProbeWords::downloadShellWords().contains(QStringLiteral(".apk")));
+    QVERIFY(ProbeWords::unauthorizedHints().contains(QStringLiteral("未授权")));
+    QVERIFY(ProbeWords::unauthorizedHints().contains(QStringLiteral("已到期")));
     // 模板自定的 pretty 详情目录：2026-12-11 语料里 48 个可搜索站有 41 个用这类路径，
     // 不在词表里就认不出它们是影视站（首页没有 maccms 字样，只有 /yingshi/ 这种目录）。
     QVERIFY(ProbeWords::videoPathWords().contains(QStringLiteral("/yingshi/")));

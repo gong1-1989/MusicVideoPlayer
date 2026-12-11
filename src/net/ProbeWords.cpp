@@ -114,6 +114,21 @@ QVector<ProbeWords::Entry> fallbackBuiltin()
         append(Group::VideoPathWord, word, QStringLiteral("any"));
     // 播放列表后缀在宣传视频/产品演示页同样出现，兜底里也只算弱词。
     append(Group::VideoPathWord, QStringLiteral("m3u8"), QStringLiteral("any"), true);
+
+    // 下载壳特征词与授权提示词原先写死在 SourceProbe；资源缺失时仍要能用，
+    // 所以兜底层同样保留最小集合。
+    const QStringList shell = {QStringLiteral("下载app"), QStringLiteral("下载 app"),
+                               QStringLiteral("下载应用"), QStringLiteral("安卓版"),
+                               QStringLiteral("安卓客户端"), QStringLiteral("ios版"),
+                               QStringLiteral("扫码下载"), QStringLiteral("应用宝"),
+                               QStringLiteral(".apk"), QStringLiteral("app下载"),
+                               QStringLiteral("立即下载app")};
+    for (const QString &word : shell)
+        append(Group::DownloadShellWord, word, QStringLiteral("any"));
+    const QStringList auth = {QStringLiteral("未授权"), QStringLiteral("已到期"),
+                              QStringLiteral("授权已到期")};
+    for (const QString &word : auth)
+        append(Group::UnauthorizedHint, word, QStringLiteral("any"));
     return out;
 }
 
@@ -149,6 +164,8 @@ QVector<ProbeWords::Entry> parseBuiltin(const QJsonObject &root)
     readWords(root, "keywordFields", ProbeWords::Group::KeywordField, &out);
     readWords(root, "videoHomeWords", ProbeWords::Group::VideoHomeWord, &out);
     readWords(root, "videoPathWords", ProbeWords::Group::VideoPathWord, &out);
+    readWords(root, "downloadShellWords", ProbeWords::Group::DownloadShellWord, &out);
+    readWords(root, "unauthorizedHints", ProbeWords::Group::UnauthorizedHint, &out);
     return out;
 }
 
@@ -340,6 +357,10 @@ QString ProbeWords::groupId(Group group)
         return QStringLiteral("videoHomeWord");
     case Group::VideoPathWord:
         return QStringLiteral("videoPathWord");
+    case Group::DownloadShellWord:
+        return QStringLiteral("downloadShellWord");
+    case Group::UnauthorizedHint:
+        return QStringLiteral("unauthorizedHint");
     case Group::Keyword:
     default:
         return QStringLiteral("keyword");
@@ -357,6 +378,10 @@ QString ProbeWords::groupTitle(Group group)
         return QCoreApplication::translate("ProbeWords", "影视站特征词");
     case Group::VideoPathWord:
         return QCoreApplication::translate("ProbeWords", "影视路径特征词");
+    case Group::DownloadShellWord:
+        return QCoreApplication::translate("ProbeWords", "下载壳特征词");
+    case Group::UnauthorizedHint:
+        return QCoreApplication::translate("ProbeWords", "接口授权提示词");
     case Group::Keyword:
     default:
         return QCoreApplication::translate("ProbeWords", "试搜关联词");
@@ -384,6 +409,14 @@ bool ProbeWords::groupFromId(const QString &id, Group *group)
     }
     if (key == QLatin1String("videoPathWord")) {
         *group = Group::VideoPathWord;
+        return true;
+    }
+    if (key == QLatin1String("downloadShellWord")) {
+        *group = Group::DownloadShellWord;
+        return true;
+    }
+    if (key == QLatin1String("unauthorizedHint")) {
+        *group = Group::UnauthorizedHint;
         return true;
     }
     return false;
@@ -576,6 +609,26 @@ QStringList ProbeWords::videoPathWords()
     QStringList out;
     for (const Entry &entry : entries()) {
         if (entry.enabled && entry.group == Group::VideoPathWord)
+            out.append(entry.text);
+    }
+    return out;
+}
+
+QStringList ProbeWords::downloadShellWords()
+{
+    QStringList out;
+    for (const Entry &entry : entries()) {
+        if (entry.enabled && entry.group == Group::DownloadShellWord)
+            out.append(entry.text);
+    }
+    return out;
+}
+
+QStringList ProbeWords::unauthorizedHints()
+{
+    QStringList out;
+    for (const Entry &entry : entries()) {
+        if (entry.enabled && entry.group == Group::UnauthorizedHint)
             out.append(entry.text);
     }
     return out;

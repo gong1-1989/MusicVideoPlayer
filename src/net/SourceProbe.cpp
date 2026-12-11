@@ -923,12 +923,12 @@ bool looksLikeDownloadShell(const QString &html, const QUrl &url)
         || lower.contains(QLatin1String("ac=detail")) || path.contains(QLatin1String("vod"))) {
         return false;
     }
-    const QStringList markers = {
-        QStringLiteral("下载app"), QStringLiteral("下载 app"), QStringLiteral("下载应用"),
-        QStringLiteral("安卓版"),        QStringLiteral("安卓客户端"), QStringLiteral("ios版"),
-        QStringLiteral("扫码下载"),      QStringLiteral("应用宝"),    QStringLiteral(".apk"),
-        QStringLiteral("app下载"),       QStringLiteral("立即下载app")
-    };
+    // 推广词改由探测词典（downloadShellWords 段）提供：应用壳文案变化时在
+    // 面板里增删即可，不必改代码重编译；词典被清空时退回最小集合。
+    QStringList markers = ProbeWords::downloadShellWords();
+    if (markers.isEmpty())
+        markers = {QStringLiteral("下载app"), QStringLiteral(".apk"),
+                   QStringLiteral("应用宝")};
     int hits = 0;
     for (const QString &marker : markers) {
         if (lower.contains(marker))
@@ -1908,9 +1908,19 @@ Prober::ReplyClass Prober::classifyReply(QNetworkReply *reply, const QString &pr
     // 先按正文形态归类，避免把所有非 JSON 响应都笼统说成“返回网页”。
     const QString prefix = HtmlEncoding::decode(payload.left(512)).trimmed();
     const QString lowerPrefix = prefix.toLower();
-    if (prefix.contains(QStringLiteral("未授权"))
-        || prefix.contains(QStringLiteral("已到期"))
-        || prefix.contains(QStringLiteral("授权已到期"))) {
+    // 授权失败提示词由词典（unauthorizedHints 段）提供：各 CMS 说法不同，
+    // 用户遇到新说法可在面板里补词，不必改代码；词典为空时退回最小集合。
+    QStringList hints = ProbeWords::unauthorizedHints();
+    if (hints.isEmpty())
+        hints = {QStringLiteral("未授权"), QStringLiteral("已到期")};
+    bool unauthorized = false;
+    for (const QString &hint : hints) {
+        if (lowerPrefix.contains(hint)) {
+            unauthorized = true;
+            break;
+        }
+    }
+    if (unauthorized) {
         ++m_unauthorized;
         recordAttempt(probeUrl, status, tr("接口提示 IP 未授权/已到期"));
         return ReplyClass::Unauthorized;
