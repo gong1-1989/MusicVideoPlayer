@@ -1044,6 +1044,7 @@ private slots:
     void sourcePackageMergeKeepsBuiltinAndDisablesExternal();
     void sourcePackageRejectsUnknownFormat();
     void sourceProbeVideoPathsAreSearchable();
+    void sourceProbeWeakSignalsAndDownloadShell();
     void sourceProbeMusicPathsAreSearchable();
     void sourceProbeLiveVideoSearch();
     void sourceProbeLiveMusicSearch();
@@ -2445,6 +2446,38 @@ void CoreLogicTest::sourceProbeVideoPathsAreSearchable()
     QVERIFY(!paths.contains(QStringLiteral("/api.php/provide/vod/?ac=list")));
 }
 
+void CoreLogicTest::sourceProbeWeakSignalsAndDownloadShell()
+{
+    const QUrl home(QStringLiteral("https://www.example.com/"));
+
+    // 强词命中一个就成立：maccms 是 CMS 署名，不会出现在别的站。
+    QVERIFY(SourceProbe::hasVideoSiteSignals(
+        QStringLiteral("<html><footer>Powered by maccms</footer></html>"), home));
+
+    // 弱词单命中不算：m3u8 在产品演示页、宣传视频里也常见，必须再有一条强信号
+    // 或第二个弱词才认成影视站，否则整站会被拖去跑 19 条影视接口。
+    QVERIFY(!SourceProbe::hasVideoSiteSignals(
+        QStringLiteral("<html><body><a href=\"/demo.m3u8\">下载示例</a></body></html>"), home));
+    QVERIFY(SourceProbe::hasVideoSiteSignals(
+        QStringLiteral("<html><a href=\"/demo.m3u8\">示例</a><a href=\"/vodsearch/\">搜索</a></html>"),
+        home));
+    // 路径组同样按强/弱计分：URL 里带 /index.php/vod/ 是强信号。
+    QVERIFY(SourceProbe::hasVideoSiteSignals(QStringLiteral("<html>ok</html>"),
+                                            QUrl(QStringLiteral("https://www.example.com/index.php/vod/"))));
+
+    // 下载壳：只有“下载 App”文案、没有音视频与 vod 痕迹时判定成立。
+    const QString shell =
+        QStringLiteral("<html><body><h1>安卓版下载</h1><p>扫码下载</p>"
+                       "<p>立即下载App</p><p>iOS版</p></body></html>");
+    QVERIFY(SourceProbe::looksLikeDownloadShell(shell, home));
+    // 有播放器痕迹就不能算壳：这种站是能播的，只是界面像推广页。
+    QVERIFY(!SourceProbe::looksLikeDownloadShell(
+        QStringLiteral("<html><audio src=\"/a.mp3\"></audio><p>扫码下载</p></html>"), home));
+    // 只有一两个下载按钮的普通站也不算壳（阈值是 3 条，或 2 条且页面很短以外的组合）。
+    QVERIFY(!SourceProbe::looksLikeDownloadShell(
+        QStringLiteral("<html><body><p>安卓版</p><p>本站影评</p></body></html>"), home));
+}
+
 void CoreLogicTest::sourceProbeMusicPathsAreSearchable()
 {
     const QStringList paths = SourceProbe::defaultPaths(MediaType::Music);
@@ -3314,6 +3347,33 @@ void CoreLogicTest::probeWordsMergeBuiltinAndUserLayer()
     QCOMPARE(ProbeWords::videoPaths().size(), 10);
     QCOMPARE(ProbeWords::musicPaths().size(), 11);
     QCOMPARE(ProbeWords::musicSearchGuesses().size(), 11);
+    // 影视搜索入口猜测、页面路径片段、站点覆盖三段是 v3 新加的：
+    // 少了它们，网页型影视源只能靠 6 条内置路径盲试。
+    QCOMPARE(ProbeWords::videoSearchGuesses().size(), 6);
+    QVERIFY(ProbeWords::videoSearchGuesses().first().contains(
+        QStringLiteral("/index.php/vod/search.html?wd={keyword}")));
+    QVERIFY(ProbeWords::videoDetailPatterns().size() >= 14);
+    QVERIFY(ProbeWords::videoPlayPatterns().size() >= 6);
+    QVERIFY(ProbeWords::videoSidPatterns().size() >= 5);
+    // 线路号片段必须带捕获组，否则 pickSid 取不到线路号、每条线路会被并成一条。
+    for (const QString &fragment : ProbeWords::videoSidPatterns())
+        QVERIFY2(fragment.contains(QLatin1Char('(')), qPrintable(fragment));
+    // 站点覆盖：实测过的搜索模板必须带关键词占位；域名匹配不区分大小写。
+    QVERIFY(!ProbeWords::siteRules().isEmpty());
+    ProbeWords::SiteRule rule;
+    QVERIFY(ProbeWords::siteRuleFor(QStringLiteral("WWW.JYZYAPI.COM"), &rule));
+    QVERIFY2(rule.searchTemplate.contains(QStringLiteral("{keyword}")),
+             qPrintable(rule.searchTemplate));
+    QVERIFY(!rule.verified.isEmpty());
+    // 弱词：mp3 这类词在宣传页里也常见，必须标成弱词，单命中不算音乐站。
+    bool hasWeakHomeWord = false;
+    for (const ProbeWords::Entry &entry : ProbeWords::entries()) {
+        if (entry.group == ProbeWords::Group::HomeWord && entry.text == QStringLiteral("mp3")
+            && entry.weak && entry.enabled) {
+            hasWeakHomeWord = true;
+        }
+    }
+    QVERIFY(hasWeakHomeWord);
     // 路径模板必须都带关键词占位，否则“能列目录”的接口会被误判成可搜索源。
     for (const QString &path : ProbeWords::videoPaths()) {
         QVERIFY(path.contains(QStringLiteral("{keyword}")));

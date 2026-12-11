@@ -65,6 +65,14 @@ private:
     };
 
     void fetchRoot();
+    /// 首页拿到后先算搜索入口：站点覆盖 > 首页表单/脚本发现 > 语料猜测，
+    /// 结果按可信度排进 m_searchTemplates，trySearch 先跑模板再跑内置 6 策略。
+    void prepareSearchEntry(const QString &homeHtml);
+    /// 模板里的 {keyword} 替换成已编码关键词，返回可直接请求的地址。
+    QUrl renderSearchTemplate(const QString &templ) const;
+    /// 详情/播放片段：站点覆盖 + pagePatterns 全局表拼成一条正则。
+    QString detailPattern() const;
+    QString playPattern() const;
     bool prepareRoot();
     bool prepareListingState(int limit);
     void fetchNextLatest();
@@ -108,6 +116,13 @@ private:
     QString m_root; // 站点根，保证以 / 结尾
 
     QStringList m_searchErrors; // 每个搜索策略的失败原因，整源无结果时汇总上报
+    /// 搜索入口模板（含 {keyword}），来源：sites 覆盖 > 首页表单/脚本发现 > 语料猜测。
+    QStringList m_searchTemplates;
+    /// m_searchTemplates 的路径形态（去关键词）用于和内置策略去重，避免同址请求两次。
+    QStringList m_templatePaths;
+    /// 站点专属的详情/播放片段（sites 段的 detail/play），排在全局片段前面。
+    QStringList m_siteDetailPatterns;
+    QStringList m_sitePlayPatterns;
     QVector<Candidate> m_candidates;
     /// 并发抓取时按候选序号暂存，最后统一排序，避免结果顺序由“谁先抓完”决定
     QVector<QPair<int, MediaItem>> m_slots;

@@ -1,13 +1,24 @@
 {
-  "_comment": "内置探测配置，随程序发布、用户不可编辑。词表部分（validateKeywords / musicHomeWords / keywordFields / videoHomeWords / videoPathWords）参与探测判定，用户新增的词写入 Data/probe-words.json，勾选禁用的内置词按 key（<group>:<text>）记在用户文件的 disabledBuiltin 里。路径表部分（videoPaths / musicPaths / musicSearchGuesses）是候选接口模板，只读：改条数会同时影响探测预算，预算已按候选条数自适应。sites 段暂留给按域名覆盖探测参数，当前读取器不解释它。",
-  "version": 2,
+  "_comment": "内置探测配置，随程序发布、用户不可编辑。词表部分（validateKeywords / musicHomeWords / keywordFields / videoHomeWords / videoPathWords）参与探测判定，用户新增的词写入 Data/probe-words.json，勾选禁用的内置词按 key（<group>:<text>）记在用户文件的 disabledBuiltin 里。weak=true 的词单独命中不成立，必须同一组里凑够 2 个不同弱词（或任意一个强词命中），用来压掉宣传页/应用壳的误判。路径表部分（videoPaths / musicPaths / musicSearchGuesses / videoSearchGuesses）是候选接口模板，只读：改条数会同时影响探测预算，预算已按候选条数自适应。pagePatterns 是影视站详情页/播放页的正则片段（外置后加一种模板写法不用改代码）。sites 是按域名覆盖：host 命中时先试该站的 search 入口，detail/play 片段排在全局片段之前。",
+  "version": 3,
   "validateKeywords": [
     { "text": "夜曲", "type": "music", "note": "中文曲名：国内站一定把它当歌名搜，能看出搜索是否真的生效" },
-    { "text": "love", "type": "music", "note": "英文词：部分站只对英文词有结果，或必须完整曲名才返回" }
+    { "text": "love", "type": "music", "note": "英文词：部分站只对英文词有结果，或必须完整曲名才返回" },
+    { "text": "电影", "type": "video", "note": "影视站必搜词：片库里一定有电影分类，能看出搜索是否真的生效" },
+    { "text": "电视剧", "type": "video", "note": "第二关键词：用来识别“忽略 wd、只回固定列表”的假搜索接口" },
+    { "text": "庆余年", "type": "video", "note": "第三关键词：前两词都空时才用，国内采集站基本都有这部剧" }
   ],
   "musicHomeWords": [
     "音乐", "歌曲", "歌单", "听歌", "电台", "有声", "专辑", "歌手", "曲库",
-    "mp3", "audio", "music", "song", "track", "album", "playlist", "flac", "m4a"
+    { "text": "mp3", "weak": true, "note": "泛后缀词：下载页、宣传页也常出现，单命中不算音乐站" },
+    { "text": "audio", "weak": true, "note": "同上：单个标签名不足以证明站点能听歌" },
+    { "text": "music", "weak": true, "note": "同上：英文站名/标语里太常见" },
+    { "text": "song", "weak": true, "note": "同上" },
+    { "text": "track", "weak": true, "note": "同上" },
+    { "text": "album", "weak": true, "note": "同上" },
+    { "text": "playlist", "weak": true, "note": "同上" },
+    { "text": "flac", "weak": true, "note": "同上" },
+    { "text": "m4a", "weak": true, "note": "同上" }
   ],
   "keywordFields": [
     "wd", "keyword", "keywords", "key", "searchkey", "searchword",
@@ -45,19 +56,53 @@
     { "text": "/dongman/", "note": "同上：动漫频道详情目录" },
     { "text": "/dianying/", "note": "同上：电影频道详情目录" },
     { "text": "/fengche/", "note": "同上：风车模板的详情目录" },
-    { "text": "m3u8", "note": "剧集播放地址后缀：影视站正文里几乎必现，是最强的通用特征" }
+    { "text": "m3u8", "weak": true, "note": "播放列表后缀：单个宣传视频/产品演示页也有它，必须再有一条 vod 路由/CMS 署名才算影视站" }
   ],
+  "pagePatterns": {
+    "_comment": "详情页/播放页的 href 正则片段（不带引号包裹）。videoSid 片段必须含一个捕获组，取线路号。",
+    "videoDetail": [
+      "/voddetail/\\d+\\.html",
+      "/index\\.php/vod/detail/id/\\d+\\.html",
+      "/video/\\d+\\.html",
+      "/detail/\\d+\\.html",
+      "/vod/\\d+\\.html",
+      "/movie/\\d+\\.html",
+      "/yingshi/\\d+\\.html",
+      "/shipin/\\d+\\.html",
+      "/flim/\\d+\\.html",
+      "/dongman/\\d+\\.html",
+      "/dianying/\\d+\\.html",
+      "/fengche/\\d+\\.html",
+      "/itsrde/\\d+\\.html",
+      "/vod-detail-id-\\d+\\.html"
+    ],
+    "videoPlay": [
+      "/vodplay/\\d+-\\d+-\\d+\\.html",
+      "/index\\.php/vod/play/id/\\d+/sid/\\d+/nid/\\d+\\.html",
+      "/play/\\d+/\\d+/\\d+\\.html",
+      "/play/\\d+/\\d+\\.html",
+      "/play/\\d+-\\d+-\\d+\\.html",
+      "/vod-play-id-\\d+-sid-\\d+-pid-\\d+\\.html"
+    ],
+    "videoSid": [
+      "/vodplay/\\d+-(\\d+)-\\d+\\.html",
+      "/play/\\d+/(\\d+)/\\d+\\.html",
+      "/play/\\d+-(\\d+)-\\d+\\.html",
+      "/vod-play-id-\\d+-sid-(\\d+)-pid-\\d+\\.html",
+      "/index\\.php/vod/play/id/\\d+/sid/(\\d+)/nid/\\d+\\.html"
+    ]
+  },
   "videoPaths": [
     "/api.php/provide/vod/?ac=detail&wd={keyword}",
+    "/api.php/provide/vod?ac=detail&wd={keyword}",
+    "/api.php/provide/vod/?wd={keyword}",
     "/api.php/provide/vod/?ac=videolist&wd={keyword}",
     "/api.php/provide/vod/?ac=list&wd={keyword}",
-    "/api.php/provide/vod/at/json/?ac=detail&wd={keyword}",
-    "/index.php/ajax/data?mid=1&wd={keyword}&limit={limit}",
     "/inc/api.php?ac=detail&wd={keyword}",
     "/inc/api_mac10.php?ac=detail&wd={keyword}",
     "/inc/api_mac_m3u8.php?ac=detail&wd={keyword}",
-    "/api.php/provide/vod?ac=detail&wd={keyword}",
-    "/api.php/provide/vod/?wd={keyword}"
+    "/index.php/ajax/data?mid=1&wd={keyword}&limit={limit}",
+    "/api.php/provide/vod/at/json/?ac=detail&wd={keyword}"
   ],
   "musicPaths": [
     "/search?term={keyword}&media=music&limit={limit}",
@@ -85,5 +130,49 @@
     "/search/{keyword}.html",
     "/so/{keyword}.html"
   ],
-  "sites": []
+  "videoSearchGuesses": [
+    { "text": "/index.php/vod/search.html?wd={keyword}", "note": "语料 47/48 站的真实搜索入口，必须排第一" },
+    { "text": "/vodsearch/-------------.html?wd={keyword}", "note": "苹果 CMS v10 默认搜索页" },
+    { "text": "/index.php/vod/search/wd/{keyword}.html", "note": "v10 伪静态路由" },
+    { "text": "/vodsearch/{keyword}.html", "note": "伪静态搜索" },
+    { "text": "/search.html?wd={keyword}", "note": "模板自定搜索页" },
+    { "text": "/search/-------------.html?wd={keyword}", "note": "自定义模板的搜索页" }
+  ],
+  "sites": [
+    { "host": "www.jyzyapi.com", "search": "/api.php/provide/vod/?ac=detail&wd={keyword}",
+      "verified": "2026-12-11", "note": "语料 A 级：接口直连，total 120571；播放地址是第三方 H5，播放链路需再解析" },
+    { "host": "www.xiyilou.com", "search": "/index.php/vod/search.html?wd={keyword}",
+      "detail": ["/movie/\\d+\\.html"], "verified": "2026-12-11",
+      "note": "语料 B 级：搜索 200，724 条详情链接；/vodsearch/-----------.html 与 /search.html 均 404" },
+    { "host": "www.rentbus.cn", "search": "/index.php/vod/search.html?wd={keyword}",
+      "detail": ["/movie/\\d+\\.html"], "verified": "2026-12-11",
+      "note": "语料 B 级：/movie/ 详情下取到 cdn.ryplay10.com 的 m3u8；个别详情页 15 秒超时" },
+    { "host": "www.don-x.com", "search": "/index.php/vod/search.html?wd={keyword}",
+      "detail": ["/dongman/\\d+\\.html"], "verified": "2026-12-11",
+      "note": "语料 B 级：动漫频道详情页，播放在 yzzy 系 CDN" },
+    { "host": "www.nmapit.com", "search": "/index.php/vod/search.html?wd={keyword}",
+      "detail": ["/dongman/\\d+\\.html"], "verified": "2026-12-11",
+      "note": "语料 B 级：同 /dongman/ 模板" },
+    { "host": "www.ll1r.com", "search": "/index.php/vod/search.html?wd={keyword}",
+      "detail": ["/dianying/\\d+\\.html"], "verified": "2026-12-11",
+      "note": "语料 B 级：电影频道详情页，播放在 cdn.yzzy30-play.com" },
+    { "host": "www.fms-clean.com", "search": "/index.php/vod/search.html?wd={keyword}",
+      "detail": ["/fengche/\\d+\\.html"], "verified": "2026-12-11",
+      "note": "语料 B 级：风车模板详情页，播放在 cdn1.yzzyhd-play.com" },
+    { "host": "www.huowanjia.com", "search": "/index.php/vod/search.html?wd={keyword}",
+      "detail": ["/flim/\\d+\\.html"], "play": ["/play/\\d+/\\d+\\.html"], "verified": "2026-12-11",
+      "note": "语料 B 级：详情在 /flim/，播放页是 /play/{id}/{nid}.html 两段式，播放在 svip.dyttplay1.com" },
+    { "host": "pages2send.com", "search": "/index.php/vod/search.html?wd={keyword}",
+      "detail": ["/yingshi/\\d+\\.html"], "verified": "2026-12-11",
+      "note": "语料 B 级：/yingshi/ 详情页，播放在 yzzy 系 CDN" },
+    { "host": "www.huixiongwang.com", "search": "/index.php/vod/search.html?wd={keyword}",
+      "detail": ["/yingshi/\\d+\\.html"], "verified": "2026-12-11",
+      "note": "语料 B 级：详情页 /yingshi/；复测时 /yingshi/4845033.html 已 404，站点可能已改版" },
+    { "host": "xuerenhui.com", "search": "/index.php/vod/search.html?wd={keyword}",
+      "detail": ["/yingshi/\\d+\\.html"], "verified": "2026-12-11",
+      "note": "语料 B 级：播放在 dytt 系 CDN" },
+    { "host": "iyoucha.com", "search": "/index.php/vod/search.html?wd={keyword}",
+      "detail": ["/yingshi/\\d+\\.html"], "verified": "2026-12-11",
+      "note": "语料 B 级：播放在 phimgood 系 CDN" }
+  ]
 }

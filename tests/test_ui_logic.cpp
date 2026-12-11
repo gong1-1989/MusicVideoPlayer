@@ -73,6 +73,7 @@
 #include <QPlainTextEdit>
 #include <QPixmap>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QPainter>
 #include <QSlider>
 #include <QSpinBox>
@@ -2456,14 +2457,28 @@ void UiLogicTest::parserSettingsDialogKeepsParserConfiguration()
     QLabel *firstTitle = firstTable->parentWidget()->findChild<QLabel *>(
         QStringLiteral("label_sectionTitle"));
     QVERIFY(firstTitle != nullptr);
-    QVERIFY2(firstTitle->text().contains(QStringLiteral("启用 2")), qPrintable(firstTitle->text()));
+    // 启用条数不写死：试搜词会随词典扩容（影视三个词已经并进这一组），
+    // 这里只验证“点击前 N 条启用、点击后少一条”。
+    const QRegularExpression enabledRe(QStringLiteral("启用 ([0-9]+)"));
+    const QRegularExpressionMatch before = enabledRe.match(firstTitle->text());
+    QVERIFY2(before.hasMatch(), qPrintable(firstTitle->text()));
+    const int enabledBefore = before.captured(1).toInt();
+    QVERIFY(enabledBefore > 0);
     // 不依赖窗口几何：直接发 cellClicked（等价于点中第 0 列“启用”格）。
     QMetaObject::invokeMethod(firstTable, "cellClicked", Qt::DirectConnection, Q_ARG(int, 0),
                               Q_ARG(int, 0));
     QCoreApplication::processEvents();
     QCoreApplication::processEvents();
-    QVERIFY2(firstTitle->text().contains(QStringLiteral("启用 1")),
-             qPrintable(firstTitle->text()));
+    const QRegularExpressionMatch after = enabledRe.match(firstTitle->text());
+    QVERIFY2(after.hasMatch(), qPrintable(firstTitle->text()));
+    QCOMPARE(after.captured(1).toInt(), enabledBefore - 1);
+
+    // 只读规则卡：页面路径片段与站点覆盖必须看得见，且不能就地编辑。
+    QPlainTextEdit *ruleView = wordsContainer->findChild<QPlainTextEdit *>();
+    QVERIFY(ruleView != nullptr);
+    QVERIFY(ruleView->isReadOnly());
+    QVERIFY2(ruleView->toPlainText().contains(QStringLiteral("详情页片段")),
+             qPrintable(ruleView->toPlainText()));
 
     command->setText(QStringLiteral("my-parser.exe"));
     timeout->setValue(5000);

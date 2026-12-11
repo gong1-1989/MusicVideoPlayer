@@ -5,6 +5,8 @@
 
 #include "net/HttpClient.h"
 #include "net/NetLimits.h"
+#include "net/ProbeWords.h"
+#include "net/SourceProbe.h"
 #include "util/HeaderPolicy.h"
 #include "util/HtmlEncoding.h"
 #include "util/HtmlText.h"
@@ -32,16 +34,16 @@ Q_LOGGING_CATEGORY(lcWeb, "mvp.net.webvideo")
 
 namespace {
 
-/// 详情页地址（苹果CMS v10 标准路由 / 各模板自定的 pretty 路径 / v8）
-/// pretty 路径来自 2026-12-11 影视站语料实测：48 个搜索可用的站里 41 个不用标准
-/// 路由，靠 /yingshi/、/shipin/、/flim/、/dongman/ 这类模板目录区分详情页，
-/// 少一种写法就等于整站“详情页里没有播放入口”。
-const char *kDetailPattern =
-    R"([^"]*?(?:/voddetail/\d+\.html|/index\.php/vod/detail/id/\d+\.html|/video/\d+\.html|/detail/\d+\.html|/vod/\d+\.html|/movie/\d+\.html|/yingshi/\d+\.html|/shipin/\d+\.html|/flim/\d+\.html|/dongman/\d+\.html|/dianying/\d+\.html|/fengche/\d+\.html|/itsrde/\d+\.html|/vod-detail-id-\d+\.html))";
-
-/// 播放页地址（带线路 sid 的写法；/play/{id}/{nid}.html 这种两段式没有 sid，按线路松散处理）
-const char *kPlayPattern =
-    R"([^"]*?(?:/vodplay/\d+-\d+-\d+\.html|/index\.php/vod/play/id/\d+/sid/\d+/nid/\d+\.html|/play/\d+/\d+/\d+\.html|/play/\d+/\d+\.html|/play/\d+-\d+-\d+\.html|/vod-play-id-\d+-sid-\d+-pid-\d+\.html))";
+/// 把“站点自己的片段 + 全局片段”拼成一条 href 正则。
+/// 片段已外置到 probe-rules.json 的 pagePatterns 段，站点再出新写法只改配置、
+/// 不用重新编译；站点覆盖（sites 段）里的片段排在最前面，优先命中。
+QString hrefPattern(const QStringList &sitePatterns, const QStringList &globalPatterns)
+{
+    QStringList parts = sitePatterns;
+    parts.append(globalPatterns);
+    // [^"]*? 允许片段前面还带着模板前缀（/index.php/vod/… 之类）。
+    return QStringLiteral("[^\"]*?(?:%1)").arg(parts.join(QLatin1Char('|')));
+}
 
 QString decodeEntities(const QString &raw)
 {
@@ -190,41 +192,36 @@ bool isHostPlaceholder(const QString &url)
     return true;
 }
 
-QString pickSid(const QString &href)
+/// 线路号提取：片段同样外置（pagePatterns.videoSid），每个片段带一个捕获组。
+/// 顺序即优先级：先认标准路由和两段式，再认模板自定写法。
+/// 站点覆盖里的播放片段如果自带捕获组也要先试，所以由调用方把覆盖表拼在前面。
+QString pickSid(const QString &href, const QStringList &sitePatterns)
 {
-    const QRegularExpression vodPlay(QStringLiteral("/vodplay/\\d+-(\\d+)-\\d+\\.html"));
-    QRegularExpressionMatch match = vodPlay.match(href);
-    if (match.hasMatch())
-        return match.captured(1);
-    const QRegularExpression playDir(QStringLiteral("/play/\\d+/(\\d+)/\\d+\\.html"));
-    match = playDir.match(href);
-    if (match.hasMatch())
-        return match.captured(1);
-    const QRegularExpression playFlat(QStringLiteral("/play/\\d+-(\\d+)-\\d+\\.html"));
-    match = playFlat.match(href);
-    if (match.hasMatch())
-        return match.captured(1);
-    const QRegularExpression v8(QStringLiteral("/vod-play-id-\\d+-sid-(\\d+)-pid-\\d+\\.html"));
-    match = v8.match(href);
-    if (match.hasMatch())
-        return match.captured(1);
-    // 苹果CMS 标准路由：/index.php/vod/play/id/{id}/sid/{sid}/nid/{nid}.html
-    const QRegularExpression stdRoute(
-        QStringLiteral("/index\\.php/vod/play/id/\\d+/sid/(\\d+)/nid/\\d+\\.html"));
-    match = stdRoute.match(href);
-    if (match.hasMatch())
-        return match.captured(1);
+    QStringList patterns = sitePatterns;
+    patterns.append(ProbeWords::videoSidPatterns());
+    for (const QString &fragment : patterns) {
+        // 覆盖表里的片段可能没有捕获组（纯路径），正则能编译但 captured(1) 为空，
+        // 这种情况直接跳过，不要把它当成“sid 是空串”。
+        if (!fragment.contains(QLatin1Char('(')))
+            continue;
+        const QRegularExpression re(fragment);
+        if (!re.isValid() || re.captureCount() < 1)
+            continue;
+        const QRegularExpressionMatch match = re.match(href);
+        if (match.hasMatch())
+            return match.captured(1);
+    }
     return QString();
 }
 
 /// 只取 href，不抓锚文本：这批站点的列表项和剧集按钮里都是嵌套 div，
 /// 锚文本往往不是纯文本，标题统一从详情页取
-QVector<QString> extractHrefs(const QString &html, const char *pattern)
+QVector<QString> extractHrefs(const QString &html, const QString &pattern)
 {
     QVector<QString> hrefs;
     // 站点模板有双引号也有单引号，只认 href="..." 会漏掉整页结果。
     const QString expression =
-        QStringLiteral("<a[^>]*href\\s*=\\s*[\"'](%1)[\"']").arg(QString::fromLatin1(pattern));
+        QStringLiteral("<a[^>]*href\\s*=\\s*[\"'](%1)[\"']").arg(pattern);
     const QRegularExpression re(expression);
     QRegularExpressionMatchIterator it = re.globalMatch(html);
     while (it.hasNext()) {
@@ -239,12 +236,12 @@ QVector<QString> extractHrefs(const QString &html, const char *pattern)
 /// 连 href 带锚文本一起取（保持页面顺序）：有的模板把片名放在内层 <span>，
 /// 整段取出来再去标签。按钮文字（详情/播放/下载）要滤掉，
 /// 否则热门推荐位会被误当成搜索结果。
-QVector<QPair<QString, QString>> extractEntries(const QString &html, const char *pattern)
+QVector<QPair<QString, QString>> extractEntries(const QString &html, const QString &pattern)
 {
     QVector<QPair<QString, QString>> entries;
     const QString expression =
         QStringLiteral("<a[^>]*href\\s*=\\s*[\"'](%1)[\"'][^>]*>([\\s\\S]{0,200}?)</a>")
-            .arg(QString::fromLatin1(pattern));
+            .arg(pattern);
     const QRegularExpression re(expression);
     QRegularExpressionMatchIterator it = re.globalMatch(html);
     while (it.hasNext()) {
@@ -616,7 +613,9 @@ void MaccmsWebProvider::requestHtml(
 /// @brief 拉取站点首页，确认站点存活并记录基础地址。
 void MaccmsWebProvider::fetchRoot()
 {
-    // 首页只用来测量"回首页"的长度基线，以及确认站点还活着
+    // 首页既能测"回首页"的长度基线，也是唯一的搜索入口来源：
+    // 语料里 47/48 个可用站的搜索页都挂在某个具体模板路径上，
+    // 盲试 6 条内置路径命中率低，先看首页自己的表单和链接再试。
     const quint64 generation = m_runGeneration;
     QPointer<MaccmsWebProvider> self(this);
     m_http->fetch(QUrl(m_root), QByteArray(), requestHeaders(),
@@ -633,18 +632,79 @@ void MaccmsWebProvider::fetchRoot()
                               reply->deleteLater();
                           return;
                       }
+                      QString homeHtml;
                       if (reply != nullptr) {
                           if (HttpClient::isHttpSuccess(reply)) {
                               bool tooLarge = false;
                               const QByteArray raw = HttpClient::readAllLimited(
                                   reply, NetLimits::kHtmlBytes, &tooLarge);
-                              if (!tooLarge && !raw.isEmpty())
-                                  self->m_rootLength = HtmlEncoding::decode(raw).size();
+                              if (!tooLarge && !raw.isEmpty()) {
+                                  homeHtml = HtmlEncoding::decode(raw);
+                                  self->m_rootLength = homeHtml.size();
+                              }
                           }
                           reply->deleteLater();
                       }
+                      self->prepareSearchEntry(homeHtml);
                       self->trySuggest();
                   }, NetLimits::kHtmlBytes, sourceOrigin());
+}
+
+/// @brief 从首页收集搜索入口与站点覆盖片段。
+/// 顺序即优先级：sites 覆盖（人工实测过）> 首页表单/脚本发现 > videoSearchGuesses。
+void MaccmsWebProvider::prepareSearchEntry(const QString &homeHtml)
+{
+    if (m_done)
+        return;
+
+    ProbeWords::SiteRule rule;
+    const QUrl root(m_root);
+    const bool hasRule = ProbeWords::siteRuleFor(root.host(), &rule);
+    if (hasRule) {
+        m_siteDetailPatterns = rule.detailPatterns;
+        m_sitePlayPatterns = rule.playPatterns;
+    }
+
+    auto addTemplate = [this](const QString &templ) {
+        const QString trimmed = templ.trimmed();
+        // 没有 {keyword} 的模板不能当搜索入口（会一直返回首页）。
+        if (trimmed.isEmpty() || !trimmed.contains(QLatin1String("{keyword}")))
+            return;
+        if (m_searchTemplates.contains(trimmed))
+            return;
+        m_searchTemplates.append(trimmed);
+        // 路径形态：去掉 host，并把 {keyword} 挖掉，只剩“路径?参数=”，
+        // 这样能和内置策略的固定字符串直接比较去重。
+        QString path = trimmed;
+        if (path.startsWith(QLatin1String("http"), Qt::CaseInsensitive)) {
+            const QUrl url(path);
+            path = url.path();
+            if (!url.query().isEmpty())
+                path += QLatin1Char('?') + url.query();
+        }
+        path.remove(QLatin1String("{keyword}"));
+        m_templatePaths.append(path);
+    };
+
+    if (hasRule && !rule.searchTemplate.isEmpty())
+        addTemplate(rule.searchTemplate);
+
+    if (!homeHtml.isEmpty()) {
+        const QStringList discovered =
+            SourceProbe::discoverSearchTemplates(homeHtml, root, false);
+        for (const QString &templ : discovered)
+            addTemplate(templ);
+        // 只有首页带影视特征时才追加语料猜测，普通站/下载壳不浪费请求。
+        if (SourceProbe::hasVideoSiteSignals(homeHtml, root)) {
+            for (const QString &templ : ProbeWords::videoSearchGuesses())
+                addTemplate(templ);
+        }
+    }
+
+    if (!m_searchTemplates.isEmpty()) {
+        MVP_LOG_INFO(lcWeb) << "搜索入口" << m_searchTemplates.size() << "条"
+                            << m_searchTemplates.first() << m_root;
+    }
 }
 
 /// @brief 尝试站点联想接口，拿到更准确的标题后再搜索。
@@ -739,14 +799,37 @@ void MaccmsWebProvider::trySuggest()
                   }, NetLimits::kJsonBytes, sourceOrigin());
 }
 
+/// @brief 模板里的 {keyword} 换成已编码关键词。
+QUrl MaccmsWebProvider::renderSearchTemplate(const QString &templ) const
+{
+    QString filled = templ;
+    filled.replace(QLatin1String("{keyword}"), m_keywordEncoded);
+    return siteUrl(filled);
+}
+
+/// @brief 详情页 href 正则：站点覆盖片段在前，pagePatterns 全局表在后。
+QString MaccmsWebProvider::detailPattern() const
+{
+    return hrefPattern(m_siteDetailPatterns, ProbeWords::videoDetailPatterns());
+}
+
+/// @brief 播放页 href 正则：站点覆盖片段在前，pagePatterns 全局表在后。
+QString MaccmsWebProvider::playPattern() const
+{
+    return hrefPattern(m_sitePlayPatterns, ProbeWords::videoPlayPatterns());
+}
+
 /// @brief 按指定策略请求搜索页。
 /// @param strategy 策略序号，失败后递增换下一种入口。
+/// 序号空间前段是首页发现的搜索模板（0..templateCount-1），后段才是内置 6 种，
+/// 这样语料里真实存在的入口先被试，内置策略只做兜底。
 void MaccmsWebProvider::trySearch(int strategy)
 {
     if (m_done)
         return;
     QPointer<MaccmsWebProvider> self(this);
     const quint64 generation = m_runGeneration;
+    const int templateCount = m_searchTemplates.size();
 
     auto fail = [self, strategy, generation](const QString &reason) {
         if (self.isNull() || self->m_runGeneration != generation)
@@ -755,49 +838,67 @@ void MaccmsWebProvider::trySearch(int strategy)
         self->trySearch(strategy + 1);
     };
 
-    if (strategy > 5) {
-        nextStrategyOrFinish();
-        return;
-    }
     if (strategy == 0)
         m_htmlSearchTried = true;
 
-    switch (strategy) {
-    case 0: // 苹果CMS v10 标准搜索
-        requestHtml(siteUrl(QStringLiteral("vodsearch/-------------.html?wd=") + m_keywordEncoded),
-                    [self, fail](bool ok, const QString &html) {
+    if (strategy < templateCount) {
+        const QString templ = m_searchTemplates.at(strategy);
+        requestHtml(renderSearchTemplate(templ),
+                    [self, fail, strategy](bool ok, const QString &html) {
                         if (self.isNull())
                             return;
                         if (!ok) {
                             fail(tr("请求失败"));
                             return;
                         }
-                        self->afterSearch(html, 0);
+                        self->afterSearch(html, strategy);
                     });
+        return;
+    }
+
+    const int builtin = strategy - templateCount;
+    if (builtin > 5) {
+        nextStrategyOrFinish();
+        return;
+    }
+
+    // 内置策略和已发现的模板可能指向同一个地址（例如首页表单就是
+    // /index.php/vod/search.html），已经试过就不再重复请求。
+    // m_templatePaths 里的 {keyword} 已挖掉，可以直接和固定后缀比较。
+    auto alreadyTried = [this](const QString &pathWithQuery) {
+        return m_templatePaths.contains(pathWithQuery);
+    };
+    auto tryGet = [self, fail, strategy](const QString &pathWithQuery) {
+        self->requestHtml(self->siteUrl(pathWithQuery + self->m_keywordEncoded),
+                          [self, fail, strategy](bool ok, const QString &html) {
+                              if (self.isNull())
+                                  return;
+                              if (!ok) {
+                                  fail(tr("请求失败"));
+                                  return;
+                              }
+                              self->afterSearch(html, strategy);
+                          });
+    };
+
+    switch (builtin) {
+    case 0: // 苹果CMS v10 标准搜索
+        if (alreadyTried(QStringLiteral("/vodsearch/-------------.html?wd=")))
+            trySearch(strategy + 1);
+        else
+            tryGet(QStringLiteral("/vodsearch/-------------.html?wd="));
         break;
     case 1: // 自定义模板（/video/ 系）
-        requestHtml(siteUrl(QStringLiteral("search.html?wd=") + m_keywordEncoded),
-                    [self, fail](bool ok, const QString &html) {
-                        if (self.isNull())
-                            return;
-                        if (!ok) {
-                            fail(tr("请求失败"));
-                            return;
-                        }
-                        self->afterSearch(html, 1);
-                    });
+        if (alreadyTried(QStringLiteral("/search.html?wd=")))
+            trySearch(strategy + 1);
+        else
+            tryGet(QStringLiteral("search.html?wd="));
         break;
     case 2: // 另一种路径形态
-        requestHtml(siteUrl(QStringLiteral("search/-------------.html?wd=") + m_keywordEncoded),
-                    [self, fail](bool ok, const QString &html) {
-                        if (self.isNull())
-                            return;
-                        if (!ok) {
-                            fail(tr("请求失败"));
-                            return;
-                        }
-                        self->afterSearch(html, 2);
-                    });
+        if (alreadyTried(QStringLiteral("/search/-------------.html?wd=")))
+            trySearch(strategy + 1);
+        else
+            tryGet(QStringLiteral("search/-------------.html?wd="));
         break;
     case 3: { // 苹果CMS v8 表单搜索
         QNetworkReply *reply =
@@ -808,7 +909,7 @@ void MaccmsWebProvider::trySearch(int strategy)
             fail(tr("请求未发出"));
             break;
         }
-        connect(reply, &QNetworkReply::finished, this, [self, reply, fail, generation] {
+        connect(reply, &QNetworkReply::finished, this, [self, reply, fail, generation, strategy] {
             reply->deleteLater();
             if (self.isNull() || self->m_runGeneration != generation)
                 return;
@@ -827,7 +928,7 @@ void MaccmsWebProvider::trySearch(int strategy)
                 fail(tr("请求失败"));
                 return;
             }
-            self->afterSearch(HtmlEncoding::decode(raw), 3);
+            self->afterSearch(HtmlEncoding::decode(raw), strategy);
         });
         break;
     }
@@ -840,7 +941,7 @@ void MaccmsWebProvider::trySearch(int strategy)
             fail(tr("请求未发出"));
             break;
         }
-        connect(reply, &QNetworkReply::finished, this, [self, reply, fail, generation] {
+        connect(reply, &QNetworkReply::finished, this, [self, reply, fail, generation, strategy] {
             reply->deleteLater();
             if (self.isNull() || self->m_runGeneration != generation)
                 return;
@@ -859,22 +960,26 @@ void MaccmsWebProvider::trySearch(int strategy)
                 fail(tr("请求失败"));
                 return;
             }
-            self->afterSearch(HtmlEncoding::decode(raw), 4);
+            self->afterSearch(HtmlEncoding::decode(raw), strategy);
         });
         break;
     }
     case 5: { // 苹果CMS v10 显式路由：/index.php/vod/search.html
         // 语料实测：不少模板只保留了 index.php 这条搜索入口，
         // /vodsearch/-------------.html 与 /search.html 都直接 404。
+        if (alreadyTried(QStringLiteral("/index.php/vod/search.html?wd="))) {
+            trySearch(strategy + 1);
+            break;
+        }
         requestHtml(siteUrl(QStringLiteral("index.php/vod/search.html?wd=") + m_keywordEncoded),
-                    [self, fail](bool ok, const QString &html) {
+                    [self, fail, strategy](bool ok, const QString &html) {
                         if (self.isNull())
                             return;
                         if (!ok) {
                             fail(tr("请求失败"));
                             return;
                         }
-                        self->afterSearch(html, 5);
+                        self->afterSearch(html, strategy);
                     });
         break;
     }
@@ -901,7 +1006,7 @@ void MaccmsWebProvider::afterSearch(const QString &html, int strategy)
         return;
     }
 
-    const QVector<QString> detailHrefs = extractHrefs(html, kDetailPattern);
+    const QVector<QString> detailHrefs = extractHrefs(html, detailPattern());
     if (detailHrefs.isEmpty()) {
         m_searchErrors.append(tr("策略%1 没有解析到影片详情链接").arg(strategy + 1));
         trySearch(strategy + 1);
@@ -911,7 +1016,7 @@ void MaccmsWebProvider::afterSearch(const QString &html, int strategy)
     // 有的站点搜索页实际渲染的是“热门/推荐”列表（链接一堆、片名一个都不匹配），
     // 关键词只回显在 <title> 里，长度校验骗不过它。真搜索的头三条一定与关键词相关，
     // 热榜/推荐位不会，所以只看前三条做相关性判定。
-    const QVector<QPair<QString, QString>> entries = extractEntries(html, kDetailPattern);
+    const QVector<QPair<QString, QString>> entries = extractEntries(html, detailPattern());
     if (entries.isEmpty()) {
         // 只有链接没有可读标题时，页面很可能是热榜/推荐位；不能拿来做相关性判定，
         // 更不能把这些链接当搜索结果，直接降级到下一个搜索策略。
@@ -982,7 +1087,7 @@ void MaccmsWebProvider::afterListing(const QString &html, bool randomMode)
 {
     if (m_done)
         return;
-    const QVector<QPair<QString, QString>> entries = extractEntries(html, kDetailPattern);
+    const QVector<QPair<QString, QString>> entries = extractEntries(html, detailPattern());
     if (entries.isEmpty()) {
         m_searchErrors.append(tr("入口没有解析到影片详情链接"));
         fetchNextLatest();
@@ -1169,12 +1274,12 @@ void MaccmsWebProvider::processJob(const QSharedPointer<Job> &job)
             job->candidate.quality = inferQuality(job->candidate.title, MediaType::Video);
 
         // 详情页里通常是整部剧的播放链接：按线路各取第一集
-        const QVector<QString> plays = extractHrefs(html, kPlayPattern);
+        const QVector<QString> plays = extractHrefs(html, self->playPattern());
         QStringList sidOrder;
         QHash<QString, QString> bySid;
         int loose = 0;
         for (const QString &play : plays) {
-            const QString sid = pickSid(play);
+            const QString sid = pickSid(play, self->m_sitePlayPatterns);
             const QString key = sid.isEmpty() ? QStringLiteral("#%1").arg(loose) : sid;
             if (bySid.contains(key))
                 continue;

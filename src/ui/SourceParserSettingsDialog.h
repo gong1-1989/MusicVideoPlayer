@@ -47,6 +47,8 @@ private slots:
 
 private:
     void buildWordCards();
+    /// 只读卡片：影视页面路径片段 + sites 站点覆盖，让人看得见探测到底认哪些写法。
+    void buildRuleCard();
     void refreshWordTables();
     void refreshWordTable(ProbeWords::Group group);
     /// 按“表单高度 + 三张卡片总高 + 按钮”算窗口该多大，再被屏幕可用区域截断。

@@ -31,6 +31,15 @@ bool g_loaded = false;
 QStringList g_videoPaths;
 QStringList g_musicPaths;
 QStringList g_musicGuesses;
+QStringList g_videoGuesses;
+
+/// 内置页面路径片段：详情页、播放页、线路号提取（正则片段，不带引号包裹）。
+QStringList g_detailPatterns;
+QStringList g_playPatterns;
+QStringList g_sidPatterns;
+
+/// 按域名覆盖的站点规则。
+QVector<ProbeWords::SiteRule> g_siteRules;
 
 void normalize(ProbeWords::Entry *entry)
 {
@@ -51,18 +60,22 @@ QVector<ProbeWords::Entry> fallbackBuiltin()
     using ProbeWords::Entry;
     using ProbeWords::Group;
     QVector<Entry> out;
-    auto append = [&out](Group group, const QString &text, const QString &type) {
+    auto append = [&out](Group group, const QString &text, const QString &type, bool weak = false) {
         Entry entry;
         entry.group = group;
         entry.text = text;
         entry.type = type;
         entry.builtin = true;
         entry.enabled = true;
+        entry.weak = weak;
         normalize(&entry);
         out.append(entry);
     };
     append(Group::Keyword, QStringLiteral("夜曲"), QStringLiteral("music"));
     append(Group::Keyword, QStringLiteral("love"), QStringLiteral("music"));
+    append(Group::Keyword, QStringLiteral("电影"), QStringLiteral("video"));
+    append(Group::Keyword, QStringLiteral("电视剧"), QStringLiteral("video"));
+    append(Group::Keyword, QStringLiteral("庆余年"), QStringLiteral("video"));
     const QStringList home = {QStringLiteral("音乐"), QStringLiteral("歌曲"),
                               QStringLiteral("歌单"), QStringLiteral("听歌"),
                               QStringLiteral("电台"), QStringLiteral("有声"),
@@ -72,8 +85,15 @@ QVector<ProbeWords::Entry> fallbackBuiltin()
                               QStringLiteral("song"), QStringLiteral("track"),
                               QStringLiteral("album"), QStringLiteral("playlist"),
                               QStringLiteral("flac"), QStringLiteral("m4a")};
-    for (const QString &word : home)
-        append(Group::HomeWord, word, QStringLiteral("any"));
+    for (const QString &word : home) {
+        // 英语后缀/站名类词单独出现不足以证明能听歌，按弱词处理。
+        const QStringList weakWords = {QStringLiteral("mp3"), QStringLiteral("audio"),
+                                       QStringLiteral("music"), QStringLiteral("song"),
+                                       QStringLiteral("track"), QStringLiteral("album"),
+                                       QStringLiteral("playlist"), QStringLiteral("flac"),
+                                       QStringLiteral("m4a")};
+        append(Group::HomeWord, word, QStringLiteral("any"), weakWords.contains(word));
+    }
     const QStringList fields = {QStringLiteral("wd"),       QStringLiteral("keyword"),
                                 QStringLiteral("keywords"), QStringLiteral("key"),
                                 QStringLiteral("searchkey"), QStringLiteral("searchword"),
@@ -92,6 +112,8 @@ QVector<ProbeWords::Entry> fallbackBuiltin()
                                QStringLiteral("voddetail"), QStringLiteral("ajax/suggest")};
     for (const QString &word : vpath)
         append(Group::VideoPathWord, word, QStringLiteral("any"));
+    // 播放列表后缀在宣传视频/产品演示页同样出现，兜底里也只算弱词。
+    append(Group::VideoPathWord, QStringLiteral("m3u8"), QStringLiteral("any"), true);
     return out;
 }
 
@@ -111,6 +133,7 @@ void readWords(const QJsonObject &root, const char *name, ProbeWords::Group grou
             const QJsonObject object = value.toObject();
             entry.text = object.value(QStringLiteral("text")).toString();
             entry.type = object.value(QStringLiteral("type")).toString();
+            entry.weak = object.value(QStringLiteral("weak")).toBool(false);
         }
         normalize(&entry);
         if (!entry.text.isEmpty())
@@ -130,11 +153,17 @@ QVector<ProbeWords::Entry> parseBuiltin(const QJsonObject &root)
 }
 
 /// 读一组路径模板：纯字符串数组，空串丢掉。这些模板只来自内置层。
+/// 读一组路径模板。数组项可以是纯字符串，也可以是带 note 的对象
+/// （{"text": "/index.php/vod/search.html?wd={keyword}", "note": "…"}），
+/// 后者用于在配置里写清来历，读取时只取 text。
 QStringList readPaths(const QJsonObject &root, const char *name)
 {
     QStringList out;
     for (const QJsonValue &value : root.value(QLatin1String(name)).toArray()) {
-        const QString text = value.toString().trimmed();
+        const QString text = (value.isObject()
+                                  ? value.toObject().value(QStringLiteral("text")).toString()
+                                  : value.toString())
+                                 .trimmed();
         if (!text.isEmpty())
             out.append(text);
     }
@@ -178,6 +207,72 @@ void fallbackPaths(QStringList *video, QStringList *music, QStringList *guesses)
                 QStringLiteral("/so/{keyword}.html")};
 }
 
+/// 读一组正则片段（pagePatterns 段下的数组）。空串丢掉，顺序即匹配优先级。
+QStringList readPatterns(const QJsonObject &pagePatterns, const char *name)
+{
+    QStringList out;
+    for (const QJsonValue &value : pagePatterns.value(QLatin1String(name)).toArray()) {
+        const QString text = value.toString().trimmed();
+        if (!text.isEmpty())
+            out.append(text);
+    }
+    return out;
+}
+
+/// 页面片段的兜底：资源缺失时至少保留语料里已验证的写法。
+void fallbackPatterns(QStringList *detail, QStringList *play, QStringList *sid)
+{
+    *detail = {QStringLiteral("/voddetail/\\d+\\.html"),
+               QStringLiteral("/index\\.php/vod/detail/id/\\d+\\.html"),
+               QStringLiteral("/video/\\d+\\.html"),
+               QStringLiteral("/detail/\\d+\\.html"),
+               QStringLiteral("/movie/\\d+\\.html"),
+               QStringLiteral("/yingshi/\\d+\\.html"),
+               QStringLiteral("/vod-detail-id-\\d+\\.html")};
+    *play = {QStringLiteral("/vodplay/\\d+-\\d+-\\d+\\.html"),
+             QStringLiteral("/index\\.php/vod/play/id/\\d+/sid/\\d+/nid/\\d+\\.html"),
+             QStringLiteral("/play/\\d+/\\d+\\.html"),
+             QStringLiteral("/play/\\d+-\\d+-\\d+\\.html"),
+             QStringLiteral("/vod-play-id-\\d+-sid-\\d+-pid-\\d+\\.html")};
+    *sid = {QStringLiteral("/vodplay/\\d+-(\\d+)-\\d+\\.html"),
+            QStringLiteral("/play/\\d+/(\\d+)/\\d+\\.html"),
+            QStringLiteral("/play/\\d+-(\\d+)-\\d+\\.html"),
+            QStringLiteral("/vod-play-id-\\d+-sid-(\\d+)-pid-\\d+\\.html"),
+            QStringLiteral("/index\\.php/vod/play/id/\\d+/sid/(\\d+)/nid/\\d+\\.html")};
+}
+
+/// 读 sites 段：按域名登记搜索入口与详情/播放片段。
+/// 只做“固定模板覆盖”，不解释表达式——一个站点规则就是几条字符串。
+QVector<ProbeWords::SiteRule> readSites(const QJsonObject &root)
+{
+    QVector<ProbeWords::SiteRule> rules;
+    for (const QJsonValue &value : root.value(QStringLiteral("sites")).toArray()) {
+        if (!value.isObject())
+            continue;
+        const QJsonObject object = value.toObject();
+        ProbeWords::SiteRule rule;
+        rule.host = object.value(QStringLiteral("host")).toString().trimmed().toLower();
+        rule.searchTemplate = object.value(QStringLiteral("search")).toString().trimmed();
+        rule.verified = object.value(QStringLiteral("verified")).toString().trimmed();
+        rule.note = object.value(QStringLiteral("note")).toString().trimmed();
+        auto readList = [&object](const char *name) {
+            QStringList out;
+            for (const QJsonValue &item : object.value(QLatin1String(name)).toArray()) {
+                const QString text = item.toString().trimmed();
+                if (!text.isEmpty())
+                    out.append(text);
+            }
+            return out;
+        };
+        rule.detailPatterns = readList("detail");
+        rule.playPatterns = readList("play");
+        if (rule.host.isEmpty())
+            continue;
+        rules.append(rule);
+    }
+    return rules;
+}
+
 /// 用户层词条的 key 集合，用于把内置词标成禁用，以及防止重复添加。
 struct UserLayer
 {
@@ -203,6 +298,7 @@ UserLayer parseUser(const QJsonObject &root)
         entry.type = object.value(QStringLiteral("type")).toString();
         entry.builtin = false;
         entry.enabled = object.value(QStringLiteral("enabled")).toBool(true);
+        entry.weak = object.value(QStringLiteral("weak")).toBool(false);
         normalize(&entry);
         if (!entry.text.isEmpty())
             layer.words.append(entry);
@@ -321,6 +417,7 @@ bool ProbeWords::reload(QString *error)
     g_videoPaths = readPaths(root, "videoPaths");
     g_musicPaths = readPaths(root, "musicPaths");
     g_musicGuesses = readPaths(root, "musicSearchGuesses");
+    g_videoGuesses = readPaths(root, "videoSearchGuesses");
     if (g_videoPaths.isEmpty() || g_musicPaths.isEmpty() || g_musicGuesses.isEmpty()) {
         QStringList video;
         QStringList music;
@@ -333,6 +430,32 @@ bool ProbeWords::reload(QString *error)
         if (g_musicGuesses.isEmpty())
             g_musicGuesses = guesses;
     }
+    if (g_videoGuesses.isEmpty()) {
+        // 影视兜底入口的第一条就是语料里 47/48 个站真实在用的地址。
+        g_videoGuesses = {QStringLiteral("/index.php/vod/search.html?wd={keyword}"),
+                          QStringLiteral("/vodsearch/-------------.html?wd={keyword}"),
+                          QStringLiteral("/vodsearch/{keyword}.html"),
+                          QStringLiteral("/search.html?wd={keyword}")};
+    }
+
+    const QJsonObject pagePatterns = root.value(QStringLiteral("pagePatterns")).toObject();
+    g_detailPatterns = readPatterns(pagePatterns, "videoDetail");
+    g_playPatterns = readPatterns(pagePatterns, "videoPlay");
+    g_sidPatterns = readPatterns(pagePatterns, "videoSid");
+    if (g_detailPatterns.isEmpty() || g_playPatterns.isEmpty() || g_sidPatterns.isEmpty()) {
+        QStringList detail;
+        QStringList play;
+        QStringList sid;
+        fallbackPatterns(&detail, &play, &sid);
+        if (g_detailPatterns.isEmpty())
+            g_detailPatterns = detail;
+        if (g_playPatterns.isEmpty())
+            g_playPatterns = play;
+        if (g_sidPatterns.isEmpty())
+            g_sidPatterns = sid;
+    }
+
+    g_siteRules = readSites(root);
 
     UserLayer user;
     QFile file(StoragePaths::dataFile(QString::fromLatin1(kUserFileName)));
@@ -363,7 +486,10 @@ bool ProbeWords::reload(QString *error)
                                << user.words.size() << "条，合计" << g_entries.size() << "条；"
                                << "路径模板：影视" << g_videoPaths.size() << "条、音乐"
                                << g_musicPaths.size() << "条、兜底猜测" << g_musicGuesses.size()
-                               << "条";
+                               << "/" << g_videoGuesses.size() << "条；页面片段：详情"
+                               << g_detailPatterns.size() << "、播放" << g_playPatterns.size()
+                               << "、线路" << g_sidPatterns.size() << "；站点覆盖"
+                               << g_siteRules.size() << "个";
     return true;
 }
 
@@ -385,6 +511,32 @@ QStringList ProbeWords::musicValidationKeywords()
             continue;
         if (!out.contains(entry.text))
             out.append(entry.text);
+    }
+    return out;
+}
+
+QStringList ProbeWords::videoValidationKeywords()
+{
+    QStringList out;
+    for (const Entry &entry : entries()) {
+        if (!entry.enabled || entry.group != Group::Keyword)
+            continue;
+        // 只取影视词与通用词：音乐曲名拿去搜影视站一定搜不到，
+        // 会把能搜的站误判成“搜索不可用”。
+        if (entry.type == QLatin1String("music"))
+            continue;
+        if (!out.contains(entry.text))
+            out.append(entry.text);
+    }
+    return out;
+}
+
+QVector<ProbeWords::Entry> ProbeWords::groupEntries(Group group)
+{
+    QVector<Entry> out;
+    for (const Entry &entry : entries()) {
+        if (entry.enabled && entry.group == group)
+            out.append(entry);
     }
     return out;
 }
@@ -450,6 +602,58 @@ QStringList ProbeWords::musicSearchGuesses()
     return g_musicGuesses;
 }
 
+QStringList ProbeWords::videoSearchGuesses()
+{
+    if (!g_loaded)
+        reload();
+    return g_videoGuesses;
+}
+
+QStringList ProbeWords::videoDetailPatterns()
+{
+    if (!g_loaded)
+        reload();
+    return g_detailPatterns;
+}
+
+QStringList ProbeWords::videoPlayPatterns()
+{
+    if (!g_loaded)
+        reload();
+    return g_playPatterns;
+}
+
+QStringList ProbeWords::videoSidPatterns()
+{
+    if (!g_loaded)
+        reload();
+    return g_sidPatterns;
+}
+
+bool ProbeWords::siteRuleFor(const QString &host, SiteRule *rule)
+{
+    if (!g_loaded)
+        reload();
+    const QString key = host.trimmed().toLower();
+    if (key.isEmpty())
+        return false;
+    for (const SiteRule &candidate : g_siteRules) {
+        if (candidate.host == key) {
+            if (rule != nullptr)
+                *rule = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
+QVector<ProbeWords::SiteRule> ProbeWords::siteRules()
+{
+    if (!g_loaded)
+        reload();
+    return g_siteRules;
+}
+
 bool ProbeWords::saveUserConfig(const QVector<Entry> &all, QString *error)
 {
     QJsonObject root;
@@ -472,6 +676,9 @@ bool ProbeWords::saveUserConfig(const QVector<Entry> &all, QString *error)
         if (entry.group == Group::Keyword)
             object.insert(QStringLiteral("type"), entry.type);
         object.insert(QStringLiteral("enabled"), entry.enabled);
+        // 只有弱词需要落盘：默认值就是“强词”，不写这个字段说明用户没改过。
+        if (entry.weak)
+            object.insert(QStringLiteral("weak"), true);
         words.append(object);
     }
     root.insert(QStringLiteral("disabledBuiltin"), disabled);

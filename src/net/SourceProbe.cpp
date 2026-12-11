@@ -64,6 +64,16 @@ const QStringList musicWebKeywords()
         return {QStringLiteral("夜曲")};
     return configured;
 }
+
+/// 影视试搜词同样来自探测词典（validateKeywords 段里 type=video 的词），
+/// 不再把“电影 / 电视剧 / 庆余年”写死在三个调用点。顺序即三轮校验的顺序。
+const QStringList videoWebKeywords()
+{
+    const QStringList configured = ProbeWords::videoValidationKeywords();
+    if (configured.isEmpty())
+        return {QStringLiteral("电影"), QStringLiteral("电视剧"), QStringLiteral("庆余年")};
+    return configured;
+}
 // 内置路径条数已经外置（影视/音乐各一份），候选上限也就不再写死：直接取实际候选
 // 条数，另给首页线索和用户自定义路径留余量。写死 16/30 时，路径表一加词就会
 // 把尾部候选截断。
@@ -78,30 +88,24 @@ QString renderUrl(const QString &tpl, const QString &keyword, int limit)
     return text;
 }
 
-/// 影视站判定：词表已外置到 probe-rules.json，面板里可启停、可增删。
-/// 正文命中任一“影视站特征词”（苹果 CMS、海洋 CMS、飞飞 CMS、PHPVOD 的署名），
-/// 或正文/URL 路径命中任一“影视路径特征词”（vod 路由、ac=detail、m3u8 等）即认作影视站。
-/// 词表只放“署名 + 路由 + 播放后缀”这类高精度串，不放“电影/电视剧”这种
-/// 任何资讯站都会出现的中文词——面板里的词是任意命中即成立，加泛词等于加误判。
-/// 空正文早退保留：没有正文时只能靠后续路径试探，不该在这里下结论。
-bool hasVideoSiteSignals(const QString &html, const QUrl &url)
+/// 词表命中计数：强词单独命中就成立，弱词必须凑够两个不同的。
+/// 英语站名/后缀类词（music、mp3、m3u8）在宣传页、应用下载页同样常见，
+/// 单个命中就把站点判成音乐站/影视站，是 12-10 语料里 20 条误判的主因。
+bool wordListHits(const QVector<ProbeWords::Entry> &words, const QString &lower,
+                  const QString &path)
 {
-    if (html.trimmed().isEmpty())
-        return false;
-
-    const QString lower = html.toLower();
-    for (const QString &word : ProbeWords::videoHomeWords()) {
-        if (lower.contains(word))
+    int weakHits = 0;
+    for (const ProbeWords::Entry &word : words) {
+        const QString needle = word.text.toLower();
+        const bool hit = lower.contains(needle) || (!path.isEmpty() && path.contains(needle));
+        if (!hit)
+            continue;
+        if (!word.weak)
+            return true;
+        ++weakHits;
+        if (weakHits >= 2)
             return true;
     }
-
-    const QString path = url.path().toLower();
-    for (const QString &word : ProbeWords::videoPathWords()) {
-        const QString needle = word.toLower();
-        if (lower.contains(needle) || path.contains(needle))
-            return true;
-    }
-
     return false;
 }
 
@@ -887,6 +891,53 @@ QStringList defaultPaths(MediaType mediaType)
     return mediaType == MediaType::Video ? ProbeWords::videoPaths() : ProbeWords::musicPaths();
 }
 
+/// 影视站判定：词表已外置到 probe-rules.json，面板里可启停、可增删。
+/// 正文命中任一“影视站特征词”（苹果 CMS、海洋 CMS、飞飞 CMS、PHPVOD 的署名），
+/// 或正文/URL 路径命中任一“影视路径特征词”（vod 路由、ac=detail、m3u8 等）即认作影视站。
+/// 弱词（m3u8）单独命中不算：宣传视频、产品演示页里同样有 m3u8，
+/// 必须再有一条 vod 路由或 CMS 署名，两组弱词凑够两个也算。
+/// 空正文早退保留：没有正文时只能靠后续路径试探，不该在这里下结论。
+bool hasVideoSiteSignals(const QString &html, const QUrl &url)
+{
+    if (html.trimmed().isEmpty())
+        return false;
+    const QString lower = html.toLower();
+    const QString path = url.path().toLower();
+    return wordListHits(ProbeWords::groupEntries(ProbeWords::Group::VideoHomeWord), lower, QString())
+           || wordListHits(ProbeWords::groupEntries(ProbeWords::Group::VideoPathWord), lower, path);
+}
+
+/// 首页是不是“应用下载页/推广壳”：这类页面是语料里 658 个无关域名的主体，
+/// 让它们跑完 20 条候选路径纯属浪费预算。判定要求同时满足：
+/// 没有任何音视频痕迹（audio/video 标签、m3u8/mp3 后缀）、没有 vod 路由、
+/// 并且至少出现两个“下载 App”类按钮文案。
+bool looksLikeDownloadShell(const QString &html, const QUrl &url)
+{
+    if (html.trimmed().isEmpty())
+        return false;
+    const QString lower = html.toLower();
+    const QString path = url.path().toLower();
+    if (lower.contains(QLatin1String("<audio")) || lower.contains(QLatin1String("<video"))
+        || lower.contains(QLatin1String(".m3u8")) || lower.contains(QLatin1String(".mp3"))
+        || lower.contains(QLatin1String("vodsearch")) || lower.contains(QLatin1String("/index.php/vod/"))
+        || lower.contains(QLatin1String("ac=detail")) || path.contains(QLatin1String("vod"))) {
+        return false;
+    }
+    const QStringList markers = {
+        QStringLiteral("下载app"), QStringLiteral("下载 app"), QStringLiteral("下载应用"),
+        QStringLiteral("安卓版"),        QStringLiteral("安卓客户端"), QStringLiteral("ios版"),
+        QStringLiteral("扫码下载"),      QStringLiteral("应用宝"),    QStringLiteral(".apk"),
+        QStringLiteral("app下载"),       QStringLiteral("立即下载app")
+    };
+    int hits = 0;
+    for (const QString &marker : markers) {
+        if (lower.contains(marker))
+            ++hits;
+    }
+    // 小页面（<60 KB）+ 两个标记就够；大页面要三个，避免资讯站长文里夹一句“下载 App”。
+    return hits >= 3 || (hits >= 2 && html.size() < 60 * 1024);
+}
+
 namespace {
 
 /// 首页搜索框的常见参数名。只认这些，避免把翻页/分类表单当成搜索入口。
@@ -970,16 +1021,12 @@ QString templateFromForm(const QString &formTag, const QString &formBody, const 
     return bare.toString(QUrl::FullyEncoded) + QLatin1Char('?') + joinQueryPairs(pairs);
 }
 
-/// 首页是否像音乐站：命中任意一个词就生成路径猜测。
-/// 词表来自探测词典（musicHomeWords 段），内置词覆盖中文站常见的“听歌/电台/有声”
-/// 与英文站的 music/song/track，用户可以在面板里补自己遇到的站。
+/// 首页是否像音乐站：强词命中一个就成立；弱词（music/mp3/audio 这类英语站名）
+/// 要凑够两个不同词，避免把带一句 “listen to music” 的资讯页/宣传页判成音乐站。
+/// 词表来自探测词典（musicHomeWords 段），用户可以在面板里补自己遇到的站。
 bool looksLikeMusicHome(const QString &lower)
 {
-    for (const QString &word : ProbeWords::homeWords()) {
-        if (lower.contains(word))
-            return true;
-    }
-    return false;
+    return wordListHits(ProbeWords::groupEntries(ProbeWords::Group::HomeWord), lower, QString());
 }
 
 /// 首页导航里的“搜索”页地址：路径像 search/so/find，且不带查询参数。
@@ -1192,19 +1239,27 @@ QStringList discoverSearchTemplates(const QString &html, const QUrl &baseUrl, bo
     //    触发条件不能只看“音乐/mp3”两个词——很多音乐站首页是榜单或播放器，
     //    标题写的是“听歌”“电台”“XX网”，所以词表放宽；用户明确选了音乐时
     //    （musicHint）不再看首页关键词，直接猜。
-    if (musicHint || looksLikeMusicHome(lower)) {
-        QString origin = baseUrl.toString(QUrl::RemoveQuery | QUrl::RemovePath
-                                          | QUrl::RemoveFragment);
-        if (origin.endsWith(QLatin1Char('/')))
-            origin.chop(1);
-        // 兜底猜测表同样外置（probe-rules.json 的 musicSearchGuesses）：这些是
-        // “猜这个站可能把搜索页放在哪”，站长千奇百怪，外置后调整不用重新编译。
-        for (const QString &guess : ProbeWords::musicSearchGuesses()) {
+    QString origin = baseUrl.toString(QUrl::RemoveQuery | QUrl::RemovePath
+                                      | QUrl::RemoveFragment);
+    if (origin.endsWith(QLatin1Char('/')))
+        origin.chop(1);
+    auto appendGuesses = [&templates, &origin](const QStringList &guesses) {
+        for (const QString &guess : guesses) {
             const QString text = origin + guess;
             if (!templates.contains(text))
                 templates.append(text);
         }
+    };
+    if (musicHint || looksLikeMusicHome(lower)) {
+        // 兜底猜测表同样外置（probe-rules.json 的 musicSearchGuesses）：这些是
+        // “猜这个站可能把搜索页放在哪”，站长千奇百怪，外置后调整不用重新编译。
+        appendGuesses(ProbeWords::musicSearchGuesses());
     }
+    // 4) 影视站：首页没有表单也没有搜索链接时，先猜语料里验证过的入口。
+    //    47/48 个可搜站的真实搜索页都是 /index.php/vod/search.html?wd=，
+    //    盲试内置 6 条策略（每条都可能是 404）等于白打 5 次请求。
+    if (!musicHint && hasVideoSiteSignals(html, baseUrl))
+        appendGuesses(ProbeWords::videoSearchGuesses());
     return templates;
 }
 
@@ -1305,6 +1360,9 @@ void Prober::start(const QUrl &site, MediaType hintType, const QStringList &extr
     m_validationNote.clear();
     // 失败归类计数必须每次探测清零，否则同一个 Prober 复用会把上一站的失败累积过来
     m_homeOk = false;
+    m_shellPage = false;
+    m_coreCandidateCount = 0;
+    m_tableCandidateCount = 0;
     m_connFail = 0;
     m_denied = 0;
     m_unauthorized = 0;
@@ -1363,9 +1421,14 @@ void Prober::cancel()
 /// 路径表外置之后条数会随站点环境变；写死预算等于“后加的路径没机会被试”。
 int Prober::budgetMs() const
 {
-    // 候选条数：路径表条数 + 用户在开始前传入的额外路径，首页线索在候选组装时再抬高。
-    const int candidateCount = qMax(m_pathCount, m_candidates.size());
-    int core = kProbeBaseMs + candidateCount * kCandidateAllowanceMs;
+    // 时间按“有效候选”分档：用户给的地址、首页线索、用户自定义路径都是高价值候选，
+    // 每条留一次完整请求额度；内置路径表是盲试合集，半额即可——真正打不中的 6 条
+    // 旧路径不该跟有效候选抢同样的时间。
+    // 首页还没回来时只能按路径表估算（等同旧口径）；候选组装完就改用分档计数。
+    const int coreCount = m_coreCandidateCount > 0 ? m_coreCandidateCount : m_pathCount;
+    const int tableCount = m_tableCandidateCount;
+    int core = kProbeBaseMs + coreCount * kCandidateAllowanceMs
+               + tableCount * (kCandidateAllowanceMs / 2);
     // 旧标定值当下限：候选少时不会比原来更小气。
     const int floorMs = m_auto ? kBudgetFloorAuto
                                : (m_type == MediaType::Music ? kBudgetFloorMusic
@@ -1429,6 +1492,7 @@ void Prober::fetchHome()
                 reply->deleteLater();
             return;
         }
+        QString homeHtml;
         if (reply != nullptr) {
             const int status =
                 reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -1444,7 +1508,8 @@ void Prober::fetchHome()
                 HttpClient::readAllLimited(reply, NetLimits::kHtmlBytes, &tooLarge);
             if (HttpClient::isHttpSuccess(reply) && !tooLarge) {
                 m_homeOk = true;
-                const QString html = HtmlEncoding::decode(raw);
+                homeHtml = HtmlEncoding::decode(raw);
+                const QString html = homeHtml;
                 const QRegularExpression titleRe(QStringLiteral("(?is)<title[^>]*>(.*?)</title>"));
                 const QRegularExpressionMatch match = titleRe.match(html);
                 if (match.hasMatch()) {
@@ -1495,6 +1560,18 @@ void Prober::fetchHome()
             reply->deleteLater();
         }
 
+        // 应用下载页/推广壳早退：没有任何接口线索、也没有可搜的网页入口，
+        // 再跑 20 条候选路径只是把预算烧在一个不存在的接口上。
+        // 语料 725 个域名里有 658 个属这一类，早退能省下整轮探测时间。
+        if (!homeHtml.isEmpty() && m_homeApiHints.isEmpty() && !m_webFallbackPossible
+            && !m_musicWebPossible && looksLikeDownloadShell(homeHtml, m_site)) {
+            m_shellPage = true;
+            recordAttempt(m_site.toString(), 0,
+                          tr("首页判定为应用下载页/推广壳，未再试探接口路径"));
+            fail(diagnoseFailure());
+            return;
+        }
+
         // 候选路径：用户明确给的接口 > 首页里抓到的接口 > 用户自定义路径 > 内置路径。
         // 首页线索里 /at/xml/ 不能解析，必须排在 JSON 线索之后，
         // 否则真实站点会先浪费一次请求（apibdzy 首页同时暴露 xml 和 json）。
@@ -1515,12 +1592,14 @@ void Prober::fetchHome()
         QVector<MediaType> sameTypes;
         QVector<MediaType> otherTypes;
         QSet<QString> seenPaths;
+        /// 内置路径表进来的模板：预算只给半额（它们是盲试合集，不是用户给的地址）。
+        QSet<QString> tableTemplates;
         auto addPath = [&](QString path, MediaType type, bool other) {
             path = appendProbeQuery(path, type);
             if (path.isEmpty() || !path.contains(QLatin1String("{keyword}")))
-                return; // 没有关键词占位符的地址不能当搜索源
+                return false; // 没有关键词占位符的地址不能当搜索源
             if (seenPaths.contains(path))
-                return;
+                return false;
             seenPaths.insert(path);
             if (other) {
                 otherPaths.append(path);
@@ -1529,6 +1608,7 @@ void Prober::fetchHome()
                 samePaths.append(path);
                 sameTypes.append(type);
             }
+            return true;
         };
 
         if (userPath.size() > 1 && looksLikeApiPath(userPath))
@@ -1549,22 +1629,30 @@ void Prober::fetchHome()
                         m_type, false);
         }
 
-        for (const QString &path : defaultPaths(m_type))
-            addPath(path, m_type, false);
+        for (const QString &path : defaultPaths(m_type)) {
+            if (addPath(path, m_type, false))
+                tableTemplates.insert(samePaths.last());
+        }
         if (m_auto) {
-            for (const QString &path : defaultPaths(otherType))
-                addPath(path, otherType, true);
+            for (const QString &path : defaultPaths(otherType)) {
+                if (addPath(path, otherType, true))
+                    tableTemplates.insert(otherPaths.last());
+            }
         }
 
         m_candidates.clear();
         m_candidateTypes.clear();
+        m_coreCandidateCount = 0;
+        m_tableCandidateCount = 0;
         QSet<QString> seenCandidates;
+        /// 返回是否真的新增：去重掉的候选不占预算，也不该算进“有效候选数”。
         auto appendCandidate = [&](const QString &url, MediaType type) {
             if (seenCandidates.contains(url))
-                return;
+                return false;
             seenCandidates.insert(url);
             m_candidates.append(url);
             m_candidateTypes.append(type);
+            return true;
         };
 
         // 完整 URL 只试一次；相对路径先走用户输入的域名，再走首页跳转域名。
@@ -1580,14 +1668,25 @@ void Prober::fetchHome()
                                    const QUrl &origin) {
             for (int i = 0; i < paths.size(); ++i) {
                 const QString path = paths.at(i);
+                const bool table = tableTemplates.contains(path);
                 if (path.startsWith(QLatin1String("http"), Qt::CaseInsensitive)) {
-                    appendCandidate(path, types.value(i, m_type));
+                    if (appendCandidate(path, types.value(i, m_type))) {
+                        if (table)
+                            ++m_tableCandidateCount;
+                        else
+                            ++m_coreCandidateCount;
+                    }
                     continue;
                 }
                 const QString relative = path.startsWith(QLatin1Char('/'))
                                              ? path
                                              : QLatin1Char('/') + path;
-                appendCandidate(origin.toString() + relative, types.value(i, m_type));
+                if (appendCandidate(origin.toString() + relative, types.value(i, m_type))) {
+                    if (table)
+                        ++m_tableCandidateCount;
+                    else
+                        ++m_coreCandidateCount;
+                }
             }
         };
 
@@ -1595,8 +1694,9 @@ void Prober::fetchHome()
             appendForOrigin(samePaths, sameTypes, origin);
 
         // 同类型 JSON 候选都失败后再给网页型影视一次机会；标记不是真实 URL。
-        if (m_webFallbackPossible)
-            appendCandidate(QString::fromLatin1(kWebFallbackMarker), MediaType::Video);
+        if (m_webFallbackPossible
+            && appendCandidate(QString::fromLatin1(kWebFallbackMarker), MediaType::Video))
+            ++m_coreCandidateCount;
 
         if (m_auto) {
             for (const QUrl &origin : origins)
@@ -1675,7 +1775,11 @@ void Prober::probeNextCandidate()
     // 音乐真实验证用的是 love/jazz，而不是中文“音乐/歌曲”：
     // 国际音乐 API（iTunes/Audius/ccMixter）对英文基准词更稳定，
     // 中文曲库（网易云/QQ/酷狗）也普遍能返回 love 的结果。
-    const QString keyword = candidateType == MediaType::Video ? tr("电影") : QStringLiteral("love");
+    // 影视的第一关键词同样来自探测词典（validateKeywords 里 type=video 的第一条），
+    // 用户换成新剧名就能试，不用改代码。
+    const QString keyword = candidateType == MediaType::Video
+                                ? videoWebKeywords().value(0, tr("电影"))
+                                : QStringLiteral("love");
     const QString probeUrl = renderUrl(tpl, keyword, 10);
 
     QHash<QString, QString> headers;
@@ -1902,12 +2006,14 @@ void Prober::startValidation(const SourceConfig &config, const QString &keyword,
                         probeNextCandidate();
                         return;
                     }
-                    // 第一次用“电影”搜到结果，再用另一个常见词确认接口真的处理 wd。
+                    // 第一次用第二关键词搜到结果，再确认接口真的处理 wd：
                     // 很多站点的 ac=detail 会忽略 wd 并返回固定最新列表，只做一次
                     // 试搜会把这种“只能列目录”的接口误存成可搜索源。
                     m_validationFirstItems = items;
                     const QString secondKeyword =
-                        config.mediaType == MediaType::Video ? tr("电视剧") : QStringLiteral("jazz");
+                        config.mediaType == MediaType::Video
+                            ? videoWebKeywords().value(1, tr("电视剧"))
+                            : QStringLiteral("jazz");
                     startValidation(config, secondKeyword, 2);
                     return;
                 }
@@ -1923,11 +2029,12 @@ void Prober::startValidation(const SourceConfig &config, const QString &keyword,
                     }
                     if (error.isEmpty() && items.isEmpty()) {
                         // 第二次恰好没有结果并不等于接口不能用：影视站的片库可能
-                        // 没有“电视剧”，音乐 API 也可能没有 jazz。再补一个高频词，
+                        // 没有这个词，音乐 API 也可能没有 jazz。再补一个高频词，
                         // 三轮都空才降级为“仅首轮命中”，并明确提示用户。
                         const QString thirdKeyword =
-                            config.mediaType == MediaType::Video ? tr("庆余年")
-                                                                  : QStringLiteral("hello");
+                            config.mediaType == MediaType::Video
+                                ? videoWebKeywords().value(2, tr("庆余年"))
+                                : QStringLiteral("hello");
                         startValidation(config, thirdKeyword, 3);
                         return;
                     }
@@ -2054,7 +2161,9 @@ void Prober::tryWebFallback()
                 probeNextCandidate();
             });
 
-    provider->search(tr("电影"), 3);
+    // 试搜词来自探测词典（validateKeywords 里 type=video 的第一条），
+    // 默认“电影”；用户换成当季剧名也能生效。
+    provider->search(videoWebKeywords().value(0, tr("电影")), 3);
 }
 
 /// @brief 接受网页型源并携带试搜样本返回。
@@ -2407,6 +2516,11 @@ void Prober::acceptConfig(const SourceConfig &config, const QVector<MediaItem> &
 QString Prober::diagnoseFailure() const
 {
     const bool music = (m_type == MediaType::Music);
+    // 下载壳要排在最前面：这类页面 401/403 都可能没有，但结论只有一句
+    // “这不是能播的站”，不该再往下写“候选路径全部 404”。
+    if (m_shellPage)
+        return tr("首页是应用下载页/推广壳（只有“下载 App”按钮，没有任何音视频痕迹和 vod 路由）："
+                  "本站不提供可解析的媒体地址，探接口路径没有意义；请换一个真正能播的站址");
     if (m_denied > 0)
         return music
             ? tr("站点拒绝程序访问（HTTP 401/403，命中 %1 次）：音乐服务多为 Subsonic/Navidrome/Funkwhale/Jellyfin，需要用户名密码或 API key，不是路径问题")

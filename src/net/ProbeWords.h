@@ -36,16 +36,25 @@ struct Entry
     QString type;
     bool builtin = true;
     bool enabled = true;
+    /// 弱词：单独命中不成立，同一组里要凑够 2 个不同弱词才算。
+    /// 英语站名/后缀类词（music、mp3、m3u8）在宣传页和应用壳里同样常见，
+    /// 单个命中就把站点判成音乐站/影视站是误判的主要来源。
+    bool weak = false;
 
     /// 稳定标识 `<group>:<text>`，用于把用户层的“禁用/新增”对应回内置清单。
     QString key() const;
 };
+
+/// 某个分组里全部启用中的词条（调用方需要区分强弱词时用它）。
+QVector<Entry> groupEntries(Group group);
 
 /// 合并后的全部词条：内置在前，用户新增在后；已按 key 去重。
 QVector<Entry> entries();
 
 /// 启用中的试搜关联词（音乐源验证用），保持内置顺序在前、用户词在后。
 QStringList musicValidationKeywords();
+/// 启用中的影视试搜词（影视源/接口验证用），同样保持内置顺序在前。
+QStringList videoValidationKeywords();
 /// 启用中的音乐站特征词。
 QStringList homeWords();
 /// 启用中的搜索参数名。
@@ -59,6 +68,30 @@ QStringList videoPathWords();
 QStringList videoPaths();
 QStringList musicPaths();
 QStringList musicSearchGuesses();
+/// 影视站的兜底搜索入口猜测（首页既没有表单也没有搜索链接时用）。
+QStringList videoSearchGuesses();
+
+/// 影视详情页 / 播放页 / 线路号的 href 正则片段（不带引号包裹）。
+/// videoSidPatterns 的每个片段都含且只含一个捕获组，用来取线路号。
+QStringList videoDetailPatterns();
+QStringList videoPlayPatterns();
+QStringList videoSidPatterns();
+
+/// 按域名覆盖的站点规则：只在 sites 段里显式登记过的站点才有。
+struct SiteRule
+{
+    QString host;            ///< 不带协议和路径的主机名（小写）
+    QString searchTemplate;  ///< 站内搜索入口，含 {keyword}
+    QStringList detailPatterns; ///< 该站自己的详情页片段，排在全局片段之前
+    QStringList playPatterns;   ///< 该站自己的播放页片段，排在全局片段之前
+    QString verified;        ///< 最近一次实网验证日期
+    QString note;            ///< 验证结论（取到哪条链、什么 404）
+};
+
+/// 取某个主机名的覆盖规则；没有登记时返回 false。
+bool siteRuleFor(const QString &host, SiteRule *rule);
+/// 全部登记的站点规则（面板只读展示用）。
+QVector<SiteRule> siteRules();
 
 /// 保存用户层：只写非内置词条与内置词条的禁用名单，内置清单本身永不落盘。
 bool saveUserConfig(const QVector<Entry> &all, QString *error = nullptr);

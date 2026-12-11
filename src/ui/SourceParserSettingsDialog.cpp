@@ -21,6 +21,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QPlainTextEdit>
 #include <QScreen>
 #include <QSpinBox>
 #include <QStyle>
@@ -240,7 +241,72 @@ void SourceParserSettingsDialog::buildWordCards()
         // 三张表就会平摊全部空白，底部按钮被顶出屏幕。
         ui->layout_wordCards->addWidget(card, 0);
     }
+
+    buildRuleCard();
     ui->layout_wordCards->addStretch(1);
+}
+
+/// @brief 页面路径片段与站点覆盖：只读展示，不能在这里改。
+void SourceParserSettingsDialog::buildRuleCard()
+{
+    // 详情/播放路径片段和站点覆盖都是“实测出来的常量表”，改它们等于改探测行为，
+    // 一旦在界面上可编辑，用户改坏一个字就会整站解析失败且无法解释。
+    // 所以这里只读：让人看得见现在认哪些写法、覆盖了哪些站，去掉背后的黑箱。
+    QFrame *card = new QFrame(ui->words_container);
+    card->setObjectName(QStringLiteral("settingsCard"));
+    card->setFrameShape(QFrame::NoFrame);
+    card->setAttribute(Qt::WA_StyledBackground, true);
+    card->style()->unpolish(card);
+    card->style()->polish(card);
+
+    QVBoxLayout *cardLayout = new QVBoxLayout(card);
+    cardLayout->setContentsMargins(16, 10, 16, 10);
+    cardLayout->setSpacing(6);
+
+    QLabel *title = new QLabel(card);
+    title->setObjectName(QStringLiteral("label_sectionTitle"));
+    title->setText(tr("页面路径片段与站点覆盖（只读）"));
+    cardLayout->addWidget(title);
+
+    QLabel *hint = new QLabel(card);
+    hint->setObjectName(QStringLiteral("label_hint"));
+    hint->setWordWrap(true);
+    hint->setTextFormat(Qt::PlainText);
+    hint->setText(tr("影视站靠“网址长什么样”认出详情页和播放页，靠站点覆盖跳过盲试。"
+                     "这些片段写在 probe-rules.json 里，界面只做展示，避免误改后整站解析失败。"));
+    cardLayout->addWidget(hint);
+
+    QPlainTextEdit *view = new QPlainTextEdit(card);
+    view->setReadOnly(true);
+    view->setFrameShape(QFrame::NoFrame);
+    view->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    // 固定高 + 自身滚动：片段和站点可能继续增加，卡片不能跟着无限长高。
+    // 高度只给 96 px：这一卡是“看得见就行”，不能把窗口再顶高一大截。
+    view->setFixedHeight(96);
+
+    const QStringList detail = ProbeWords::videoDetailPatterns();
+    const QStringList play = ProbeWords::videoPlayPatterns();
+    const QStringList sid = ProbeWords::videoSidPatterns();
+    const QVector<ProbeWords::SiteRule> sites = ProbeWords::siteRules();
+
+    QStringList lines;
+    lines << tr("详情页片段 %1 条：%2").arg(detail.size()).arg(detail.join(QStringLiteral("、")));
+    lines << tr("播放页片段 %1 条：%2").arg(play.size()).arg(play.join(QStringLiteral("、")));
+    lines << tr("线路号片段 %1 条：%2").arg(sid.size()).arg(sid.join(QStringLiteral("、")));
+    if (sites.isEmpty()) {
+        lines << tr("站点覆盖：无（全部走首页表单/脚本发现 + 语料猜测）");
+    } else {
+        lines << tr("站点覆盖 %1 个：%2").arg(sites.size()).arg([&sites]() {
+            QStringList hosts;
+            for (const ProbeWords::SiteRule &rule : sites)
+                hosts << rule.host;
+            return hosts.join(QStringLiteral("、"));
+        }());
+    }
+    view->setPlainText(lines.join(QLatin1Char('\n')));
+    cardLayout->addWidget(view);
+
+    ui->layout_wordCards->addWidget(card, 0);
 }
 
 void SourceParserSettingsDialog::refreshWordTables()

@@ -320,6 +320,7 @@ private slots:
     void maccmsPrettyDetailAndPlayPaths();
     /// 只有 /index.php/vod/search.html 能搜的站点必须命中（新加的搜索策略）。
     void maccmsIndexPhpSearchRoute();
+    void maccmsHomeFormBecomesFirstSearch();
     void maccmsProbesSuffixlessDirectMedia();
     void maccmsLateSuggestDoesNotPolluteNextSearch();
     void externalAbortKillsProcessWithoutFinish();
@@ -5288,6 +5289,97 @@ void IntegrationTest::maccmsIndexPhpSearchRoute()
     QVERIFY2(error.isEmpty(), qPrintable(error));
     QCOMPARE(results.size(), 1);
     QVERIFY(!results.first().url.isEmpty());
+}
+
+void IntegrationTest::maccmsHomeFormBecomesFirstSearch()
+{
+    // 首页表单指向一个非内置路径的搜索入口：旧实现会先盲试 6 条内置路径，
+    // 全部 404 后才可能撞到它；新实现应该第一跳就打这个表单地址。
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    server.handler = [](const LocalHttpServer::Request &request, QTcpSocket *socket) {
+        if (request.path == QByteArrayLiteral("/")) {
+            const QByteArray body =
+                QByteArrayLiteral("<html><body>"
+                                  "<form action=\"/search-abc.html\" method=\"get\">"
+                                  "<input type=\"text\" name=\"wd\"></form>"
+                                  "<div>maccms</div>"
+                                  "</body></html>");
+            LocalHttpServer::respond(socket, 200, body, "text/html; charset=utf-8");
+            return;
+        }
+        if (request.path.startsWith(QByteArrayLiteral("/index.php/ajax/suggest"))) {
+            LocalHttpServer::respond(socket, 404, QByteArrayLiteral("no"), "text/plain");
+            return;
+        }
+        if (request.path.startsWith(QByteArrayLiteral("/search-abc.html"))) {
+            const QByteArray body =
+                QByteArrayLiteral("<html><body><ul>")
+                + QByteArrayLiteral("<li><a href=\"/movie/6101.html\">庆余年 第二季</a></li>")
+                + QByteArray(600, 'x')
+                + QByteArrayLiteral("</ul></body></html>");
+            LocalHttpServer::respond(socket, 200, body, "text/html; charset=utf-8");
+            return;
+        }
+        if (request.path == QByteArrayLiteral("/movie/6101.html")) {
+            LocalHttpServer::respond(
+                socket, 200,
+                QByteArrayLiteral("<html><body><h1>庆余年 第二季</h1>"
+                                  "<a href=\"/play/6101-1-1.html\">第1集</a></body></html>"),
+                "text/html; charset=utf-8");
+            return;
+        }
+        if (request.path == QByteArrayLiteral("/play/6101-1-1.html")) {
+            LocalHttpServer::respond(
+                socket, 200,
+                QByteArrayLiteral("<script>var player_aaaa = {\"encrypt\":0,\"from\":\"test\","
+                                  "\"url\":\"https://cdn.example.com/media/index.m3u8\"};</script>"),
+                "text/html; charset=utf-8");
+            return;
+        }
+        LocalHttpServer::respond(socket, 404, QByteArrayLiteral("missing"), "text/plain");
+    };
+
+    SourceConfig config;
+    config.id = QStringLiteral("maccms_home_form");
+    config.name = QStringLiteral("首页表单优先");
+    config.kind = QStringLiteral("builtin");
+    config.provider = QStringLiteral("maccms_web");
+    config.mediaType = MediaType::Video;
+    config.urlTemplate = server.url(QStringLiteral("/")).toString();
+
+    MaccmsWebProvider provider(config, nullptr);
+    QVector<MediaItem> results;
+    QString error;
+    bool finished = false;
+    connect(&provider, &SearchProviderBase::finished, this,
+            [&finished, &results, &error](const QString &, const QVector<MediaItem> &items,
+                                          int, const QString &message) {
+                finished = true;
+                results = items;
+                error = message;
+            });
+
+    provider.search(QStringLiteral("庆余年"), 5);
+    QTRY_VERIFY_WITH_TIMEOUT(finished, 8000);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(results.size(), 1);
+
+    // 第一个搜索请求必须是首页表单给的地址，而不是内置的 vodsearch/search.html。
+    QByteArray firstSearch;
+    for (const LocalHttpServer::Request &request : server.requests) {
+        if (request.path.startsWith(QByteArrayLiteral("/index.php/ajax/suggest")))
+            continue;
+        if (request.path.startsWith(QByteArrayLiteral("/search-abc.html"))
+            || request.path.startsWith(QByteArrayLiteral("/vodsearch/"))
+            || request.path.startsWith(QByteArrayLiteral("/search.html"))
+            || request.path.startsWith(QByteArrayLiteral("/search/"))
+            || request.path.startsWith(QByteArrayLiteral("/index.php/vod/search.html"))) {
+            firstSearch = request.path;
+            break;
+        }
+    }
+    QVERIFY(firstSearch.startsWith(QByteArrayLiteral("/search-abc.html")));
 }
 
 void IntegrationTest::maccmsProbesSuffixlessDirectMedia()

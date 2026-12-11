@@ -42,6 +42,14 @@ QStringList defaultPaths(MediaType mediaType);
 QStringList discoverSearchTemplates(const QString &html, const QUrl &baseUrl,
                                     bool musicHint = false);
 
+/// 首页是否具备影视站特征（CMS 署名 / vod 路由 / 播放列表后缀）。
+/// 弱词（m3u8 等）单独命中不算，必须再有一条强信号或两个弱词。
+bool hasVideoSiteSignals(const QString &html, const QUrl &url);
+
+/// 首页是否只是“下载 App / 推广壳”页面：没有任何音视频痕迹与 vod 路由，
+/// 却堆着下载按钮。命中的站点直接早退，不再跑完 20 条候选路径。
+bool looksLikeDownloadShell(const QString &html, const QUrl &url);
+
 /// 探测结果的站点类型。ok=true 时是 JsonConfig 或 MaccmsWeb；
 /// 失败时用其余枚举告诉界面“缺的是接口、凭据还是网页解析”。
 enum class SiteKind
@@ -179,9 +187,16 @@ private:
     /// 本轮候选条数（含路径表、额外路径、首页线索）：探测预算按它自适应，
     /// 路径表外置后条数会变，不能再写死 24/32/40 秒。
     int m_pathCount = 0;
+    /// 有效候选拆分：用户给的地址/首页线索是“高价值候选”，按全额额度算时间；
+    /// 内置路径表是“盲试候选”，只算半额。写死按条数算时间时，
+    /// 表里 6 条基本打不中的旧路径会把真正有用的候选挤掉。
+    int m_coreCandidateCount = 0;
+    int m_tableCandidateCount = 0;
 
     // 失败归类：用来把“为什么没探到接口”说清楚，而不是笼统一句话
     bool m_homeOk = false;      ///< 首页是否打得开
+    /// 首页被判定为应用下载壳：不再试候选路径，直接用这条结论收尾。
+    bool m_shellPage = false;
     int m_connFail = 0;         ///< 连不上（DNS/超时/被断连）
     int m_denied = 0;           ///< 403/401：拒绝程序访问
     int m_unauthorized = 0;     ///< 200 但正文提示 IP 未授权/已到期
