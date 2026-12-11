@@ -13,7 +13,9 @@
 
 #include <QAbstractButton>
 #include <QAction>
+#include <QCoreApplication>
 #include <QDateTime>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
@@ -93,6 +95,29 @@ void SourceManagerDialog::bindUi()
     ui->btn_export->setToolTip(tr("把当前搜索源导出为配置包，便于备份或分享。"));
     ui->label_parserHint->setText(
         tr("解析器必须是无界面的命令行程序：读取参数、向 stdout 输出 JSON，不在主程序里弹窗。"));
+
+    // 说明书随包放在 resources/SPLRead.md，这里给一条固定入口，用户不必自己去包里翻文件。
+    // 文件不存在时不报错，只降级成文字提示，避免便携包被裁掉资源后界面变成死链。
+    m_parserDoc = new QLabel(this);
+    m_parserDoc->setObjectName(QStringLiteral("label_hint"));
+    m_parserDoc->setWordWrap(true);
+    m_parserDoc->setTextInteractionFlags(Qt::TextBrowserInteraction);
+    ui->layout_parserCard->addWidget(m_parserDoc);
+    const QString docPath = QDir::cleanPath(QCoreApplication::applicationDirPath()
+                                            + QStringLiteral("/resources/SPLRead.md"));
+    if (QFileInfo::exists(docPath)) {
+        m_parserDoc->setText(tr("使用说明请查阅：<a href=\"doc://open\">resources/SPLRead.md</a>"
+                                "（点击打开）"));
+        m_parserDoc->setToolTip(docPath);
+        connect(m_parserDoc, &QLabel::linkActivated, this, [docPath]() {
+            if (!QDesktopServices::openUrl(QUrl::fromLocalFile(docPath)))
+                MVP_LOG_WARNING(lcSourceManagerDialog) << "打开说明书失败" << docPath;
+        });
+    } else {
+        m_parserDoc->setText(
+            tr("未找到 resources/SPLRead.md：发布包可能缺文件，可查看仓库里的 docs/SPLRead.md。"));
+        MVP_LOG_WARNING(lcSourceManagerDialog) << "说明书缺失" << docPath;
+    }
 
     connect(m_btnAdd, &QPushButton::clicked, this, &SourceManagerDialog::onAdd);
     connect(m_btnRefresh, &QPushButton::clicked, this,

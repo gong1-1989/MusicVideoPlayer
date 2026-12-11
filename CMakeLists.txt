@@ -536,6 +536,9 @@ add_custom_command(TARGET MusicVideoPlayer POST_BUILD
             "${CMAKE_CURRENT_SOURCE_DIR}/resources/README.md"
             "$<TARGET_FILE_DIR:MusicVideoPlayer>/resources/README.md"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/docs/SPLRead.md"
+            "$<TARGET_FILE_DIR:MusicVideoPlayer>/resources/SPLRead.md"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/app-icon.png"
             "$<TARGET_FILE_DIR:MusicVideoPlayer>/resources/icons/app-icon.png"
     COMMENT "复制用户外观目录 resources/ 到程序目录")

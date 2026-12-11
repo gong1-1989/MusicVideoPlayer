@@ -79,6 +79,8 @@ private:
     QString m_selectedId;
     QListWidget *m_selectedList = nullptr;
     QLabel *m_parserLabel = nullptr;
+    /// 说明书入口（resources/SPLRead.md），随包发布；文件缺失时降级成文字提示。
+    QLabel *m_parserDoc = nullptr;
     QPushButton *m_btnParserConfig = nullptr;
     QPushButton *m_btnAdd = nullptr;
     QPushButton *m_btnRefresh = nullptr;
