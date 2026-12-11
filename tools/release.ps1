@@ -490,8 +490,17 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     $utf8NoBom
 )
 
+# 发布包布局规则（下一版口径，改动前先读这段）：
+# 1) 根目录只放入口程序和必需运行库：MusicVideoPlayer.exe、mvp_updater.exe、
+#    source-probe-cli.exe、Qt6*.dll、libstdc++/libgcc_s_seh/libwinpthread、
+#    opengl32sw.dll、D3Dcompiler_47.dll。DLL 不单独收进 dll\ 子目录：Windows
+#    只从 exe 同目录或 PATH 解析隐式依赖，收进子目录就得另做无 Qt 的启动器并
+#    改写更新器的重启目标，代价大于收益，本轮明确不做。
+# 2) 已经在子目录的不再回流根目录：ffmpeg\、plugins\、translations\、
+#    resources\、licenses\。
+# 3) 文档随包：外部解析器使用说明放在 resources\SPLRead.md，缺失即判定打包失败。
 $required = @('MusicVideoPlayer.exe', 'mvp_updater.exe', 'source-probe-cli.exe', 'Qt6Core.dll',
-              'resources/ui-icons.json', 'resources/README.md')
+              'resources/ui-icons.json', 'resources/README.md', 'resources/SPLRead.md')
 foreach ($name in $required) {
     if (-not (Test-Path -LiteralPath (Join-Path $staging $name))) {
         throw "发布目录缺少必要文件：$name"

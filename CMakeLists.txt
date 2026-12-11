@@ -637,6 +637,10 @@ install(FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui-icons.json"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/README.md"
     DESTINATION "${CMAKE_INSTALL_BINDIR}/resources")
+# 外部解析器使用说明随包发布：搜索源管理界面的提示文案指向 resources/SPLRead.md，
+# 用户不必再去仓库或网上找文档。
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/docs/SPLRead.md"
+    DESTINATION "${CMAKE_INSTALL_BINDIR}/resources")
 
 if(MVP_INSTALL_TESTS AND BUILD_TESTING)
     install(TARGETS mvp_tests mvp_integration mvp_storage_tests mvp_ui_tests mvp_update_tests
