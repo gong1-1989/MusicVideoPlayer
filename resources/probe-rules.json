@@ -39,6 +39,12 @@
     { "text": "ac=detail", "note": "苹果系资源接口的参数：候选接口常用 ac=detail" },
     { "text": "ac=videolist", "note": "苹果系资源接口的另一种取值" },
     { "text": "?m=vod-", "note": "海洋 CMS 的 m=vod-search / m=vod-detail 路由" },
+    { "text": "/yingshi/", "note": "苹果CMS 模板自定详情目录（语料里最常见的一种 pretty 路径）" },
+    { "text": "/shipin/", "note": "同上：shipin 详情目录" },
+    { "text": "/flim/", "note": "同上：flim（站点把 film 拼错后的固定目录）" },
+    { "text": "/dongman/", "note": "同上：动漫频道详情目录" },
+    { "text": "/dianying/", "note": "同上：电影频道详情目录" },
+    { "text": "/fengche/", "note": "同上：风车模板的详情目录" },
     { "text": "m3u8", "note": "剧集播放地址后缀：影视站正文里几乎必现，是最强的通用特征" }
   ],
   "videoPaths": [

@@ -32,13 +32,16 @@ Q_LOGGING_CATEGORY(lcWeb, "mvp.net.webvideo")
 
 namespace {
 
-/// 详情页地址（苹果CMS v10 / 自定义 /video/ 系 / v8）
+/// 详情页地址（苹果CMS v10 标准路由 / 各模板自定的 pretty 路径 / v8）
+/// pretty 路径来自 2026-12-11 影视站语料实测：48 个搜索可用的站里 41 个不用标准
+/// 路由，靠 /yingshi/、/shipin/、/flim/、/dongman/ 这类模板目录区分详情页，
+/// 少一种写法就等于整站“详情页里没有播放入口”。
 const char *kDetailPattern =
-    R"([^"]*?(?:/voddetail/\d+\.html|/video/\d+\.html|/detail/\d+\.html|/vod/\d+\.html|/movie/\d+\.html|/vod-detail-id-\d+\.html))";
+    R"([^"]*?(?:/voddetail/\d+\.html|/index\.php/vod/detail/id/\d+\.html|/video/\d+\.html|/detail/\d+\.html|/vod/\d+\.html|/movie/\d+\.html|/yingshi/\d+\.html|/shipin/\d+\.html|/flim/\d+\.html|/dongman/\d+\.html|/dianying/\d+\.html|/fengche/\d+\.html|/itsrde/\d+\.html|/vod-detail-id-\d+\.html))";
 
-/// 播放页地址（带线路 sid 的三种写法）
+/// 播放页地址（带线路 sid 的写法；/play/{id}/{nid}.html 这种两段式没有 sid，按线路松散处理）
 const char *kPlayPattern =
-    R"([^"]*?(?:/vodplay/\d+-\d+-\d+\.html|/play/\d+/\d+/\d+\.html|/play/\d+-\d+-\d+\.html|/vod-play-id-\d+-sid-\d+-pid-\d+\.html))";
+    R"([^"]*?(?:/vodplay/\d+-\d+-\d+\.html|/index\.php/vod/play/id/\d+/sid/\d+/nid/\d+\.html|/play/\d+/\d+/\d+\.html|/play/\d+/\d+\.html|/play/\d+-\d+-\d+\.html|/vod-play-id-\d+-sid-\d+-pid-\d+\.html))";
 
 QString decodeEntities(const QString &raw)
 {
@@ -203,6 +206,12 @@ QString pickSid(const QString &href)
         return match.captured(1);
     const QRegularExpression v8(QStringLiteral("/vod-play-id-\\d+-sid-(\\d+)-pid-\\d+\\.html"));
     match = v8.match(href);
+    if (match.hasMatch())
+        return match.captured(1);
+    // 苹果CMS 标准路由：/index.php/vod/play/id/{id}/sid/{sid}/nid/{nid}.html
+    const QRegularExpression stdRoute(
+        QStringLiteral("/index\\.php/vod/play/id/\\d+/sid/(\\d+)/nid/\\d+\\.html"));
+    match = stdRoute.match(href);
     if (match.hasMatch())
         return match.captured(1);
     return QString();
@@ -746,7 +755,7 @@ void MaccmsWebProvider::trySearch(int strategy)
         self->trySearch(strategy + 1);
     };
 
-    if (strategy > 4) {
+    if (strategy > 5) {
         nextStrategyOrFinish();
         return;
     }
@@ -822,7 +831,7 @@ void MaccmsWebProvider::trySearch(int strategy)
         });
         break;
     }
-    default: { // 帝国CMS 通用搜索
+    case 4: { // 帝国CMS 通用搜索
         QNetworkReply *reply = m_http->postForm(
             siteUrl(QStringLiteral("e/search/index.php")),
             QByteArray("show=title&tempid=1&keyboard=") + m_keywordEncoded.toUtf8(),
@@ -852,6 +861,21 @@ void MaccmsWebProvider::trySearch(int strategy)
             }
             self->afterSearch(HtmlEncoding::decode(raw), 4);
         });
+        break;
+    }
+    case 5: { // 苹果CMS v10 显式路由：/index.php/vod/search.html
+        // 语料实测：不少模板只保留了 index.php 这条搜索入口，
+        // /vodsearch/-------------.html 与 /search.html 都直接 404。
+        requestHtml(siteUrl(QStringLiteral("index.php/vod/search.html?wd=") + m_keywordEncoded),
+                    [self, fail](bool ok, const QString &html) {
+                        if (self.isNull())
+                            return;
+                        if (!ok) {
+                            fail(tr("请求失败"));
+                            return;
+                        }
+                        self->afterSearch(html, 5);
+                    });
         break;
     }
     }

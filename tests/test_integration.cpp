@@ -316,6 +316,10 @@ private slots:
     void searchEmptyResultRetriesWithShorterKeyword();
     void maccmsAbortClosesInflightRequest();
     void maccmsAcceptsDirectTsStream();
+    /// 模板自定的 pretty 详情/播放路径必须能走进链路（语料实测的主流形态）。
+    void maccmsPrettyDetailAndPlayPaths();
+    /// 只有 /index.php/vod/search.html 能搜的站点必须命中（新加的搜索策略）。
+    void maccmsIndexPhpSearchRoute();
     void maccmsProbesSuffixlessDirectMedia();
     void maccmsLateSuggestDoesNotPolluteNextSearch();
     void externalAbortKillsProcessWithoutFinish();
@@ -5149,6 +5153,141 @@ void IntegrationTest::maccmsAcceptsDirectTsStream()
     QVERIFY2(error.isEmpty(), qPrintable(error));
     QCOMPARE(results.size(), 1);
     QCOMPARE(results.first().url, QUrl(QStringLiteral("https://cdn.example.com/video/media.ts")));
+}
+
+/// 语料里的主流形态：搜索页给 /yingshi/123.html，详情页给 /play/123/456.html，
+/// 播放页只有 player_aaaa。旧正则只认 /voddetail/、/play/{id}/{sid}/{nid} 这类写法，
+/// 这三步会在第一步就走空。
+void IntegrationTest::maccmsPrettyDetailAndPlayPaths()
+{
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    server.handler = [](const LocalHttpServer::Request &request, QTcpSocket *socket) {
+        if (request.path == QByteArrayLiteral("/")) {
+            LocalHttpServer::respond(socket, 200, QByteArrayLiteral("<html>ok</html>"),
+                                    "text/html; charset=utf-8");
+            return;
+        }
+        if (request.path.startsWith(QByteArrayLiteral("/vodsearch/"))) {
+            const QByteArray body =
+                QByteArrayLiteral("<html><body><ul>")
+                + QByteArrayLiteral("<li><a href=\"/yingshi/123.html\">庆余年 第二季</a></li>")
+                + QByteArray(600, 'x')
+                + QByteArrayLiteral("</ul></body></html>");
+            LocalHttpServer::respond(socket, 200, body, "text/html; charset=utf-8");
+            return;
+        }
+        if (request.path == QByteArrayLiteral("/yingshi/123.html")) {
+            LocalHttpServer::respond(
+                socket, 200,
+                QByteArrayLiteral("<html><body><h1>庆余年 第二季</h1>"
+                                  "<a href=\"/play/123/456.html\">第1集</a></body></html>"),
+                "text/html; charset=utf-8");
+            return;
+        }
+        if (request.path == QByteArrayLiteral("/play/123/456.html")) {
+            LocalHttpServer::respond(
+                socket, 200,
+                QByteArrayLiteral("<script>var player_aaaa = {\"encrypt\":0,\"from\":\"test\","
+                                  "\"url\":\"https://cdn.example.com/media/index.m3u8\"};</script>"),
+                "text/html; charset=utf-8");
+            return;
+        }
+        LocalHttpServer::respond(socket, 404, QByteArrayLiteral("missing"), "text/plain");
+    };
+
+    SourceConfig config;
+    config.id = QStringLiteral("maccms_pretty");
+    config.name = QStringLiteral("pretty 路径源");
+    config.kind = QStringLiteral("builtin");
+    config.provider = QStringLiteral("maccms_web");
+    config.mediaType = MediaType::Video;
+    config.urlTemplate = server.url(QStringLiteral("/")).toString();
+
+    MaccmsWebProvider provider(config, nullptr);
+    QVector<MediaItem> results;
+    QString error;
+    bool finished = false;
+    connect(&provider, &SearchProviderBase::finished, this,
+            [&finished, &results, &error](const QString &, const QVector<MediaItem> &items,
+                                          int, const QString &message) {
+                finished = true;
+                results = items;
+                error = message;
+            });
+
+    provider.search(QStringLiteral("庆余年"), 5);
+    QTRY_VERIFY_WITH_TIMEOUT(finished, 8000);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(results.size(), 1);
+    QCOMPARE(results.first().url,
+             QUrl(QStringLiteral("https://cdn.example.com/media/index.m3u8")));
+}
+
+/// 只有 /index.php/vod/search.html 能搜的站（另两条搜索入口 404）必须命中。
+void IntegrationTest::maccmsIndexPhpSearchRoute()
+{
+    LocalHttpServer server;
+    QVERIFY(server.start());
+    server.handler = [](const LocalHttpServer::Request &request, QTcpSocket *socket) {
+        if (request.path == QByteArrayLiteral("/")) {
+            LocalHttpServer::respond(socket, 200, QByteArrayLiteral("<html>ok</html>"),
+                                    "text/html; charset=utf-8");
+            return;
+        }
+        if (request.path.startsWith(QByteArrayLiteral("/index.php/vod/search.html"))) {
+            const QByteArray body =
+                QByteArrayLiteral("<html><body><ul>")
+                + QByteArrayLiteral("<li><a href=\"/movie/5201.html\">庆余年 第二季</a></li>")
+                + QByteArray(600, 'x')
+                + QByteArrayLiteral("</ul></body></html>");
+            LocalHttpServer::respond(socket, 200, body, "text/html; charset=utf-8");
+            return;
+        }
+        if (request.path == QByteArrayLiteral("/movie/5201.html")) {
+            LocalHttpServer::respond(
+                socket, 200,
+                QByteArrayLiteral("<html><body><h1>庆余年 第二季</h1>"
+                                  "<a href=\"/play/5201-1-1.html\">第1集</a></body></html>"),
+                "text/html; charset=utf-8");
+            return;
+        }
+        if (request.path == QByteArrayLiteral("/play/5201-1-1.html")) {
+            LocalHttpServer::respond(
+                socket, 200,
+                QByteArrayLiteral("<script>var player_aaaa = {\"encrypt\":0,\"from\":\"test\","
+                                  "\"url\":\"https://cdn.example.com/media/index.m3u8\"};</script>"),
+                "text/html; charset=utf-8");
+            return;
+        }
+        LocalHttpServer::respond(socket, 404, QByteArrayLiteral("missing"), "text/plain");
+    };
+
+    SourceConfig config;
+    config.id = QStringLiteral("maccms_index_php");
+    config.name = QStringLiteral("index.php 搜索源");
+    config.kind = QStringLiteral("builtin");
+    config.provider = QStringLiteral("maccms_web");
+    config.mediaType = MediaType::Video;
+    config.urlTemplate = server.url(QStringLiteral("/")).toString();
+
+    MaccmsWebProvider provider(config, nullptr);
+    QVector<MediaItem> results;
+    QString error;
+    bool finished = false;
+    connect(&provider, &SearchProviderBase::finished, this,
+            [&finished, &results, &error](const QString &, const QVector<MediaItem> &items,
+                                          int, const QString &message) {
+                finished = true;
+                results = items;
+                error = message;
+            });
+
+    provider.search(QStringLiteral("庆余年"), 5);
+    QTRY_VERIFY_WITH_TIMEOUT(finished, 8000);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(results.size(), 1);
+    QVERIFY(!results.first().url.isEmpty());
 }
 
 void IntegrationTest::maccmsProbesSuffixlessDirectMedia()

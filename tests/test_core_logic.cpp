@@ -3301,6 +3301,14 @@ void CoreLogicTest::probeWordsMergeBuiltinAndUserLayer()
     QVERIFY(ProbeWords::videoHomeWords().contains(QStringLiteral("phpvod")));
     QVERIFY(ProbeWords::videoPathWords().contains(QStringLiteral("m3u8")));
     QVERIFY(ProbeWords::videoPathWords().contains(QStringLiteral("ac=detail")));
+    // 模板自定的 pretty 详情目录：2026-12-11 语料里 48 个可搜索站有 41 个用这类路径，
+    // 不在词表里就认不出它们是影视站（首页没有 maccms 字样，只有 /yingshi/ 这种目录）。
+    QVERIFY(ProbeWords::videoPathWords().contains(QStringLiteral("/yingshi/")));
+    QVERIFY(ProbeWords::videoPathWords().contains(QStringLiteral("/shipin/")));
+    QVERIFY(ProbeWords::videoPathWords().contains(QStringLiteral("/flim/")));
+    QVERIFY(ProbeWords::videoPathWords().contains(QStringLiteral("/dongman/")));
+    QVERIFY(ProbeWords::videoPathWords().contains(QStringLiteral("/dianying/")));
+    QVERIFY(ProbeWords::videoPathWords().contains(QStringLiteral("/fengche/")));
     // 泛词不能进词表：任意命中即成立，加“电影/电视剧”这类词会让资讯站全被判成影视站。
     QVERIFY(!ProbeWords::videoHomeWords().contains(QStringLiteral("电影")));
     QCOMPARE(ProbeWords::videoPaths().size(), 10);
