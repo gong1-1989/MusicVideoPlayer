@@ -4,6 +4,7 @@
 
 #ifdef Q_OS_WIN
 #  include <QHash>
+#  include <QSet>
 #  include <windows.h>
 
 namespace {
@@ -24,6 +25,56 @@ DwmSetWindowAttributeFn dwmSetWindowAttribute()
         }
     }
     return fn;
+}
+
+// Win10 的深色标题栏只对“活动”窗口生效：主窗口一失活（例如打开设置对话框），
+// DWM 就按系统浅色重画标题栏。这里把登记的深色窗口的 WM_NCACTIVATE 失活分支
+// 按“活动”交给 DefWindowProc，标题栏就保持深色。浅色窗口不受影响。
+//
+// 注意：WM_NCACTIVATE 是 SendMessage 直接投递的消息，不经过 Qt 的消息队列，
+// 所以 QAbstractNativeEventFilter 收不到它，只能挂在窗口过程上拦截。
+QSet<quintptr> g_darkWindows;
+QHash<quintptr, WNDPROC> g_originalProcs;
+
+LRESULT CALLBACK darkCaptionProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    const quintptr key = reinterpret_cast<quintptr>(hwnd);
+    if (msg == WM_NCACTIVATE && wParam == FALSE && g_darkWindows.contains(key)) {
+        ::DefWindowProcW(hwnd, WM_NCACTIVATE, TRUE, lParam);
+        return TRUE;
+    }
+    if (msg == WM_NCDESTROY) {
+        const WNDPROC original = g_originalProcs.take(key);
+        g_darkWindows.remove(key);
+        if (original != nullptr) {
+            ::SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(original));
+            return ::CallWindowProcW(original, hwnd, msg, wParam, lParam);
+        }
+        return ::DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+    const WNDPROC original = g_originalProcs.value(key, nullptr);
+    if (original == nullptr)
+        return ::DefWindowProcW(hwnd, msg, wParam, lParam);
+    return ::CallWindowProcW(original, hwnd, msg, wParam, lParam);
+}
+
+/// 登记/注销深色窗口；第一次登记时把拦截过程挂到该窗口上
+void markDarkWindow(HWND hwnd, bool dark)
+{
+    const quintptr key = reinterpret_cast<quintptr>(hwnd);
+    if (dark) {
+        if (!g_originalProcs.contains(key)) {
+            const WNDPROC original = reinterpret_cast<WNDPROC>(::SetWindowLongPtrW(
+                hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&darkCaptionProc)));
+            if (original == nullptr || original == &darkCaptionProc)
+                return;
+            g_originalProcs.insert(key, original);
+        }
+        g_darkWindows.insert(key);
+    } else {
+        // 不还原窗口过程，只取消拦截，避免来回改链
+        g_darkWindows.remove(key);
+    }
 }
 
 } // namespace
@@ -69,6 +120,7 @@ void apply(QWidget *window, bool dark, const QColor &captionColor, const QColor 
     // 只在深浅状态真的变了时才这么干，日常保存设置不会抖。
     static QHash<quintptr, bool> knownDark;
     const quintptr key = reinterpret_cast<quintptr>(hwnd);
+    markDarkWindow(hwnd, dark);
     const bool darkChanged = knownDark.contains(key) && knownDark.value(key) != dark;
     knownDark.insert(key, dark);
     if (darkChanged) {
