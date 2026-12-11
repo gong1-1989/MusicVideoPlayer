@@ -495,11 +495,15 @@ if(BUILD_TESTING)
     )
 endif()
 
-# 运行时窗口图标与启动页共用同一份 PNG，避免各处再画一个近似图标
+# 运行时窗口图标与启动页共用同一份 PNG，避免各处再画一个近似图标；
+# check.png 是四套主题里 QCheckBox 选中态的对勾（QSS 用 url(:/icons/check.png) 引用），
+# 项目不依赖 Qt Svg 组件，所以这里用位图而不是矢量图。
 qt_add_resources(MusicVideoPlayer "app_icons"
     PREFIX "/icons"
     BASE "resources/icons"
-    FILES resources/icons/app-icon.png
+    FILES
+        resources/icons/app-icon.png
+        resources/icons/check.png
 )
 
 # 探测词典的内置层：源码里的三张词表搬到这份 JSON，随程序编译进 qrc，

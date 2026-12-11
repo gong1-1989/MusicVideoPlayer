@@ -779,6 +779,38 @@ QCheckBox {
     spacing: 6px;
 }
 
+/* 勾选框的方框原先完全交给平台默认样式，深色底上未选中时框线几乎看不见；
+   四套主题统一画 15px 圆角框，选中态用主题强调色打底 + 内置白色对勾（:/icons/check.png）。 */
+QCheckBox::indicator {
+    width: 15px;
+    height: 15px;
+    border: 1px solid rgba(140, 175, 255, 35%);
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 7%);
+}
+
+QCheckBox::indicator:hover {
+    border-color: rgba(120, 200, 255, 70%);
+    background: rgba(255, 255, 255, 12%);
+}
+
+QCheckBox::indicator:checked {
+    background: #6d5cff;
+    border-color: #6d5cff;
+    image: url(:/icons/check.png);
+}
+
+QCheckBox::indicator:disabled {
+    border-color: rgba(255, 255, 255, 10%);
+    background: rgba(255, 255, 255, 4%);
+}
+
+QCheckBox::indicator:checked:disabled {
+    background: rgba(109, 92, 255, 45%);
+    border-color: rgba(109, 92, 255, 45%);
+    image: url(:/icons/check.png);
+}
+
 QSpinBox {
     background: rgba(255, 255, 255, 6%);
     border: 1px solid rgba(140, 175, 255, 22%);

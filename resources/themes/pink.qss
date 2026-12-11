@@ -779,6 +779,37 @@ QCheckBox {
     spacing: 6px;
 }
 
+/* 浅色主题：框线用低透明度樱粉，选中态用樱粉强调色打底 + 内置白色对勾。 */
+QCheckBox::indicator {
+    width: 15px;
+    height: 15px;
+    border: 1px solid rgba(232, 114, 177, 40%);
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 85%);
+}
+
+QCheckBox::indicator:hover {
+    border-color: rgba(232, 114, 177, 75%);
+    background: #FFFFFF;
+}
+
+QCheckBox::indicator:checked {
+    background: #E872B1;
+    border-color: #E872B1;
+    image: url(:/icons/check.png);
+}
+
+QCheckBox::indicator:disabled {
+    border-color: rgba(232, 114, 177, 18%);
+    background: rgba(255, 255, 255, 55%);
+}
+
+QCheckBox::indicator:checked:disabled {
+    background: rgba(232, 114, 177, 45%);
+    border-color: rgba(232, 114, 177, 45%);
+    image: url(:/icons/check.png);
+}
+
 QSpinBox {
     background: rgba(252, 250, 251, 80%);
     border: 1px solid rgba(128, 86, 42, 22%);

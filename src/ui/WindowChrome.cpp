@@ -3,6 +3,7 @@
 #include <QWidget>
 
 #ifdef Q_OS_WIN
+#  include <QHash>
 #  include <windows.h>
 
 namespace {
@@ -61,10 +62,34 @@ void apply(QWidget *window, bool dark, const QColor &captionColor, const QColor 
         const COLORREF text = RGB(textColor.red(), textColor.green(), textColor.blue());
         setAttribute(hwnd, 36, &text, sizeof(text));
     }
-    // 部分系统改完配色要重绘非客户区才立刻生效
-    ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
-                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
-                       | SWP_FRAMECHANGED);
+    // Win10 19045 实测：只发 SWP_FRAMECHANGED、只 RedrawWindow、只重设标题文字，
+    // 都压不住 DWM 缓存的标题栏（浅→深会留下白底标题，深→浅会留下深底标题）。
+    // 唯一稳的是让窗口真重建一次非客户区：最大化时最小化再还原（等同于用户手动那一下），
+    // 普通窗口把宽度撑 1px 再收回，触发 WM_NCCALCSIZE 让 DWM 按新属性整条重画。
+    // 只在深浅状态真的变了时才这么干，日常保存设置不会抖。
+    static QHash<quintptr, bool> knownDark;
+    const quintptr key = reinterpret_cast<quintptr>(hwnd);
+    const bool darkChanged = knownDark.contains(key) && knownDark.value(key) != dark;
+    knownDark.insert(key, dark);
+    if (darkChanged) {
+        if (::IsZoomed(hwnd)) {
+            ::ShowWindow(hwnd, SW_MINIMIZE);
+            ::ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            RECT rc;
+            ::GetWindowRect(hwnd, &rc);
+            const int width = rc.right - rc.left;
+            const int height = rc.bottom - rc.top;
+            ::SetWindowPos(hwnd, nullptr, 0, 0, width + 1, height,
+                           SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            ::SetWindowPos(hwnd, nullptr, 0, 0, width, height,
+                           SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+    } else {
+        ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+                           | SWP_FRAMECHANGED);
+    }
 #else
     Q_UNUSED(window)
     Q_UNUSED(dark)
