@@ -17,13 +17,29 @@
     { "text": "maccms", "note": "苹果 CMS 的署名与静态资源目录" },
     { "text": "苹果cms", "note": "苹果 CMS 中文署名" },
     { "text": "苹果 cms", "note": "带空格的写法" },
-    { "text": "mac cms", "note": "带空格的英文写法" }
+    { "text": "mac cms", "note": "带空格的英文写法" },
+    { "text": "mac-cms", "note": "带连字符的英文写法（模板注释里常见）" },
+    { "text": "seacms", "note": "海洋 CMS（SEACMS）署名；国内影视站第二大户" },
+    { "text": "海洋cms", "note": "海洋 CMS 中文署名" },
+    { "text": "海洋 cms", "note": "带空格的写法" },
+    { "text": "feifeicms", "note": "飞飞 CMS（FeiFeiCMS）署名，老牌影视程序" },
+    { "text": "飞飞cms", "note": "飞飞 CMS 中文署名" },
+    { "text": "飞飞 cms", "note": "带空格的写法" },
+    { "text": "ffcms", "note": "飞飞 CMS 模板目录 /template/ffcms 与页脚缩写" },
+    { "text": "phpvod", "note": "PHPVOD 影视系统署名" }
   ],
   "videoPathWords": [
     { "text": "/index.php/vod/", "note": "苹果 CMS 默认站内路由" },
     { "text": "vodsearch", "note": "搜索路由：普通资讯站几乎不会用它" },
     { "text": "voddetail", "note": "详情路由" },
-    { "text": "ajax/suggest", "note": "搜索联想接口" }
+    { "text": "vodplay", "note": "播放页路由，影视站正文里最常见的三个之一" },
+    { "text": "vodtype", "note": "分类页路由" },
+    { "text": "ajax/suggest", "note": "搜索联想接口" },
+    { "text": "ajax_search", "note": "海洋 / 飞飞 CMS 的搜索联想接口名" },
+    { "text": "ac=detail", "note": "苹果系资源接口的参数：候选接口常用 ac=detail" },
+    { "text": "ac=videolist", "note": "苹果系资源接口的另一种取值" },
+    { "text": "?m=vod-", "note": "海洋 CMS 的 m=vod-search / m=vod-detail 路由" },
+    { "text": "m3u8", "note": "剧集播放地址后缀：影视站正文里几乎必现，是最强的通用特征" }
   ],
   "videoPaths": [
     "/api.php/provide/vod/?ac=detail&wd={keyword}",

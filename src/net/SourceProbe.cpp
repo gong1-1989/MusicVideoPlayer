@@ -79,10 +79,12 @@ QString renderUrl(const QString &tpl, const QString &keyword, int limit)
 }
 
 /// 影视站判定：词表已外置到 probe-rules.json，面板里可启停、可增删。
-/// 正文命中任一“影视站特征词”（maccms / 苹果cms …），或正文/URL 路径命中任一
-/// “影视路径特征词”（/index.php/vod/、vodsearch、voddetail、ajax/suggest）即认作影视站。
+/// 正文命中任一“影视站特征词”（苹果 CMS、海洋 CMS、飞飞 CMS、PHPVOD 的署名），
+/// 或正文/URL 路径命中任一“影视路径特征词”（vod 路由、ac=detail、m3u8 等）即认作影视站。
+/// 词表只放“署名 + 路由 + 播放后缀”这类高精度串，不放“电影/电视剧”这种
+/// 任何资讯站都会出现的中文词——面板里的词是任意命中即成立，加泛词等于加误判。
 /// 空正文早退保留：没有正文时只能靠后续路径试探，不该在这里下结论。
-bool hasMaccmsHomeSignals(const QString &html, const QUrl &url)
+bool hasVideoSiteSignals(const QString &html, const QUrl &url)
 {
     if (html.trimmed().isEmpty())
         return false;
@@ -1453,7 +1455,7 @@ void Prober::fetchHome()
                 // 这是覆盖 /inc/api.php、/from/xxx/、非标准端口的关键。
                 m_homeApiHints = extractHomeApiHints(html);
                 if (m_type == MediaType::Video || m_auto)
-                    m_webFallbackPossible = hasMaccmsHomeSignals(html, m_site);
+                    m_webFallbackPossible = hasVideoSiteSignals(html, m_site);
                 // 音乐侧：从首页表单/搜索链接推出搜索入口。推到模板才有
                 // “首页 → 可搜”的可能；推不出来就不占用一次网页型试搜。
                 if (m_type == MediaType::Music || m_auto) {

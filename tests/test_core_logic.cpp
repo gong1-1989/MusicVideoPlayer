@@ -3294,6 +3294,15 @@ void CoreLogicTest::probeWordsMergeBuiltinAndUserLayer()
     // 影视侧两组词与外置路径表：影视 10 条接口模板、音乐 11 条、兜底猜测 11 条。
     QVERIFY(ProbeWords::videoHomeWords().contains(QStringLiteral("maccms")));
     QVERIFY(ProbeWords::videoPathWords().contains(QStringLiteral("vodsearch")));
+    // 影视站不止苹果 CMS 一家：海洋、飞飞、PHPVOD 的署名与路由必须在内置词表里，
+    // 否则这三类站点只能等接口盲试命中，首页判定一律落空。
+    QVERIFY(ProbeWords::videoHomeWords().contains(QStringLiteral("seacms")));
+    QVERIFY(ProbeWords::videoHomeWords().contains(QStringLiteral("feifeicms")));
+    QVERIFY(ProbeWords::videoHomeWords().contains(QStringLiteral("phpvod")));
+    QVERIFY(ProbeWords::videoPathWords().contains(QStringLiteral("m3u8")));
+    QVERIFY(ProbeWords::videoPathWords().contains(QStringLiteral("ac=detail")));
+    // 泛词不能进词表：任意命中即成立，加“电影/电视剧”这类词会让资讯站全被判成影视站。
+    QVERIFY(!ProbeWords::videoHomeWords().contains(QStringLiteral("电影")));
     QCOMPARE(ProbeWords::videoPaths().size(), 10);
     QCOMPARE(ProbeWords::musicPaths().size(), 11);
     QCOMPARE(ProbeWords::musicSearchGuesses().size(), 11);
