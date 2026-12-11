@@ -1,0 +1,23 @@
+# MusicVideoPlayer 代码风格基线（clang-format 13+）
+# 说明：本配置只固化现状，不做全量重排。当前 src 里超 100 列的只有 4 行、
+# 行尾空白为 0，风格已经接近 Qt 默认；新增/改动文件按此格式化即可。
+# 运行：clang-format -i <文件>，不要对整仓 -r 重排（会产生大量无意义 diff）。
+BasedOnStyle: Qt
+Language: Cpp
+Standard: c++17
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 100
+# 花括号：函数/类/结构体换行，控制语句跟随 Qt 默认（同行）。
+BreakBeforeBraces: Qt
+AllowShortFunctionsOnASingleLine: Empty
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AlwaysBreakTemplateDeclarations: Yes
+PointerAlignment: Right
+DerivePointerAlignment: false
+SpaceBeforeParens: ControlStatements
+SpaceAfterCStyleCast: false
+IncludeBlocks: Preserve
+SortIncludes: Never
