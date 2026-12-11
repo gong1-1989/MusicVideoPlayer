@@ -91,6 +91,22 @@ MainWindow::MainWindow(QWidget *parent)
     , m_coordinator(nullptr)
     , m_player(new PlaybackController(this))
 {
+    setupCoreUi();
+    setupSourceAndDownloadPipeline();
+    setupHlsCacheSignals();
+    setupSearchWindow();
+    setupDownloadSignals();
+    setupPlaylistController();
+    setupPanelsAndFullscreen();
+    setupTransportBar();
+    setupStageVisuals();
+    setupChromeAndTheme();
+    setupSettingsAndUpdate();
+    finishStartup();
+}
+
+void MainWindow::setupCoreUi()
+{
     ui->setupUi(this);
     // QShortcut 只报告 activated，不报告物理按键释放；应用级过滤器用于给
     // 快进快捷键补收 KeyRelease，区分单击 +10 秒与长按 2×。
@@ -114,7 +130,10 @@ MainWindow::MainWindow(QWidget *parent)
     ui->layout_controls->setColumnStretch(1, 0);
     ui->layout_controls->setColumnStretch(2, 1);
     QTimer::singleShot(0, this, &MainWindow::updateControlBarCentering);
+}
 
+void MainWindow::setupSourceAndDownloadPipeline()
+{
     if (!m_registry->load() || !m_registry->lastError().isEmpty()) {
         const QString message = m_registry->lastError().isEmpty()
                                     ? tr("搜索源配置读取失败，已使用空配置启动。")
@@ -146,7 +165,10 @@ MainWindow::MainWindow(QWidget *parent)
         };
     m_hlsCache->setProxyUrlResolver(hlsProxyUrlResolver);
     m_downloads->setHlsProxyUrlResolver(hlsProxyUrlResolver);
+}
 
+void MainWindow::setupHlsCacheSignals()
+{
     const QString playbackRequestId = HlsCacheCoordinator::playbackRequestId();
     connect(m_hlsCache, &HlsCacheCoordinator::progressChanged, this,
             [this, playbackRequestId](const QString &requestId, const MediaItem &item,
@@ -214,7 +236,10 @@ MainWindow::MainWindow(QWidget *parent)
             return QUrl();
         return m_player->activeUpstreamUrl();
     });
+}
 
+void MainWindow::setupSearchWindow()
+{
     // 搜索整体从左侧拆成独立窗口：主界面只保留播放列表，
     // 搜索窗口在点搜索结果播放时自动隐藏，由侧栏搜索按钮再次打开。
     m_searchWindow = new SearchWindow(m_coordinator, m_registry, m_http, this);
@@ -248,6 +273,10 @@ MainWindow::MainWindow(QWidget *parent)
             &MainWindow::startDownload);
     connect(m_searchPanel, &SearchPanelController::downloadCollectionRequested, this,
             &MainWindow::startDownloadCollection);
+}
+
+void MainWindow::setupDownloadSignals()
+{
     connect(m_downloads, &DownloadController::itemDownloaded, this,
             [this](const MediaItem &item, const QString &localPath) {
                 m_playlists->updateDownloadedItem(item, localPath);
@@ -280,7 +309,10 @@ MainWindow::MainWindow(QWidget *parent)
             m_hlsCache->requestPlayback(current, source);
         }
     });
+}
 
+void MainWindow::setupPlaylistController()
+{
     // 播放列表模型、持久化、右键菜单和本地导入统一交给控制器
     PlaylistUi playlistUi;
     playlistUi.musicView = ui->list_music;
@@ -347,7 +379,10 @@ MainWindow::MainWindow(QWidget *parent)
                            "可以换一个来源、重新搜索，或稍后再试。").arg(message));
                 });
             });
+}
 
+void MainWindow::setupPanelsAndFullscreen()
+{
     // 歌词加载与当前行定位只产出数据信号，实际绘制在音乐视觉层完成
     m_lyrics = new LyricsController(m_http, this);
 
@@ -368,7 +403,10 @@ MainWindow::MainWindow(QWidget *parent)
                                             m_panels, 16.0, this);
     connect(m_fullscreen, &FullscreenController::shortcutTriggered, this,
             &MainWindow::executeShortcutAction);
+}
 
+void MainWindow::setupTransportBar()
+{
     // 播放条：进度、音量、播放/停止/上下曲、模式按钮与歌词联动
     PlaybackUi playbackUi;
     // 字幕按钮与倍速按钮同组放在右侧辅助区，并统一为 38×38 圆形图标位；
@@ -395,7 +433,10 @@ MainWindow::MainWindow(QWidget *parent)
                                            m_lyrics, playbackUi, this);
     connect(ui->tab_media, &QTabWidget::currentChanged, m_transport,
             [this](int) { m_transport->adoptActiveTabRate(); });
+}
 
+void MainWindow::setupStageVisuals()
+{
     // 列表里长名字默认被省略号截断，改成播放行/悬停行横向滚动。
     // 播放行由下面 currentItemChanged 单独同步：用户点选别的行时
     // currentIndex 会让位给被点的行，只认 currentIndex 会让播放行停住。
@@ -480,7 +521,10 @@ MainWindow::MainWindow(QWidget *parent)
             m_musicVisual, &MusicVisualWidget::setLyricIndex);
     connect(m_lyrics, &LyricsController::cleared,
             m_musicVisual, &MusicVisualWidget::clearLyrics);
+}
 
+void MainWindow::setupChromeAndTheme()
+{
     // 自绘控件的几何参数：圆角半径不再散落在各处
     ui->videoStage->setCornerRadius(16.0);
 
@@ -522,7 +566,10 @@ MainWindow::MainWindow(QWidget *parent)
                 applyStageTheme();
                 updateShortcutTooltips();
             });
+}
 
+void MainWindow::setupSettingsAndUpdate()
+{
     // 设置读写、主题/窗口预设与设置对话框入口交给控制器。
     // 更新会话（检查 + 下载）也由主窗口持有：设置页只是观察者，关窗不会中断下载。
     m_updateSession = new UpdateSession(m_http, this);
@@ -571,7 +618,10 @@ MainWindow::MainWindow(QWidget *parent)
                 m_update->checkNow(true);
         });
     }
+}
 
+void MainWindow::finishStartup()
+{
     setupConnections();
     m_settings->restore();
     m_playlists->restore();

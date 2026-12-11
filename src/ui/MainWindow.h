@@ -90,6 +90,22 @@ private:
     void updateScreenWakeState();
     /// @brief 连接播放器、列表、界面控件之间的信号槽。
     void setupConnections();
+    /// 以下 12 个装配函数由构造函数按固定次序调用，调用次序就是依赖次序：
+    /// 状态行 -> 侧栏分栏 -> 源注册表 -> 下载/HLS 缓存 -> 播放列表 -> 舞台视觉
+    /// -> 主题外壳 -> 设置与更新 -> 恢复上次会话。改动顺序前先确认下游取用的
+    /// 控件和成员已经就绪。
+    void setupCoreUi();
+    void setupSourceAndDownloadPipeline();
+    void setupHlsCacheSignals();
+    void setupSearchWindow();
+    void setupDownloadSignals();
+    void setupPlaylistController();
+    void setupPanelsAndFullscreen();
+    void setupTransportBar();
+    void setupStageVisuals();
+    void setupChromeAndTheme();
+    void setupSettingsAndUpdate();
+    void finishStartup();
     /// @brief 打开（或前置）独立搜索窗口。
     void showSearchWindow();
     /// @brief 打开诊断与日志面板；不阻塞播放，关闭后自动释放。
