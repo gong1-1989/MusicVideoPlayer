@@ -514,16 +514,33 @@
 | 电台/播客流 | 11 | 只能识别成流，不成搜索源 | 单条常流，没有曲目维度 |
 | 误判（视频/控件/环境音） | 20 | 不应覆盖 | verifyMedia 类型校验会剔除 |
 | 网页型 js_or_api | 221 | 不可 | 地址由前端请求接口生成，通用正则与表单探测都取不到 |
-| 正则缺口 rule_gap | 9 | 不可，但最接近可修 | 页面有音频痕迹，缺针对性正则 |
+| 正则缺口 rule_gap | 9 | 不可 | 复核后确认：9 个站的地址都不在 HTML 里，痕迹来自 JS 字符串/文档样例，见第 10 节 |
 
 结论：这批语料的自动成源率上限就是第 1 类里“有搜索表单 + 详情页静态地址”的那几个站，382 个域名里可自动建源的不超过 1 个（5nd 型）。其余 221 个网页型站点必须按站点写接口规则或专用 provider 才可能到“搜—播—下”。
 
 ## 9. 建议的处理顺序
 
-1. 先补 `rule_gap` 的 9 个域名：页面已有音频痕迹，缺的是正则，改动最小、收益直接。
-2. 再给第 1 类里无搜索表单的站（opengameart、hearthis）写专用 provider：它们的详情页/接口结构稳定。
-3. `js_or_api` 里优先挑有公开接口的（hearthis.at 已在其中、豆瓣/网易云类走专门源），其余只做“站点规则”而不是继续加词表。
+1. `rule_gap` 的 9 个域名**不投入**：逐站复核（第 10 节）确认地址不在 HTML 里，补正则拿不到任何新地址，改判为“需接口/需凭据”或“误判”。
+2. 第 1 类（core）里唯一值得做的是 5nd 型：已有搜索表单 + 歌曲页静态 mp3，`MusicWebProvider` 的入口发现 + 详情页抽取已经能覆盖，不需要新代码。
+3. `js_or_api` 与 `rule_gap` 合并成一张“需站点接口”清单：只有在拿到稳定接口和凭据（或对方开放匿名 API）时才写专用 provider，其余不做。
 4. 电台流单独归为电台类源，不参与“搜曲目”的探测预算。
+
+## 10. rule_gap 9 站复核结论（2026-12-11）
+
+复核方法：对昨日存储的 HTML 逐页检查 `<audio>`/`<video>` 标签与播放器脚本，再用当前机器与云主机分别请求站点接口；结论是这 9 个站**没有一个是“正则没覆盖”，全是页面里根本没有地址**。
+
+| 域名 | 页面里的真实情况 | 实测 | 判定 |
+| --- | --- | --- | --- |
+| gequbao.com | `<audio id="custom-audio-player">` 无 `src`；下载按钮 `href="/dp/<base64>"` 解出 `https://pan.quark.cn/s/...` 网盘分享 | 页面 503（本机与云主机均 503） | 网盘资源站，不提供流式地址，不做 |
+| kuwo.cn / www.kuwo.cn | Vue 单页，`<audio autoplay>` 空标签；搜索与播放地址走 `api/www/...` | 首页 200，但 API 匿名返回 `The request is illegal!`，未下发 `kw_token`（令牌由前端 JS 生成） | 需登录态/抓包，不做 |
+| hearthis.at | 分类页 `<audio class="preview_audio">` 无 `src`，地址由页面 JS 设入 | `api-v2.hearthis.at/search` 返回 `limit reached`（匿名限流） | 需凭据，不做 |
+| bfm.ru | `<audio id="bfm-audio-mobile" preload="none">` 无 `src` | 常流 `bfm.hostingradio.ru/bfm256.mp3` 可直连 | 电台，归电台类，不做搜索源 |
+| www.nts.live | `<audio id="nts-player-audio" preload="none">` 无 `src` | 常流 `stream-mixtape-geo.ntslive.net/mixtape` | 电台，归电台类 |
+| asoftmurmur.com | `src:"".concat(...,"glue-").concat(key,".mp4")`，地址在运行时拼 | 环境音生成器 | 非曲目库，不做 |
+| plyr.io / videojs.com | 文档页把 `<source>` 写在代码示例里 | 示例地址 | 误判，应从名单剔除 |
+
+结论：`rule_gap` 这个标签本身有歧义——它把“后缀出现在 JS 字符串或文档示例里”也算成“页面有音频痕迹”，会让人误以为补正则就能救。后续采集脚本应按“地址是否成 URL 形态”区分 `rule_gap` 与 `js_only`。
+
 
 ---
 
