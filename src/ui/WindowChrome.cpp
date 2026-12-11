@@ -3,8 +3,6 @@
 #include <QWidget>
 
 #ifdef Q_OS_WIN
-#  include <QHash>
-#  include <QSet>
 #  include <windows.h>
 
 namespace {
@@ -27,53 +25,21 @@ DwmSetWindowAttributeFn dwmSetWindowAttribute()
     return fn;
 }
 
-// Win10 的深色标题栏只对“活动”窗口生效：主窗口一失活（例如打开设置对话框），
-// DWM 就按系统浅色重画标题栏。这里把登记的深色窗口的 WM_NCACTIVATE 失活分支
-// 按“活动”交给 DefWindowProc，标题栏就保持深色。浅色窗口不受影响。
-//
-// 注意：WM_NCACTIVATE 是 SendMessage 直接投递的消息，不经过 Qt 的消息队列，
-// 所以 QAbstractNativeEventFilter 收不到它，只能挂在窗口过程上拦截。
-QSet<quintptr> g_darkWindows;
-QHash<quintptr, WNDPROC> g_originalProcs;
-
-LRESULT CALLBACK darkCaptionProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+/// 让 DWM 按新属性整条重画标题栏：最大化时最小化再还原，普通窗口把宽度撑 1px 再收回
+void rebuildNonClient(HWND hwnd)
 {
-    const quintptr key = reinterpret_cast<quintptr>(hwnd);
-    if (msg == WM_NCACTIVATE && wParam == FALSE && g_darkWindows.contains(key)) {
-        ::DefWindowProcW(hwnd, WM_NCACTIVATE, TRUE, lParam);
-        return TRUE;
-    }
-    if (msg == WM_NCDESTROY) {
-        const WNDPROC original = g_originalProcs.take(key);
-        g_darkWindows.remove(key);
-        if (original != nullptr) {
-            ::SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(original));
-            return ::CallWindowProcW(original, hwnd, msg, wParam, lParam);
-        }
-        return ::DefWindowProcW(hwnd, msg, wParam, lParam);
-    }
-    const WNDPROC original = g_originalProcs.value(key, nullptr);
-    if (original == nullptr)
-        return ::DefWindowProcW(hwnd, msg, wParam, lParam);
-    return ::CallWindowProcW(original, hwnd, msg, wParam, lParam);
-}
-
-/// 登记/注销深色窗口；第一次登记时把拦截过程挂到该窗口上
-void markDarkWindow(HWND hwnd, bool dark)
-{
-    const quintptr key = reinterpret_cast<quintptr>(hwnd);
-    if (dark) {
-        if (!g_originalProcs.contains(key)) {
-            const WNDPROC original = reinterpret_cast<WNDPROC>(::SetWindowLongPtrW(
-                hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&darkCaptionProc)));
-            if (original == nullptr || original == &darkCaptionProc)
-                return;
-            g_originalProcs.insert(key, original);
-        }
-        g_darkWindows.insert(key);
+    if (::IsZoomed(hwnd)) {
+        ::ShowWindow(hwnd, SW_MINIMIZE);
+        ::ShowWindow(hwnd, SW_RESTORE);
     } else {
-        // 不还原窗口过程，只取消拦截，避免来回改链
-        g_darkWindows.remove(key);
+        RECT rc;
+        ::GetWindowRect(hwnd, &rc);
+        const int width = rc.right - rc.left;
+        const int height = rc.bottom - rc.top;
+        ::SetWindowPos(hwnd, nullptr, 0, 0, width + 1, height,
+                       SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        ::SetWindowPos(hwnd, nullptr, 0, 0, width, height,
+                       SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
 }
 
@@ -98,7 +64,16 @@ void apply(QWidget *window, bool dark, const QColor &captionColor, const QColor 
 
     // DWMWA_USE_IMMERSIVE_DARK_MODE：Win10 1809 起可用，属性号老版本是 19，20 是新号，
     // 两个都设一遍，失败的那个系统会自己返回 E_INVALIDARG，不影响另一个。
+    //
+    // 切到深色时必须先写 0 再写 1：DWM 对“已经是 1 再写 1”不做任何重算，浅→深切换时
+    // 深色标题栏会一直不生效（标题栏仍按浅色缓存画，打开设置失活后变成白底黑字）。
+    // 先关再开能让 DWM 看到一次真实的状态变化，从而按深色重画。
     const DWORD darkFlag = dark ? 1u : 0u;
+    if (dark) {
+        const DWORD offFlag = 0u;
+        setAttribute(hwnd, 20, &offFlag, sizeof(offFlag));
+        setAttribute(hwnd, 19, &offFlag, sizeof(offFlag));
+    }
     setAttribute(hwnd, 20, &darkFlag, sizeof(darkFlag));
     setAttribute(hwnd, 19, &darkFlag, sizeof(darkFlag));
 
@@ -113,35 +88,15 @@ void apply(QWidget *window, bool dark, const QColor &captionColor, const QColor 
         const COLORREF text = RGB(textColor.red(), textColor.green(), textColor.blue());
         setAttribute(hwnd, 36, &text, sizeof(text));
     }
-    // Win10 19045 实测：只发 SWP_FRAMECHANGED、只 RedrawWindow、只重设标题文字，
-    // 都压不住 DWM 缓存的标题栏（浅→深会留下白底标题，深→浅会留下深底标题）。
-    // 唯一稳的是让窗口真重建一次非客户区：最大化时最小化再还原（等同于用户手动那一下），
-    // 普通窗口把宽度撑 1px 再收回，触发 WM_NCCALCSIZE 让 DWM 按新属性整条重画。
-    // 只在深浅状态真的变了时才这么干，日常保存设置不会抖。
+
+    // Win10 19045 实测：只发 SWP_FRAMECHANGED、只 RedrawWindow 都压不住已缓存的标题栏，
+    // 深浅状态真的变了时再补一次非客户区重建，保证切换当场就换成新标题栏。
     static QHash<quintptr, bool> knownDark;
     const quintptr key = reinterpret_cast<quintptr>(hwnd);
-    markDarkWindow(hwnd, dark);
     const bool darkChanged = knownDark.contains(key) && knownDark.value(key) != dark;
     knownDark.insert(key, dark);
-    if (darkChanged) {
-        if (::IsZoomed(hwnd)) {
-            ::ShowWindow(hwnd, SW_MINIMIZE);
-            ::ShowWindow(hwnd, SW_RESTORE);
-        } else {
-            RECT rc;
-            ::GetWindowRect(hwnd, &rc);
-            const int width = rc.right - rc.left;
-            const int height = rc.bottom - rc.top;
-            ::SetWindowPos(hwnd, nullptr, 0, 0, width + 1, height,
-                           SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-            ::SetWindowPos(hwnd, nullptr, 0, 0, width, height,
-                           SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-        }
-    } else {
-        ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
-                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
-                           | SWP_FRAMECHANGED);
-    }
+    if (darkChanged)
+        rebuildNonClient(hwnd);
 #else
     Q_UNUSED(window)
     Q_UNUSED(dark)
