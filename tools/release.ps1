@@ -611,3 +611,6 @@ if ($mirrors.Count -gt 0) {
 } else {
     Write-Host '  未配置镜像；如需自有对象存储，请传 -MirrorBaseUrl https://...'
 }
+Write-Host ''
+Write-Host ("上传三个资产到 GitHub Release 后，务必运行一次自检：pwsh -File tools\verify_release.ps1 -Version {0}" -f $Version)
+Write-Host '（v1.1.15 曾漏传 latest.json，导致最低版本检查更新直接 404，这条自检就是为此加的。）'
