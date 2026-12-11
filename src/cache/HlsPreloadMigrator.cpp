@@ -56,13 +56,8 @@ void HlsPreloadMigrator::start()
     fetchNext();
 }
 
-void HlsPreloadMigrator::abort()
+void HlsPreloadMigrator::dropInFlightReplies()
 {
-    if (m_done && m_replies.isEmpty() && m_inFlight.isEmpty())
-        return;
-    MVP_LOG_DEBUG(lcHlsPreloadMigrator) << "中止旧 HLS 预加载缓存迁移" << m_trackPath;
-    m_aborted = true;
-    m_done = true;
     // 先摘表再 abort：abort() 会同步发 finished，回调里可能再次修改
     // m_inFlight；直接遍历原容器会导致迭代器失效。
     const QList<QPointer<QNetworkReply>> replies = m_replies;
@@ -82,6 +77,16 @@ void HlsPreloadMigrator::abort()
         }
     }
     m_active = 0;
+}
+
+void HlsPreloadMigrator::abort()
+{
+    if (m_done && m_replies.isEmpty() && m_inFlight.isEmpty())
+        return;
+    MVP_LOG_DEBUG(lcHlsPreloadMigrator) << "中止旧 HLS 预加载缓存迁移" << m_trackPath;
+    m_aborted = true;
+    m_done = true;
+    dropInFlightReplies();
 }
 
 void HlsPreloadMigrator::fetchNext()
@@ -212,23 +217,7 @@ void HlsPreloadMigrator::fail(const QString &error)
     m_done = true;
     MVP_LOG_WARNING(lcHlsPreloadMigrator) << "旧 HLS 预加载缓存迁移失败" << error
                                           << m_trackPath;
-    const QList<QPointer<QNetworkReply>> replies = m_replies;
-    const QList<QPointer<QNetworkReply>> inFlight = m_inFlight;
-    m_replies.clear();
-    m_inFlight.clear();
-    for (const QPointer<QNetworkReply> &reply : replies) {
-        if (!reply.isNull()) {
-            reply->abort();
-            reply->deleteLater();
-        }
-    }
-    for (const QPointer<QNetworkReply> &reply : inFlight) {
-        if (!reply.isNull()) {
-            reply->abort();
-            reply->deleteLater();
-        }
-    }
-    m_active = 0;
+    dropInFlightReplies();
     if (!m_aborted && m_callback)
         m_callback(false, {}, error);
 }

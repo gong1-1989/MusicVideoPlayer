@@ -43,6 +43,9 @@ private:
     void onReply(QNetworkReply *reply, int index);
     void fail(const QString &error);
     void finish();
+    /// abort()/fail() 共用的收尾：先摘表再逐条 abort，避免 finished 回调
+    /// 改容器导致迭代器失效；调用后 m_active 归零。
+    void dropInFlightReplies();
 
     HttpClient *m_http = nullptr;
     QList<QUrl> m_urls;
