@@ -1977,12 +1977,8 @@ void DownloadManager::startJob(const QString &id)
                     if (j.hls) {
                         if (path.endsWith(QLatin1String(".mp4"), Qt::CaseInsensitive)) {
                             // fMP4 HLS 合并结果已经是 MP4；直接发布到下载目录。
-                            QString published;
-                            if (publishStagedFile(id, path, &published))
-                                finishJob(id, published, true, tr("下载完成（MP4）"));
-                            else
-                                finishJob(id, j.filePath, false,
-                                          tr("缓存已完成，但无法写入下载目录"));
+                            publishAndFinish(id, path, tr("下载完成（MP4）"),
+                                             tr("缓存已完成，但无法写入下载目录"));
                             return;
                         }
                         // 转封装期间退出可直接恢复，不必重新下载。
@@ -1994,12 +1990,8 @@ void DownloadManager::startJob(const QString &id)
                         startRemux(id);
                         return;
                     }
-                    QString published;
-                    if (publishStagedFile(id, path, &published))
-                        finishJob(id, published, true, tr("下载完成"));
-                    else
-                        finishJob(id, j.filePath, false,
-                                  tr("缓存已完成，但无法写入下载目录"));
+                    publishAndFinish(id, path, tr("下载完成"),
+                                     tr("缓存已完成，但无法写入下载目录"));
                     return;
                 }
 
@@ -2079,18 +2071,8 @@ void DownloadManager::startCacheBackedJob(const QString &id)
 
     // 旧版本留下的 committed 成品：只有记录过最终字节数且磁盘一致才认。
     // 同时复核单文件上限，避免旧版本超限发布留下的成品被当成成功延续。
-    const qint64 finalSize = QFileInfo(job.filePath).size();
-    if (job.committed && job.bytesReceived > 0 && finalSize == job.bytesReceived) {
-        if (finalSize > effectiveDownloadLimit(job)) {
-            job.committed = false;
-            job.bytesReceived = 0;
-            job.bytesTotal = -1;
-            finishJob(id, job.filePath, false, tr("最终文件超过单文件下载上限"));
-        } else {
-            finishJob(id, job.filePath, true, tr("下载完成"));
-        }
+    if (recoverCommittedFinalFile(id))
         return;
-    }
 
     // 合成已完成但尚未发布（例如退出发生在 rename 与 publish 之间）。
     if (job.stagingPath.endsWith(QLatin1String(".mp4"), Qt::CaseInsensitive)) {
@@ -2107,11 +2089,14 @@ void DownloadManager::startCacheBackedJob(const QString &id)
     // 直接从已有缓存轨道继续合成。路径必须仍属于本任务缓存目录，
     // 防止状态文件被编辑后拿根外文件合成。
     if (!job.cacheVideoPath.isEmpty() || !job.cacheAudioPath.isEmpty()) {
-        const bool videoOk = isValidCacheTrackPath(job, job.cacheVideoPath, true);
+        const bool videoOk = isValidCacheArtifactPath(job, job.cacheVideoPath,
+                                                     QStringLiteral(".video"));
         const bool audioOk = !job.cacheHasAudio
-                             || isValidCacheTrackPath(job, job.cacheAudioPath, false);
+                             || isValidCacheArtifactPath(job, job.cacheAudioPath,
+                                                         QStringLiteral(".audio"));
         const bool subtitleOk = job.cacheSubtitlePath.isEmpty()
-                                || isValidCacheSubtitlePath(job, job.cacheSubtitlePath);
+                                || isValidCacheArtifactPath(job, job.cacheSubtitlePath,
+                                                            QStringLiteral(".subtitle"));
         if (!videoOk || !audioOk) {
             job.cacheVideoPath.clear();
             job.cacheAudioPath.clear();
@@ -2367,9 +2352,13 @@ MediaItem DownloadManager::cacheItemForJob(const DownloadJob &job) const
     return cacheItem;
 }
 
-/// @brief 校验持久化的两轨路径仍属于本任务的 media-cache 缓存目录。
-bool DownloadManager::isValidCacheTrackPath(const DownloadJob &job,
-                                            const QString &path, bool video) const
+/// @brief 校验持久化的轨道/字幕路径仍属于本任务的 media-cache 缓存目录。
+/// @param suffix `.video` / `.audio` / `.subtitle`，与缓存器落盘命名一致。
+/// @note 两轨与字幕原先各写一份 22 行的同构校验，只差末尾前缀；合并后
+///       只保留一条规则，新增第三种旁挂文件时不必再复制一遍。
+bool DownloadManager::isValidCacheArtifactPath(const DownloadJob &job,
+                                              const QString &path,
+                                              const QString &suffix) const
 {
     if (path.isEmpty() || !MediaCache::isManagedCachePath(path))
         return false;
@@ -2385,30 +2374,7 @@ bool DownloadManager::isValidCacheTrackPath(const DownloadJob &job,
                                              bodyInfo.absolutePath())) {
         return false;
     }
-    const QString expectedPrefix =
-        bodyInfo.fileName() + (video ? QStringLiteral(".video")
-                                     : QStringLiteral(".audio"));
-    return info.fileName().startsWith(expectedPrefix, Qt::CaseInsensitive);
-}
-
-/// @brief 校验字幕轨路径仍属于本任务缓存目录且名字未被改成其它文件。
-bool DownloadManager::isValidCacheSubtitlePath(const DownloadJob &job,
-                                               const QString &path) const
-{
-    if (path.isEmpty() || !MediaCache::isManagedCachePath(path))
-        return false;
-    const QFileInfo info(path);
-    if (!info.isFile() || info.size() <= 0)
-        return false;
-    const QString body = MediaCache::filePathForItem(cacheItemForJob(job));
-    if (body.isEmpty())
-        return false;
-    const QFileInfo bodyInfo(body);
-    if (!DownloadPaths::pathsReferToSameFile(info.absolutePath(),
-                                             bodyInfo.absolutePath())) {
-        return false;
-    }
-    return info.fileName().startsWith(bodyInfo.fileName() + QStringLiteral(".subtitle"),
+    return info.fileName().startsWith(bodyInfo.fileName() + suffix,
                                       Qt::CaseInsensitive);
 }
 
@@ -2441,13 +2407,15 @@ bool DownloadManager::startCacheCompose(const QString &id, const QString &videoP
         return false;
     if (!MediaRemux::isAvailable())
         return false;
-    if (!isValidCacheTrackPath(job, videoPath, true))
+    if (!isValidCacheArtifactPath(job, videoPath, QStringLiteral(".video")))
         return false;
-    if (hasAudio && !isValidCacheTrackPath(job, audioPath, false))
+    if (hasAudio
+        && !isValidCacheArtifactPath(job, audioPath, QStringLiteral(".audio")))
         return false;
     // 字幕只做增强：路径不存在/校验失败时丢掉字幕，视频仍按原流程合成。
     QString usableSubtitle = subtitlePath;
-    if (!usableSubtitle.isEmpty() && !isValidCacheSubtitlePath(job, usableSubtitle))
+    if (!usableSubtitle.isEmpty()
+        && !isValidCacheArtifactPath(job, usableSubtitle, QStringLiteral(".subtitle")))
         usableSubtitle.clear();
 
     const QString staging = stagingPathForJob(job, QStringLiteral("mp4"));
@@ -2735,25 +2703,14 @@ void DownloadManager::startStagedCompletion(const QString &id)
 
     if (work.endsWith(QLatin1String(".mp4"), Qt::CaseInsensitive)
         && QFileInfo(work).size() > 0) {
-        const qint64 limit = effectiveDownloadLimit(job);
-        if (QFileInfo(work).size() > limit) {
+        if (QFileInfo(work).size() > effectiveDownloadLimit(job)) {
             // 失败任务点“重试”或崩溃重启后会再次进入这里；超限 MP4 必须
             // 删除并清空暂存，否则会绕过 maxBytes 被当成成品发布。
-            QFile::remove(work);
-            QFile::remove(work + QStringLiteral(".mvpremux"));
-            job.stagingPath.clear();
-            job.cachePercent = 0;
-            job.bytesReceived = 0;
-            job.bytesTotal = -1;
-            job.committed = false;
-            finishJob(id, job.filePath, false, tr("暂存 MP4 超过单文件下载上限"));
+            discardOversizedStagedMp4(id, work, tr("暂存 MP4 超过单文件下载上限"));
             return;
         }
-        QString published;
-        if (publishStagedFile(id, work, &published))
-            finishJob(id, published, true, tr("下载完成（MP4）"));
-        else
-            finishJob(id, job.filePath, false, tr("无法把缓存文件写入下载目录"));
+        publishAndFinish(id, work, tr("下载完成（MP4）"),
+                         tr("无法把缓存文件写入下载目录"));
         return;
     }
 
@@ -2764,33 +2721,20 @@ void DownloadManager::startStagedCompletion(const QString &id)
                               + workInfo.completeBaseName() + QStringLiteral(".mp4");
     if (QFileInfo(stagedMp4).size() > 0) {
         if (QFileInfo(stagedMp4).size() > effectiveDownloadLimit(job)) {
-            QFile::remove(stagedMp4);
-            QFile::remove(stagedMp4 + QStringLiteral(".mvpremux"));
-            job.stagingPath.clear();
-            job.cachePercent = 0;
-            job.bytesReceived = 0;
-            job.bytesTotal = -1;
-            job.committed = false;
-            finishJob(id, job.filePath, false,
-                      tr("暂存 MP4 超过单文件下载上限"));
+            discardOversizedStagedMp4(id, stagedMp4,
+                                      tr("暂存 MP4 超过单文件下载上限"));
             return;
         }
-        QString published;
-        if (publishStagedFile(id, stagedMp4, &published))
-            finishJob(id, published, true, tr("下载完成（MP4）"));
-        else
-            finishJob(id, job.filePath, false, tr("无法把缓存文件写入下载目录"));
+        publishAndFinish(id, stagedMp4, tr("下载完成（MP4）"),
+                         tr("无法把缓存文件写入下载目录"));
         return;
     }
 
     // 普通直链（音乐/影视）下载到暂存区后不需要转封装，完整即发布。
     if (!job.hls) {
         if (QFileInfo(work).size() > 0) {
-            QString published;
-            if (publishStagedFile(id, work, &published))
-                finishJob(id, published, true, tr("下载完成"));
-            else
-                finishJob(id, job.filePath, false, tr("无法把下载文件写入下载目录"));
+            publishAndFinish(id, work, tr("下载完成"),
+                             tr("无法把下载文件写入下载目录"));
             return;
         }
     } else if (QFileInfo(work).size() > 0) {
@@ -2802,18 +2746,8 @@ void DownloadManager::startStagedCompletion(const QString &id)
     // 发布已经完成、只是状态没落盘：只有本任务记录过最终文件大小，且
     // 磁盘上的文件与它完全一致时才按完成处理。不能只看“非空文件”，
     // 否则暂存目录被外部清理后，用户同名旧文件会被误认为下载成品。
-    const qint64 finalSize = QFileInfo(job.filePath).size();
-    if (job.committed && job.bytesReceived > 0 && finalSize == job.bytesReceived) {
-        if (finalSize > effectiveDownloadLimit(job)) {
-            job.committed = false;
-            job.bytesReceived = 0;
-            job.bytesTotal = -1;
-            finishJob(id, job.filePath, false, tr("最终文件超过单文件下载上限"));
-        } else {
-            finishJob(id, job.filePath, true, tr("下载完成"));
-        }
+    if (recoverCommittedFinalFile(id))
         return;
-    }
 
     // 暂存文件被外部清理，只能重新下载。清掉旧字节/分片，避免从错误的
     // 分片序号继续。
@@ -2898,6 +2832,66 @@ bool DownloadManager::publishStagedFile(const QString &id, const QString &source
     if (publishedPath != nullptr)
         *publishedPath = finalPath;
     return true;
+}
+
+/// @brief 恢复“已提交成品”：只有记录字节数与磁盘完全一致才认完成。
+/// @note 旧版本超限发布留下的成品不能当成成功延续，必须清零重下。
+/// @return true 表示已收尾（完成或判失败），调用方应立即返回。
+bool DownloadManager::recoverCommittedFinalFile(const QString &id)
+{
+    const int index = indexOf(id);
+    if (index < 0)
+        return false;
+    DownloadJob &job = m_jobs[index];
+    const qint64 finalSize = QFileInfo(job.filePath).size();
+    if (!job.committed || job.bytesReceived <= 0 || finalSize != job.bytesReceived)
+        return false;
+    if (finalSize > effectiveDownloadLimit(job)) {
+        job.committed = false;
+        job.bytesReceived = 0;
+        job.bytesTotal = -1;
+        finishJob(id, job.filePath, false, tr("最终文件超过单文件下载上限"));
+    } else {
+        finishJob(id, job.filePath, true, tr("下载完成"));
+    }
+    return true;
+}
+
+/// @brief 发布暂存文件并收尾：成功按 okMessage 记完成，失败按 failMessage 记失败。
+/// @note 零散分布在五处调用点（直链、fMP4、转封装结果），文案由调用方给，
+///       避免每处各写一遍 publish→finishJob。
+bool DownloadManager::publishAndFinish(const QString &id, const QString &sourcePath,
+                                       const QString &okMessage,
+                                       const QString &failMessage)
+{
+    QString published;
+    if (publishStagedFile(id, sourcePath, &published)) {
+        finishJob(id, published, true, okMessage);
+        return true;
+    }
+    const int index = indexOf(id);
+    finishJob(id, index >= 0 ? m_jobs.at(index).filePath : sourcePath, false,
+              failMessage);
+    return false;
+}
+
+/// @brief 删除超限暂存 MP4、清空暂存与进度，并按 message 记失败。
+void DownloadManager::discardOversizedStagedMp4(const QString &id,
+                                                const QString &path,
+                                                const QString &message)
+{
+    const int index = indexOf(id);
+    if (index < 0)
+        return;
+    DownloadJob &job = m_jobs[index];
+    QFile::remove(path);
+    QFile::remove(path + QStringLiteral(".mvpremux"));
+    job.stagingPath.clear();
+    job.cachePercent = 0;
+    job.bytesReceived = 0;
+    job.bytesTotal = -1;
+    job.committed = false;
+    finishJob(id, job.filePath, false, message);
 }
 
 /// @brief 跨盘发布：把暂存文件分块复制到下载目录的临时文件，完成后改名。

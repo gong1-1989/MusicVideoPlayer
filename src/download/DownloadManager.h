@@ -186,12 +186,11 @@ private:
     void fallbackCacheBackedToLegacy(const QString &id, const QString &message);
     /// 用解析前地址还原播放缓存身份，和 HlsCacheBuilder 创建缓存目录时一致。
     MediaItem cacheItemForJob(const DownloadJob &job) const;
-    /// 两轨路径必须位于 media-cache、属于本任务的缓存目录，且文件名是
-    /// `media.video*` / `media.audio*`；避免状态文件被篡改后合成根外文件。
-    bool isValidCacheTrackPath(const DownloadJob &job, const QString &path,
-                               bool video) const;
-    /// 字幕轨路径必须位于本任务 media-cache 目录，且文件名以 `media.subtitle` 开头。
-    bool isValidCacheSubtitlePath(const DownloadJob &job, const QString &path) const;
+    /// 缓存内的轨道/字幕路径必须位于 media-cache、属于本任务的缓存目录，
+    /// 且文件名以 `<正文名><suffix>` 开头；三轨共用一套校验，避免状态文件
+    /// 被篡改后拿根外文件合成。
+    bool isValidCacheArtifactPath(const DownloadJob &job, const QString &path,
+                                  const QString &suffix) const;
     /// 暂存路径必须等于 stagingPathForJob 计算出的本任务路径。
     bool isValidStagingPath(const DownloadJob &job, const QString &path,
                             const QString &suffix) const;
@@ -217,6 +216,15 @@ private:
     /// 复制期间 finishJob 会暂缓收尾，避免大文件拷贝卡住界面。
     bool publishStagedFile(const QString &id, const QString &sourcePath,
                            QString *publishedPath);
+    /// 恢复“已提交成品”：记录字节数与磁盘一致才认完成，超限则清零重下。
+    /// 返回 true 表示本函数已收尾（完成或判失败），调用方应立即返回。
+    bool recoverCommittedFinalFile(const QString &id);
+    /// 发布暂存文件并收尾：成功按 okMessage 记完成，失败按 failMessage 记失败。
+    bool publishAndFinish(const QString &id, const QString &sourcePath,
+                          const QString &okMessage, const QString &failMessage);
+    /// 删除超限暂存 MP4、清空暂存与进度，并按 message 记失败。
+    void discardOversizedStagedMp4(const QString &id, const QString &path,
+                                   const QString &message);
     bool startPublishCopy(const QString &id, const QString &sourcePath,
                           const QString &finalPath);
     void cancelPublishCopy(const QString &id, bool removePartial);
