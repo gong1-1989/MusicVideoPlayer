@@ -12,9 +12,6 @@
 #include <QLoggingCategory>
 #include <QRegularExpression>
 
-#include <algorithm>
-#include <functional>
-
 Q_LOGGING_CATEGORY(lcUpdateCache, "mvp.update.cache")
 
 namespace {
@@ -143,36 +140,6 @@ int removeObsoleteVersions(const QString &currentVersion)
             MVP_LOG_WARNING(lcUpdateCache) << "旧版本目录删除失败" << dir.absoluteFilePath();
     }
     MVP_LOG_INFO(lcUpdateCache) << "清理旧版本更新包完成" << currentVersion << removed;
-    return removed;
-}
-
-int pruneBackups(int keep)
-{
-    if (hasInterruptedUpdate())
-        return 0;
-    QDir backupDir(QDir(updateDir()).filePath(QStringLiteral("backup")));
-    if (!backupDir.exists())
-        return 0;
-
-    QStringList names;
-    const QFileInfoList dirs =
-        backupDir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
-    for (const QFileInfo &dir : dirs)
-        names.append(dir.fileName());
-    if (names.size() <= qMax(0, keep))
-        return 0;
-
-    // 目录名是“版本-YYYYMMDD-HHMMSS”，按字符串倒序即最新在前。
-    std::sort(names.begin(), names.end(), std::greater<QString>());
-    int removed = 0;
-    for (int i = qMax(0, keep); i < names.size(); ++i) {
-        if (QDir(backupDir.filePath(names.at(i))).removeRecursively())
-            ++removed;
-        else
-            MVP_LOG_WARNING(lcUpdateCache) << "旧更新备份删除失败"
-                                            << backupDir.filePath(names.at(i));
-    }
-    MVP_LOG_INFO(lcUpdateCache) << "裁剪更新备份完成" << keep << removed;
     return removed;
 }
 

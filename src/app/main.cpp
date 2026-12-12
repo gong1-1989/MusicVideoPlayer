@@ -93,8 +93,11 @@ bool recoverInterruptedUpdate()
     return true;
 }
 
-/// 启动兜底清理：更新助手成功后会删本次下载包，但会保留一份回退备份，
-/// 这里只扫历史残留——更旧的备份、比当前版本旧的版本目录、残留分片。
+/// 启动兜底清理：只处理“更新组件已经不管了”的残留——比当前版本旧的版本目录、
+/// 上次退出遗留的 *.part / job.txt / recover 助手副本。
+/// @note 回退备份（Data/update/backup）由更新助手独占管理（安装时生成、回退时消费、
+///       安装末尾裁剪到 1 份），主程序只读不写；启动时再去裁剪一遍会和更新组件
+///       抢同一份数据，早期就是因此把刚生成的唯一备份删掉。
 /// 只删比当前版本旧的版本目录，保留当前/更高版本，避免误删已下载待安装的包。
 /// 失败只写警告，不阻塞启动。
 void cleanupUpdateCacheOnStartup()
@@ -108,13 +111,10 @@ void cleanupUpdateCacheOnStartup()
     }
     const QString currentVersion = QCoreApplication::applicationVersion();
     const int versions = UpdateCache::removeObsoleteVersions(currentVersion);
-    // 回退备份必须留最新一份：更新助手安装完只保留 1 份备份给“回退到上一版本”，
-    // 启动清理再按 0 份裁剪会把刚生成的备份删掉，设置页就永远提示没有可回退版本。
-    const int backups = UpdateCache::pruneBackups(1);
     const int stale = UpdateCache::removeStaleFiles();
-    if (versions > 0 || backups > 0 || stale > 0) {
+    if (versions > 0 || stale > 0) {
         MVP_LOG_INFO(lcApp) << "启动清理更新缓存：旧版本目录" << versions
-                << "个，旧备份" << backups << "份，残留文件" << stale
+                << "个，残留文件" << stale
                 << "个，当前占用" << UpdateCache::bytes() << "字节";
     }
 }

@@ -32,10 +32,6 @@ QString latestBackupName();
 /// @brief latestBackupName() 对应的版本号；没有备份返回空串。
 QString latestBackupVersion();
 
-/// @brief 只保留最近 keep 份回退备份，按目录名（版本-时间戳）倒序。
-/// @return 删除的备份目录数。
-int pruneBackups(int keep);
-
 /// @brief 删除残留的 *.part、job.txt 和旧的 recover 助手副本。
 /// @return 删除的文件数。
 int removeStaleFiles();
