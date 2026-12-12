@@ -30,22 +30,24 @@ DwmSetWindowAttributeFn dwmSetWindowAttribute()
     return fn;
 }
 
-/// 让 DWM 按新属性整条重画标题栏：最大化时最小化再还原，普通窗口把宽度撑 1px 再收回
+/// 深浅切换后让 DWM 彻底重算整条标题栏（含“非激活”那一份缓存）。
+/// 以前只把宽度撑 1px 再收回：那只重算“激活态”配色，浅→深切换后再打开对话框，
+/// DWM 仍按浅色的非激活配色画出一条白标题栏。
+/// 现在先 cloak 再 uncloak：DWM 在取消遮蔽时重新读取窗口属性重画整窗；
+/// 再补 SWP_FRAMECHANGED + 强制重画非客户区，最后走一遍失活/激活消息，
+/// 让两种状态的标题栏都按新主题重算。
 void rebuildNonClient(HWND hwnd)
 {
-    if (::IsZoomed(hwnd)) {
-        ::ShowWindow(hwnd, SW_MINIMIZE);
-        ::ShowWindow(hwnd, SW_RESTORE);
-    } else {
-        RECT rc;
-        ::GetWindowRect(hwnd, &rc);
-        const int width = rc.right - rc.left;
-        const int height = rc.bottom - rc.top;
-        ::SetWindowPos(hwnd, nullptr, 0, 0, width + 1, height,
-                       SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-        ::SetWindowPos(hwnd, nullptr, 0, 0, width, height,
-                       SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    if (DwmSetWindowAttributeFn setAttribute = dwmSetWindowAttribute()) {
+        const DWORD on = 1u;
+        const DWORD off = 0u;
+        setAttribute(hwnd, 13 /*DWMWA_CLOAK*/, &on, sizeof(on));
+        setAttribute(hwnd, 13, &off, sizeof(off));
     }
+    ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    ::RedrawWindow(hwnd, nullptr, nullptr,
+                   RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
 }
 
 /// 每个 HWND 挂上去的窗口过程对应的原始过程，用来转发消息
