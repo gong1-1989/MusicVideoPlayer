@@ -1,5 +1,10 @@
 #include "ui/WindowChrome.h"
 
+#include <QColor>
+#include <QCoreApplication>
+#include <QEvent>
+#include <QHash>
+#include <QObject>
 #include <QWidget>
 
 #ifdef Q_OS_WIN
@@ -43,18 +48,103 @@ void rebuildNonClient(HWND hwnd)
     }
 }
 
-} // namespace
-#endif
-
-namespace WindowChrome {
-
-void apply(QWidget *window, bool dark, const QColor &captionColor, const QColor &textColor)
+/// 每个 HWND 挂上去的窗口过程对应的原始过程，用来转发消息
+QHash<quintptr, WNDPROC> &originalProcs()
 {
-#ifdef Q_OS_WIN
-    if (window == nullptr)
-        return;
+    static QHash<quintptr, WNDPROC> map;
+    return map;
+}
 
-    const HWND hwnd = reinterpret_cast<HWND>(window->winId());
+/// 补画激活态标题栏期间的重入保护，避免 WM_NCACTIVATE(TRUE) 再绕回来
+bool &repaintingCaption()
+{
+    static bool flag = false;
+    return flag;
+}
+
+/// 主题色缓存：给 QMessageBox 之类的临时窗口按当前主题上色
+bool &cachedDark()
+{
+    static bool dark = false;
+    return dark;
+}
+
+QColor &cachedCaptionColor()
+{
+    static QColor color;
+    return color;
+}
+
+QColor &cachedTextColor()
+{
+    static QColor color;
+    return color;
+}
+
+void applyDwmAttributes(HWND hwnd, bool dark, const QColor &captionColor, const QColor &textColor);
+
+/// 临时窗口（QMessageBox、没有显式上色的对话框）在显示时补上主题标题栏
+class SecondaryChromeFilter : public QObject
+{
+public:
+    using QObject::QObject;
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() != QEvent::Show)
+            return false;
+        QWidget *widget = qobject_cast<QWidget *>(watched);
+        if (widget == nullptr || !widget->isWindow())
+            return false;
+        const Qt::WindowType type = widget->windowType();
+        if (type == Qt::Popup || type == Qt::ToolTip || type == Qt::SplashScreen
+            || type == Qt::Desktop)
+            return false;
+        if (widget->windowFlags() & Qt::FramelessWindowHint)
+            return false;
+        applyDwmAttributes(reinterpret_cast<HWND>(widget->winId()), cachedDark(),
+                           cachedCaptionColor(), cachedTextColor());
+        return false;
+    }
+};
+
+/// 窗口过程：失活时补画一次激活态标题栏，其它消息原样转发
+LRESULT CALLBACK themedWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    WNDPROC original = originalProcs().value(reinterpret_cast<quintptr>(hwnd), nullptr);
+
+    // 失活时部分 Windows 版本会按系统浅色重画标题栏，DWM 的深色属性拦不住，
+    // 深色主题下打开模态对话框后主窗口标题栏会变成白底黑字。
+    // 这里先让原过程处理（Qt 的激活状态、绘制逻辑照旧），再补发一次
+    // WM_NCACTIVATE(TRUE) 让标题栏按激活态（主题深色）重画。
+    if (msg == WM_NCACTIVATE && wParam == FALSE && original != nullptr && !repaintingCaption()) {
+        const LRESULT result = ::CallWindowProcW(original, hwnd, msg, wParam, lParam);
+        repaintingCaption() = true;
+        ::SendMessageW(hwnd, WM_NCACTIVATE, TRUE, lParam);
+        repaintingCaption() = false;
+        return result;
+    }
+    if (original != nullptr)
+        return ::CallWindowProcW(original, hwnd, msg, wParam, lParam);
+    return ::DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+/// 给窗口挂一次窗口过程，重复调用直接返回
+void hookWindowProc(HWND hwnd)
+{
+    const quintptr key = reinterpret_cast<quintptr>(hwnd);
+    if (originalProcs().contains(key))
+        return;
+    const WNDPROC original = reinterpret_cast<WNDPROC>(
+        ::SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&themedWindowProc)));
+    if (original != nullptr)
+        originalProcs().insert(key, original);
+}
+
+/// 给所有窗口套用 DWM 深色/主题色属性（Win10 只有深色开关，Win11 还能指定颜色）
+void applyDwmAttributes(HWND hwnd, bool dark, const QColor &captionColor, const QColor &textColor)
+{
     if (hwnd == nullptr)
         return;
 
@@ -87,6 +177,38 @@ void apply(QWidget *window, bool dark, const QColor &captionColor, const QColor 
     if (textColor.isValid()) {
         const COLORREF text = RGB(textColor.red(), textColor.green(), textColor.blue());
         setAttribute(hwnd, 36, &text, sizeof(text));
+    }
+
+    hookWindowProc(hwnd);
+}
+
+} // namespace
+#endif
+
+namespace WindowChrome {
+
+void apply(QWidget *window, bool dark, const QColor &captionColor, const QColor &textColor)
+{
+#ifdef Q_OS_WIN
+    if (window == nullptr)
+        return;
+
+    const HWND hwnd = reinterpret_cast<HWND>(window->winId());
+    if (hwnd == nullptr)
+        return;
+
+    cachedDark() = dark;
+    cachedCaptionColor() = captionColor;
+    cachedTextColor() = textColor;
+
+    applyDwmAttributes(hwnd, dark, captionColor, textColor);
+
+    // QMessageBox 这类临时窗口没有显式调用 apply，显示时按当前主题补一次
+    static bool filterInstalled = false;
+    if (!filterInstalled && QCoreApplication::instance() != nullptr) {
+        filterInstalled = true;
+        QCoreApplication::instance()->installEventFilter(new SecondaryChromeFilter(
+            QCoreApplication::instance()));
     }
 
     // Win10 19045 实测：只发 SWP_FRAMECHANGED、只 RedrawWindow 都压不住已缓存的标题栏，
