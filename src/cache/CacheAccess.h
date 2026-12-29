@@ -31,11 +31,14 @@ int ignoredDirectoryCount();
 bool setPinned(const QString &cachePath, bool pinned);
 /// 计算可安全删除的重复影视缓存副本（只规划，不删除）。
 QVector<QString> duplicatePathsToRemove();
-/// 按正文路径同步删一条缓存；被播放占用或路径不受管理时返回 false，
-/// 调用方应改走 CacheIoService 的后台重试。
+/// 按正文路径同步删一条缓存；被播放占用、正在缓存写入或路径不受管理时返回
+/// false，调用方应改走 CacheIoService 的后台重试。
 /// @param force 用户在缓存中心明确点“删除选中”时为 true，忽略置顶标记；
 ///        其余自动清理传 false。
 bool removePathNow(const QString &cachePath, bool force = false);
+/// 该正文是否正被播放器读取，或正被后台 HLS 构建器（播放/下载）写入。
+/// 界面只用来区分“暂时删不掉”和“真的删失败”，删除本身仍由缓存层判断。
+bool isPathBusy(const QString &cachePath);
 /// 条目已完成的缓存正文路径；没有完整缓存时返回空。
 QString completeFileForItem(const MediaItem &item, const QUrl &preResolutionUrl = QUrl());
 /// 条目有部分数据但未完成时的缓存正文路径；已完成或没有数据时返回空。

@@ -200,14 +200,14 @@ bool HlsCacheCoordinator::startRequest(const Request &request)
         request.options.retainCompletedTrackFiles);
     attachBuilder(request);
     const bool started = m_builder->start(request.item, request.sourceUrl);
-    // 播放类任务启动成功后登记构建中的缓存目录：HLS 播放时播放器读的是代理流，
-    // media-cache 正文还在逐片写、合并前没有正文文件，MediaCache 的
-    // activePlaybackPath 是空的。不登记的话，缓存中心删除、删播放列表条目、
-    // 下载完成清理都能把正在写的分片目录整目录删掉。
+    // 构建器一旦启动就在往条目缓存目录里写字（播放任务逐片写分片，下载任务
+    // 写轨道与合成正文），而删除入口只能看到“正在播放”的活动正文：HLS 播放
+    // 读的是代理流、下载任务更是没有播放器，两者都不登记的话，缓存中心删除、
+    // 删播放列表条目、下载完成清理都能把正在写的目录整目录删掉。
     // 必须再确认这次请求仍是活动请求：start() 可能同步发 failed（例如身份
     // 写入失败），那时 finishActive() 已经把 m_active 清掉；此时再登记就会
     // 留下一条永远无人撤销的保护，目录之后再也删不掉。
-    if (started && request.playback && m_active && m_active->serial == request.serial)
+    if (started && m_active && m_active->serial == request.serial)
         markActiveBuildPath(MediaCache::filePathForItem(request.item));
     return started;
 }
@@ -341,6 +341,9 @@ void HlsCacheCoordinator::preemptActiveForPlayback()
     Request interrupted = *m_active;
     detachBuilder();
     m_active.reset();
+    // 被让路的下载已经停止写盘，必须同步撤销“正在写”的登记，否则它会一直
+    // 被当成写入中，排队期间用户删这条缓存会被无理由拒绝。
+    markActiveBuildPath(QString());
     m_builder->stopForExit();
     removePending(interrupted.id);
     m_pending.prepend(interrupted);

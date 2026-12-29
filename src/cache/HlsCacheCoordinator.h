@@ -122,9 +122,10 @@ private:
     void rejectActive(const QString &message);
     void preemptActiveForPlayback();
     void removePending(const QString &requestId);
-    /// 把“构建器正在写的缓存目录”登记给 MediaCache，播放类任务启动时调用；
-    /// 结束/取消/拒绝时传空清除。HLS 播放阶段没有正文文件，播放侧的
-    /// activePlaybackPath 覆盖不到这里，删除入口需要这份独立登记。
+    /// 把“构建器正在写的缓存目录”登记给 MediaCache：播放与下载任务启动时都
+    /// 要登记，结束/取消/拒绝时传空清除。HLS 播放阶段没有正文文件、下载任务
+    /// 完全没有播放器，播放侧的 activePlaybackPath 覆盖不到这里，删除入口
+    /// 需要这份独立登记。
     void markActiveBuildPath(const QString &buildPath);
 
     HlsCacheBuilder *m_builder = nullptr;

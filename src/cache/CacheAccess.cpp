@@ -37,6 +37,11 @@ bool removePathNow(const QString &cachePath, bool force)
     return MediaCache::removeCachePath(cachePath, force);
 }
 
+bool isPathBusy(const QString &cachePath)
+{
+    return MediaCache::isActivePlaybackPath(cachePath);
+}
+
 QString completeFileForItem(const MediaItem &item, const QUrl &preResolutionUrl)
 {
     return MediaCache::completeFileForItem(item, preResolutionUrl);

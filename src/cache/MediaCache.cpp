@@ -1152,7 +1152,7 @@ bool removeForItem(const MediaItem &item, bool force)
         return true;
     }
     if (isActivePlaybackPath(path)) {
-        MVP_LOG_INFO(lcMediaCache) << "缓存正在播放，延后删除" << path;
+        MVP_LOG_INFO(lcMediaCache) << "缓存正在播放或写入，延后删除" << path;
         return false;
     }
     MVP_LOG_INFO(lcMediaCache) << "开始删除条目缓存"
@@ -1250,7 +1250,7 @@ bool removeCachePath(const QString &cachePath, bool force)
         return true;
     }
     if (isActivePlaybackPath(path)) {
-        MVP_LOG_INFO(lcMediaCache) << "缓存正在播放，延后删除" << path;
+        MVP_LOG_INFO(lcMediaCache) << "缓存正在播放或写入，延后删除" << path;
         return false;
     }
 

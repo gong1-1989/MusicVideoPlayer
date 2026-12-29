@@ -3539,10 +3539,16 @@ void IntegrationTest::hlsCacheCoordinatorPlaybackPreemptsDownload()
                                         downloadItem.url, {}));
     QTRY_COMPARE_WITH_TIMEOUT(downloadStarts, 1, 2000);
     QVERIFY(coordinator.isActive(QStringLiteral("dl-preempt")));
+    // 下载任务同样在往条目缓存目录里写字（轨道 + 合成正文），且没有播放器
+    // 提供 activePlaybackPath，必须自己登记：否则这里删列表条目就能把
+    // 正在写的目录整目录删掉。
+    QVERIFY(MediaCache::isActivePlaybackPath(MediaCache::filePathForItem(downloadItem)));
 
     // 播放请求抢占：活动下载先让路，随后播放任务启动。
     QVERIFY(coordinator.requestPlayback(playbackItem, playbackItem.url));
     QVERIFY(!coordinator.isActive(QStringLiteral("dl-preempt")));
+    // 被让路的下载请求结束，登记同步撤销，不能把下载条目的缓存锁住。
+    QVERIFY(!MediaCache::isActivePlaybackPath(MediaCache::filePathForItem(downloadItem)));
     QCOMPARE(coordinator.isActive(HlsCacheCoordinator::playbackRequestId()), false);
     QTRY_COMPARE_WITH_TIMEOUT(playbackStarts, 1, 2000);
     QVERIFY(coordinator.isActive(HlsCacheCoordinator::playbackRequestId()));

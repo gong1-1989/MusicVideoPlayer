@@ -97,7 +97,7 @@ CacheCenterWidget::CacheCenterWidget(DownloadController *downloads, QWidget *par
     layout->addLayout(buttons);
 
     auto *hint = new QLabel(
-        tr("支持 Ctrl/Shift 多选。正在播放的缓存会拒绝删除；标记为“保留”的条目在清理时优先保留。"
+        tr("支持 Ctrl/Shift 多选。正在播放或正在缓存写入的条目会拒绝删除；标记为“保留”的条目在清理时优先保留。"
            "只有完整缓存可以转为下载。右键条目可校验、打开目录或删除。"),
         this);
     hint->setWordWrap(true);
@@ -515,10 +515,13 @@ void CacheCenterWidget::removeSelected()
     QStringList failed;
     for (int i = 0; i < paths.size(); ++i) {
         // 用户在缓存中心手动删选中条目：这是明确意图，忽略“保留”标记；
-        // 正在播放的条目仍由缓存层拒绝，不会被这里删掉。
+        // 正在播放或正被缓存的条目仍由缓存层拒绝，不会被这里删掉。
         if (CacheAccess::removePathNow(paths.at(i), true)) {
             ++removed;
-        } else if (i < m_entries.size() && m_entries.at(rows.at(i)).active) {
+        } else if ((i < m_entries.size() && m_entries.at(rows.at(i)).active)
+                   || CacheAccess::isPathBusy(paths.at(i))) {
+            // 播放中的拒绝和“构建器正在写”的拒绝对用户是同一件事，合并计数，
+            // 否则正在下载的那条会被报成“删除失败”，看着像程序出错。
             ++activeFailed;
         } else {
             failed.append(names.at(i));
@@ -527,7 +530,7 @@ void CacheCenterWidget::removeSelected()
     refresh();
     QString message = tr("已删除 %1 个").arg(removed);
     if (activeFailed > 0)
-        message += tr("；%1 个正在播放，未删除").arg(activeFailed);
+        message += tr("；%1 个正在播放或缓存写入中，未删除").arg(activeFailed);
     if (!failed.isEmpty())
         message += tr("；%1 个删除失败：%2")
                        .arg(failed.size())
