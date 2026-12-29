@@ -204,7 +204,10 @@ bool HlsCacheCoordinator::startRequest(const Request &request)
     // media-cache 正文还在逐片写、合并前没有正文文件，MediaCache 的
     // activePlaybackPath 是空的。不登记的话，缓存中心删除、删播放列表条目、
     // 下载完成清理都能把正在写的分片目录整目录删掉。
-    if (started && request.playback)
+    // 必须再确认这次请求仍是活动请求：start() 可能同步发 failed（例如身份
+    // 写入失败），那时 finishActive() 已经把 m_active 清掉；此时再登记就会
+    // 留下一条永远无人撤销的保护，目录之后再也删不掉。
+    if (started && request.playback && m_active && m_active->serial == request.serial)
         markActiveBuildPath(MediaCache::filePathForItem(request.item));
     return started;
 }

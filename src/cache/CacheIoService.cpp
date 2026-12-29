@@ -60,7 +60,20 @@ void CacheIoWorker::removeCaches(const QString &requestId, const QString &manage
     const int total = draining ? 1 : qMax(1, attempts);
     bool pathOk = managedPath.isEmpty();
     bool mediaOk = !item.isValid();
-    bool lyricsOk = !(withLyrics && item.isValid());
+    // 自动清理命中“保留”条目时，MediaCache 会保留正文并返回成功；此时
+    // 不能再把同一条目的歌词缓存删掉，否则用户保留的条目下次播放还要重新抓词。
+    const bool keptByPin = !force
+                           && ((!managedPath.isEmpty() && MediaCache::isPinned(managedPath))
+                               || (item.isValid()
+                                   && MediaCache::isPinned(
+                                       MediaCache::filePathForItem(item))));
+    if (keptByPin && pathOk && mediaOk) {
+        MVP_LOG_INFO(lcCacheIo) << "条目已标记保留，跳过自动清理（含歌词缓存）"
+                                << item.displayName();
+        emit removalFinished(requestId, true, QString());
+        return;
+    }
+    bool lyricsOk = !(withLyrics && item.isValid()) || keptByPin;
 
     for (int attempt = 0; attempt < total; ++attempt) {
         if (attempt > 0 && intervalMs > 0)
