@@ -522,9 +522,13 @@ void UpdateSettingsWidget::refreshCacheInfo()
     const qint64 packageBytes = UpdateCache::packageBytes();
     const qint64 backupBytes = UpdateCache::backupBytes();
     // 两行分开显示，避免把“可清理的下载残留”和“回退备份”混成一个数字，
-    // 用户看到几百 MB 时无法判断清理会删掉什么。
-    m_cacheInfo->setText(tr("下载包与残留：%1\n回退备份：%2（保留用于回退）")
-                             .arg(formatBytes(packageBytes), formatBytes(backupBytes)));
+    // 用户看到几百 MB 时无法判断清理会删掉什么。没有备份时直接写“无”，
+    // 免得“0 B（保留用于回退）”被读成“有一份空备份”。
+    m_cacheInfo->setText(tr("下载包与残留：%1\n回退备份：%2")
+                             .arg(formatBytes(packageBytes),
+                                  backupBytes > 0
+                                      ? tr("%1（保留用于回退）").arg(formatBytes(backupBytes))
+                                      : tr("无")));
     if (!m_rollbackButton)
         return;
     const QString backupVersion = UpdateCache::latestBackupVersion();
@@ -629,6 +633,14 @@ void UpdateSettingsWidget::clearUpdateCache()
     const qint64 occupied = UpdateCache::packageBytes();
     if (occupied <= 0) {
         refreshCacheInfo();
+        // 没有下载包时给一句明确回执：否则用户点「清理更新缓存」看着毫无反应，
+        // 会以为按钮坏了，也不知道剩下的空间是回退备份占的。
+        QMessageBox::information(
+            this, tr("没有可清理的下载包"),
+            UpdateCache::backupBytes() > 0
+                ? tr("当前只有回退备份占用空间，它不在「清理更新缓存」的范围内；"
+                     "需要释放请用「删除回退备份」。")
+                : tr("当前没有已下载的更新包或残留文件需要清理。"));
         return;
     }
 
