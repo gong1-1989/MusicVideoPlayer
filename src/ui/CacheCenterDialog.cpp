@@ -514,7 +514,9 @@ void CacheCenterWidget::removeSelected()
     int activeFailed = 0;
     QStringList failed;
     for (int i = 0; i < paths.size(); ++i) {
-        if (CacheAccess::removePathNow(paths.at(i))) {
+        // 用户在缓存中心手动删选中条目：这是明确意图，忽略“保留”标记；
+        // 正在播放的条目仍由缓存层拒绝，不会被这里删掉。
+        if (CacheAccess::removePathNow(paths.at(i), true)) {
             ++removed;
         } else if (i < m_entries.size() && m_entries.at(rows.at(i)).active) {
             ++activeFailed;

@@ -44,6 +44,23 @@ bool isOlderVersion(const QString &name, const QString &currentVersion)
     return false;
 }
 
+QString backupDirPath()
+{
+    return QDir(updateDir()).filePath(QStringLiteral("backup"));
+}
+
+/// 递归统计单个目录的占用；目录不存在返回 0。
+qint64 directoryBytes(const QString &dirPath)
+{
+    QDirIterator it(dirPath, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+    qint64 total = 0;
+    while (it.hasNext()) {
+        it.next();
+        total += it.fileInfo().size();
+    }
+    return total;
+}
+
 } // namespace
 
 namespace UpdateCache {
@@ -65,34 +82,52 @@ qint64 bytes()
     return total;
 }
 
+qint64 packageBytes()
+{
+    const QDir root(updateDir());
+    if (!root.exists())
+        return 0;
+    // 只扣掉回退备份；下载包、旧版本目录、job/日志、.part 都算“可清理的下载残留”。
+    const qint64 total = qMax<qint64>(0, bytes() - backupBytes());
+    MVP_LOG_DEBUG(lcUpdateCache) << "更新下载包与残留占用" << total;
+    return total;
+}
+
+qint64 backupBytes()
+{
+    const QString dir = backupDirPath();
+    if (!QFileInfo::exists(dir))
+        return 0;
+    return directoryBytes(dir);
+}
+
 bool hasInterruptedUpdate()
 {
     return QFileInfo::exists(QDir(updateDir()).filePath(QStringLiteral("inprogress.txt")));
 }
 
-qint64 clearAll()
+qint64 clearPackages()
 {
     if (hasInterruptedUpdate()) {
         // 半安装状态下 backup/ 与 job.txt 是回滚依据，不能当普通缓存清掉。
-        MVP_LOG_WARNING(lcUpdateCache) << "检测到未完成更新，拒绝清空更新缓存";
+        MVP_LOG_WARNING(lcUpdateCache) << "检测到未完成更新，拒绝清理下载包";
         return 0;
     }
-    const qint64 before = bytes();
-    MVP_LOG_INFO(lcUpdateCache) << "开始清空更新缓存" << before;
     QDir root(updateDir());
     if (!root.exists())
         return 0;
+    const qint64 before = packageBytes();
+    MVP_LOG_INFO(lcUpdateCache) << "开始清理更新下载包与残留" << before;
 
     const QFileInfoList entries = root.entryInfoList(
         QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden);
     for (const QFileInfo &entry : entries) {
         const QString name = entry.fileName();
         if (entry.isDir()) {
-            // 版本包目录与回退备份都可以整体删除；更新助手临时副本不在这里，
-            // 但即便同目录也保留，避免删掉正在运行/待恢复的助手。
-            if (name == QLatin1String("backup") || isVersionName(name)) {
+            // 只删版本包目录；backup/ 归更新助手管，这里一律跳过。
+            if (name != QLatin1String("backup") && isVersionName(name)) {
                 if (!QDir(entry.absoluteFilePath()).removeRecursively())
-                    MVP_LOG_WARNING(lcUpdateCache) << "更新缓存目录删除失败"
+                    MVP_LOG_WARNING(lcUpdateCache) << "更新包目录删除失败"
                                                     << entry.absoluteFilePath();
             }
             continue;
@@ -114,9 +149,27 @@ qint64 clearAll()
             MVP_LOG_WARNING(lcUpdateCache) << "未完成更新包删除失败" << part;
     }
 
-    const qint64 freed = qMax<qint64>(0, before - bytes());
-    MVP_LOG_INFO(lcUpdateCache) << "更新缓存清空完成" << freed;
+    const qint64 freed = qMax<qint64>(0, before - packageBytes());
+    MVP_LOG_INFO(lcUpdateCache) << "更新下载包清理完成" << freed;
     return freed;
+}
+
+qint64 removeBackups()
+{
+    if (hasInterruptedUpdate()) {
+        MVP_LOG_WARNING(lcUpdateCache) << "检测到未完成更新，拒绝删除回退备份";
+        return 0;
+    }
+    const QString dir = backupDirPath();
+    if (!QFileInfo::exists(dir))
+        return 0;
+    const qint64 before = directoryBytes(dir);
+    if (!QDir(dir).removeRecursively()) {
+        MVP_LOG_WARNING(lcUpdateCache) << "回退备份删除失败" << dir;
+        return 0;
+    }
+    MVP_LOG_INFO(lcUpdateCache) << "回退备份删除完成" << before;
+    return before;
 }
 
 int removeObsoleteVersions(const QString &currentVersion)

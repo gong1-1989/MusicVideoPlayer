@@ -88,6 +88,10 @@ QString identityTitle(const QString &identity)
 /// 删除成功后再次读取会走到已消失的文件。这里在删除入口直接拒绝。
 QMutex g_activePlaybackMutex;
 QString g_activePlaybackPath;
+/// 后台 HLS 构建器正在写入的缓存正文。HLS 播放时播放器读的是代理流，
+/// media-cache 正文由构建器逐片写成、合并前没有正文文件；播放侧的
+/// activePlaybackPath 对这类目录是空的，必须单独登记。
+QString g_activeCacheBuildPath;
 
 /// @brief 从 URL 路径、查询串文件名或 Content-Type 推断安全扩展名。
 /// @param url 媒体地址。
@@ -1038,6 +1042,13 @@ QVector<QString> duplicateCachePathsToRemove()
         for (int row : rows) {
             const Entry &candidate = entries.at(row);
             const Entry &current = entries.at(keep);
+            // 用户标记“保留”的副本优先留下：合并重复属于自动清理，
+            // 不能把用户明确保留的那份当多余副本删掉。
+            if (candidate.pinned != current.pinned) {
+                if (candidate.pinned)
+                    keep = row;
+                continue;
+            }
             if (candidate.complete != current.complete) {
                 if (candidate.complete)
                     keep = row;
@@ -1052,8 +1063,10 @@ QVector<QString> duplicateCachePathsToRemove()
                 keep = row;
         }
         for (int row : rows) {
-            if (row != keep)
-                removePaths.append(entries.at(row).bodyPath);
+            // 其余被标记保留的副本也不参与自动合并，留给用户自己在缓存中心处理。
+            if (row == keep || entries.at(row).pinned)
+                continue;
+            removePaths.append(entries.at(row).bodyPath);
         }
     }
     return removePaths;
@@ -1069,8 +1082,44 @@ void setActivePlaybackPath(const QString &cachePath)
     g_activePlaybackPath = cleaned;
 }
 
-/// @brief 判断候选路径是否正被当前播放器读取。
-/// @return 正文相同、候选目录包含正文，或影视条目同一缓存目录下返回 true。
+/// @brief 标记后台 HLS 构建器正在写入的缓存正文；传空路径清除。
+void setActiveCacheBuildPath(const QString &cachePath)
+{
+    const QString cleaned = cachePath.trimmed().isEmpty()
+                                ? QString()
+                                : QDir::cleanPath(QFileInfo(cachePath).absoluteFilePath());
+    QMutexLocker locker(&g_activePlaybackMutex);
+    g_activeCacheBuildPath = cleaned;
+}
+
+namespace {
+
+/// 候选路径是否覆盖了某个活动登记路径（同一正文、包含正文，或影视同目录）。
+bool activePathCovers(const QString &candidate, const QString &active)
+{
+    if (candidate.isEmpty() || active.isEmpty())
+        return false;
+    if (sameCachePath(candidate, active))
+        return true;
+    // 候选是影视条目目录、正文在目录内：删除整个目录同样会带走正在读的文件。
+    if (isBelowCacheRoot(active, candidate))
+        return true;
+    // 正文无后缀但轨道旁车是 media.ts/.mp4；同一条目目录内要一起保护。
+    // 音乐正文直接位于缓存根，父目录相同不代表同一条目，不能用这个条件。
+    const QString root = QDir::cleanPath(rootDir());
+    const QString candidateDir = QFileInfo(candidate).absolutePath();
+    if (!sameCachePath(candidateDir, root)) {
+        const QString activeDir = QFileInfo(active).absolutePath();
+        if (sameCachePath(activeDir, candidateDir))
+            return true;
+    }
+    return false;
+}
+
+} // namespace
+
+/// @brief 判断候选路径是否正被当前播放器读取，或正被后台 HLS 构建器写入。
+/// @return 命中任一活动登记返回 true。
 /// @note 音乐条目都直接位于缓存根，不能按父目录判断，否则会保护整片音乐缓存；
 ///       只有影视条目各自的子目录才允许按父目录整体保护。
 bool isActivePlaybackPath(const QString &cachePath)
@@ -1080,36 +1129,28 @@ bool isActivePlaybackPath(const QString &cachePath)
     const QString candidate = QDir::cleanPath(QFileInfo(cachePath).absoluteFilePath());
 
     QMutexLocker locker(&g_activePlaybackMutex);
-    if (g_activePlaybackPath.isEmpty())
-        return false;
-    if (sameCachePath(candidate, g_activePlaybackPath))
-        return true;
-    // 候选是影视条目目录、正文在目录内：删除整个目录同样会带走正在读的文件。
-    if (isBelowCacheRoot(g_activePlaybackPath, candidate))
-        return true;
-    // 正文无后缀但轨道旁车是 media.ts/.mp4；同一条目目录内要一起保护。
-    // 音乐正文直接位于缓存根，父目录相同不代表同一条目，不能用这个条件。
-    const QString root = QDir::cleanPath(rootDir());
-    const QString candidateDir = QFileInfo(candidate).absolutePath();
-    if (!sameCachePath(candidateDir, root)) {
-        const QString activeDir = QFileInfo(g_activePlaybackPath).absolutePath();
-        if (sameCachePath(activeDir, candidateDir))
-            return true;
-    }
-    return false;
+    return activePathCovers(candidate, g_activePlaybackPath)
+           || activePathCovers(candidate, g_activeCacheBuildPath);
 }
 
 /// @brief 删除单个条目的缓存，并清理旧版 `<hash>/` 布局。
 /// @param item 媒体条目。
-/// @return 全部删除成功返回 true；正文被占用或路径越界返回 false。
+/// @param force 用户明确要求删除时为 true，忽略置顶标记。
+/// @return 全部删除成功（或被置顶保留）返回 true；正文被占用或路径越界返回 false。
 /// @note 只允许操作 media-cache 下的路径；先删正文、后删 JSON，正文没删掉时保留 JSON
 ///       以便下次重试仍能定位同一文件。
-bool removeForItem(const MediaItem &item)
+bool removeForItem(const MediaItem &item, bool force)
 {
     const QString cacheRoot = QDir::cleanPath(rootDir());
     const QString path = QDir::cleanPath(removalPathForItem(item));
     const QString meta = QDir::cleanPath(metaPathForFile(path));
     bool ok = true;
+    if (!force && isPinned(path)) {
+        // 自动清理（下载完成、删列表条目、合并重复）必须尊重“保留”。
+        // 返回 true 表示这条不需要再重试，避免后台任务每 10 秒空转一次。
+        MVP_LOG_INFO(lcMediaCache) << "条目已标记保留，跳过自动清理" << path;
+        return true;
+    }
     if (isActivePlaybackPath(path)) {
         MVP_LOG_INFO(lcMediaCache) << "缓存正在播放，延后删除" << path;
         return false;
@@ -1192,8 +1233,9 @@ bool isManagedCachePath(const QString &cachePath)
 
 /// @brief 按已知缓存路径删除正文、旁车 JSON 和空条目目录。
 /// @param cachePath 正文路径。
-/// @return 删除成功返回 true；路径在缓存根之外或正文仍被占用返回 false。
-bool removeCachePath(const QString &cachePath)
+/// @param force 用户明确要求删除时为 true，忽略置顶标记。
+/// @return 删除成功（或被置顶保留）返回 true；路径在缓存根之外或正文仍被占用返回 false。
+bool removeCachePath(const QString &cachePath, bool force)
 {
     if (!isManagedCachePath(cachePath))
         return false;
@@ -1203,6 +1245,10 @@ bool removeCachePath(const QString &cachePath)
 
     const QString meta = QDir::cleanPath(metaPathForFile(path));
     bool ok = true;
+    if (!force && isPinned(path)) {
+        MVP_LOG_INFO(lcMediaCache) << "缓存已标记保留，跳过自动清理" << path;
+        return true;
+    }
     if (isActivePlaybackPath(path)) {
         MVP_LOG_INFO(lcMediaCache) << "缓存正在播放，延后删除" << path;
         return false;

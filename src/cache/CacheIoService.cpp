@@ -54,7 +54,7 @@ void CacheIoWorker::beginDrain()
 ///       进程退出时 beginDrain() 会把重试链收成一轮，保证关窗不被间隔拖住。
 void CacheIoWorker::removeCaches(const QString &requestId, const QString &managedPath,
                                  const MediaItem &item, bool withLyrics,
-                                 int attempts, int intervalMs)
+                                 int attempts, int intervalMs, bool force)
 {
     const bool draining = m_draining.load(std::memory_order_relaxed);
     const int total = draining ? 1 : qMax(1, attempts);
@@ -66,9 +66,9 @@ void CacheIoWorker::removeCaches(const QString &requestId, const QString &manage
         if (attempt > 0 && intervalMs > 0)
             QThread::msleep(static_cast<unsigned long>(intervalMs));
         if (!pathOk)
-            pathOk = MediaCache::removeCachePath(managedPath);
+            pathOk = MediaCache::removeCachePath(managedPath, force);
         if (!mediaOk)
-            mediaOk = MediaCache::removeForItem(item);
+            mediaOk = MediaCache::removeForItem(item, force);
         if (!lyricsOk)
             lyricsOk = LyricsCache::removeForItem(item);
         if (pathOk && mediaOk && lyricsOk)
@@ -98,7 +98,7 @@ void CacheIoWorker::removeCaches(const QString &requestId, const QString &manage
 /// @brief 在后台线程删除一组缓存正文路径（合并重复副本）。
 /// @note 每条路径只删一次成功的就不再重试；仍有剩余时整体再等一个间隔重试。
 void CacheIoWorker::removePaths(const QString &requestId, const QStringList &paths,
-                                int attempts, int intervalMs)
+                                int attempts, int intervalMs, bool force)
 {
     QStringList pending = paths;
     const int total = m_draining.load(std::memory_order_relaxed) ? 1 : qMax(1, attempts);
@@ -107,7 +107,7 @@ void CacheIoWorker::removePaths(const QString &requestId, const QStringList &pat
             QThread::msleep(static_cast<unsigned long>(intervalMs));
         QStringList still;
         for (const QString &path : std::as_const(pending)) {
-            if (!MediaCache::removeCachePath(path))
+            if (!MediaCache::removeCachePath(path, force))
                 still.append(path);
         }
         pending = still;
@@ -193,29 +193,31 @@ void CacheIoService::scanTree(const QString &root)
 
 void CacheIoService::removeCaches(const QString &requestId, const QString &managedPath,
                                   const MediaItem &item, bool withLyrics, int attempts,
-                                  int intervalMs)
+                                  int intervalMs, bool force)
 {
     if (m_worker == nullptr)
         return;
     CacheIoWorker *worker = m_worker;
     QMetaObject::invokeMethod(m_worker,
                               [worker, requestId, managedPath, item, withLyrics, attempts,
-                               intervalMs] {
+                               intervalMs, force] {
                                   worker->removeCaches(requestId, managedPath, item,
-                                                       withLyrics, attempts, intervalMs);
+                                                       withLyrics, attempts, intervalMs,
+                                                       force);
                               },
                               Qt::QueuedConnection);
 }
 
 void CacheIoService::removePaths(const QString &requestId, const QStringList &paths,
-                                 int attempts, int intervalMs)
+                                 int attempts, int intervalMs, bool force)
 {
     if (m_worker == nullptr || paths.isEmpty())
         return;
     CacheIoWorker *worker = m_worker;
     QMetaObject::invokeMethod(m_worker,
-                              [worker, requestId, paths, attempts, intervalMs] {
-                                  worker->removePaths(requestId, paths, attempts, intervalMs);
+                              [worker, requestId, paths, attempts, intervalMs, force] {
+                                  worker->removePaths(requestId, paths, attempts, intervalMs,
+                                                      force);
                               },
                               Qt::QueuedConnection);
 }

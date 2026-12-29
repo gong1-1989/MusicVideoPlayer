@@ -122,6 +122,10 @@ private:
     void rejectActive(const QString &message);
     void preemptActiveForPlayback();
     void removePending(const QString &requestId);
+    /// 把“构建器正在写的缓存目录”登记给 MediaCache，播放类任务启动时调用；
+    /// 结束/取消/拒绝时传空清除。HLS 播放阶段没有正文文件，播放侧的
+    /// activePlaybackPath 覆盖不到这里，删除入口需要这份独立登记。
+    void markActiveBuildPath(const QString &buildPath);
 
     HlsCacheBuilder *m_builder = nullptr;
     std::optional<Request> m_active;
@@ -129,6 +133,8 @@ private:
     quint64 m_nextSerial = 0;
     bool m_startScheduled = false;
     bool m_shuttingDown = false;
+    /// 已登记的构建中缓存目录，用于在任务切换时只清除自己登记的那一份。
+    QString m_registeredBuildPath;
 };
 
 #endif // HLSCACHECOORDINATOR_H

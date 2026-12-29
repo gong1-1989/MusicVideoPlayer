@@ -124,6 +124,7 @@ void HlsCacheCoordinator::cancelRequest(const QString &requestId)
     detachBuilder();
     const MediaItem cancelledItem = m_active->item;
     m_active.reset();
+    markActiveBuildPath(QString());
     // 暂停/切换/退出都只保留轨道续传现场，不删除 media-cache 分片。
     m_builder->stopForExit();
     emit requestCancelled(requestId, cancelledItem);
@@ -144,6 +145,7 @@ void HlsCacheCoordinator::shutdown()
         return;
     detachBuilder();
     m_active.reset();
+    markActiveBuildPath(QString());
     m_builder->stopForExit();
 }
 
@@ -197,7 +199,25 @@ bool HlsCacheCoordinator::startRequest(const Request &request)
     m_builder->setRetainCompletedTrackFiles(
         request.options.retainCompletedTrackFiles);
     attachBuilder(request);
-    return m_builder->start(request.item, request.sourceUrl);
+    const bool started = m_builder->start(request.item, request.sourceUrl);
+    // 播放类任务启动成功后登记构建中的缓存目录：HLS 播放时播放器读的是代理流，
+    // media-cache 正文还在逐片写、合并前没有正文文件，MediaCache 的
+    // activePlaybackPath 是空的。不登记的话，缓存中心删除、删播放列表条目、
+    // 下载完成清理都能把正在写的分片目录整目录删掉。
+    if (started && request.playback)
+        markActiveBuildPath(MediaCache::filePathForItem(request.item));
+    return started;
+}
+
+/// @brief 向 MediaCache 登记/清除“构建器正在写”的缓存目录。
+/// @param buildPath 空串表示清除；只清除本协调器自己登记的那一份，
+///        避免把别的任务（例如下载缓存）的登记误清掉。
+void HlsCacheCoordinator::markActiveBuildPath(const QString &buildPath)
+{
+    if (m_registeredBuildPath == buildPath)
+        return;
+    m_registeredBuildPath = buildPath;
+    MediaCache::setActiveCacheBuildPath(buildPath);
 }
 
 void HlsCacheCoordinator::attachBuilder(const Request &request)
@@ -285,6 +305,7 @@ void HlsCacheCoordinator::finishActive()
         return;
     detachBuilder();
     m_active.reset();
+    markActiveBuildPath(QString());
     // completed/tracksReady/failed 都已经停掉网络任务；这里只清会话字段，
     // 保留轨道文件供播放代理和下载合成继续读取。
     m_builder->stopForExit();
@@ -300,6 +321,7 @@ void HlsCacheCoordinator::rejectActive(const QString &message)
     const MediaItem item = m_active->item;
     detachBuilder();
     m_active.reset();
+    markActiveBuildPath(QString());
     m_builder->stopForExit();
     MVP_LOG_WARNING(lcHlsCoordinator) << "HLS 缓存任务被拒绝" << requestId
                                         << item.displayName() << message;

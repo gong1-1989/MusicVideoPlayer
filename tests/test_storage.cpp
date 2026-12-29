@@ -1180,17 +1180,37 @@ void StorageTest::mediaCacheCenterIndexesAndPins()
     QVERIFY(!videoEntry->complete);
     QVERIFY(videoEntry->metadataMissing);
 
-    // 播放中的正文必须拒绝删除，且保留标记不能因此被顺手清掉。
+    // 保留标记优先于占用检查：自动清理命中保留条目直接按“已保留”处理，
+    // 文件、标记都不能动，也不需要调用方重试。
     MediaCache::setActivePlaybackPath(musicPath);
-    QVERIFY(!MediaCache::removeCachePath(musicPath));
+    QVERIFY(MediaCache::removeCachePath(musicPath));
     QVERIFY(QFileInfo::exists(musicPath));
     QVERIFY(MediaCache::isPinned(musicPath));
     MediaCache::setActivePlaybackPath(QString());
 
+    // 未保留的条目被播放占用时必须拒绝删除；后台 HLS 构建写入中的目录
+    // 同样不能删，即使还没有正文文件。
+    MediaCache::setActivePlaybackPath(videoPath);
+    QVERIFY(!MediaCache::removeCachePath(videoPath));
+    QVERIFY(QFileInfo::exists(videoPath));
+    MediaCache::setActivePlaybackPath(QString());
+    MediaCache::setActiveCacheBuildPath(videoPath);
+    QVERIFY(!MediaCache::removeCachePath(videoPath));
+    QVERIFY(QFileInfo::exists(videoPath));
+    MediaCache::setActiveCacheBuildPath(QString());
+
+    // 自动清理必须尊重“保留”：不传 force 时跳过，文件原地保留。
     QVERIFY(MediaCache::removeCachePath(musicPath));
+    QVERIFY(QFileInfo::exists(musicPath));
+    QVERIFY(MediaCache::isPinned(musicPath));
+    QVERIFY(MediaCache::removeForItem(music));
+    QVERIFY(QFileInfo::exists(musicPath));
+
+    // 只剩用户在缓存中心明确点的删除才允许忽略保留标记。
+    QVERIFY(MediaCache::removeCachePath(musicPath, true));
     QVERIFY(!QFileInfo::exists(musicPath));
     QVERIFY(!MediaCache::isPinned(musicPath));
-    QVERIFY(MediaCache::removeCachePath(videoPath));
+    QVERIFY(MediaCache::removeCachePath(videoPath, true));
     QVERIFY(!QFileInfo::exists(QFileInfo(videoPath).absolutePath()));
     QVERIFY(MediaCache::listEntries().isEmpty());
 }

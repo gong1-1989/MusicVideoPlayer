@@ -3547,10 +3547,15 @@ void IntegrationTest::hlsCacheCoordinatorPlaybackPreemptsDownload()
     QTRY_COMPARE_WITH_TIMEOUT(playbackStarts, 1, 2000);
     QVERIFY(coordinator.isActive(HlsCacheCoordinator::playbackRequestId()));
     QCOMPARE(downloadStarts, 1);
+    // HLS 播放任务启动后必须登记“构建器正在写”的缓存目录：播放器此时读的是
+    // 代理流，没有正文文件，不登记的话删除入口会把正在写的分片目录删掉。
+    QVERIFY(MediaCache::isActivePlaybackPath(MediaCache::filePathForItem(playbackItem)));
 
     // 取消播放后，被让路的下载必须重新启动，不能丢请求。
     coordinator.cancelPlayback();
     QVERIFY(!coordinator.isActive(HlsCacheCoordinator::playbackRequestId()));
+    // 取消后登记必须撤销，否则这条缓存会被永久当成“写入中”删不掉。
+    QVERIFY(!MediaCache::isActivePlaybackPath(MediaCache::filePathForItem(playbackItem)));
     QTRY_COMPARE_WITH_TIMEOUT(downloadStarts, 2, 3000);
     QVERIFY(coordinator.isActive(QStringLiteral("dl-preempt")));
 

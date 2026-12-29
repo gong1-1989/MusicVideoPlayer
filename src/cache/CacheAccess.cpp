@@ -30,11 +30,11 @@ QVector<QString> duplicatePathsToRemove()
     return MediaCache::duplicateCachePathsToRemove();
 }
 
-bool removePathNow(const QString &cachePath)
+bool removePathNow(const QString &cachePath, bool force)
 {
     if (!MediaCache::isManagedCachePath(cachePath))
         return false;
-    return MediaCache::removeCachePath(cachePath);
+    return MediaCache::removeCachePath(cachePath, force);
 }
 
 QString completeFileForItem(const MediaItem &item, const QUrl &preResolutionUrl)

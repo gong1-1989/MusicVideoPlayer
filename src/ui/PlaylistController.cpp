@@ -2189,6 +2189,10 @@ void PlaylistController::removeRowsBatch(MediaType type, QVector<int> rows)
         return;
     }
 
+    // 删行前先通知窗口取消这些条目的 HLS 缓存构建：构建器还在写分片时
+    // 删目录会留下残缺/孤儿目录，且续传现场已失效，下次播放可能花屏。
+    emit itemsRemoving(removedItems);
+
     // 从后往前删，前面行号不会因后面的删除而移动。
     for (int i = rows.size() - 1; i >= 0; --i) {
         const int row = rows.at(i);

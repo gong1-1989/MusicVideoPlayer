@@ -334,6 +334,25 @@ void MainWindow::setupPlaylistController()
                     m_hlsCache->cancelPlayback();
                 clearPlaybackUi();
             });
+    connect(m_playlists, &PlaylistController::itemsRemoving, this,
+            [this](const QVector<MediaItem> &items) {
+                // 删条目前先停掉正在为它跑的 HLS 播放缓存：构建器还在往
+                // media-cache 目录写分片时删除，会留下残缺/孤儿目录，
+                // 续传现场也会指向已删内容。只按身份比对当前条目，
+                // 不误停别的条目正在跑的下载缓存。
+                if (m_hlsCache == nullptr)
+                    return;
+                const MediaItem current = m_player->currentItem();
+                if (!current.isValid())
+                    return;
+                const QString currentIdentity = mediaIdentity(current);
+                for (const MediaItem &item : items) {
+                    if (mediaIdentity(item) == currentIdentity) {
+                        m_hlsCache->cancelPlayback();
+                        break;
+                    }
+                }
+            });
     connect(m_playlists, &PlaylistController::downloadRequested, this,
             &MainWindow::startDownload);
     connect(m_playlists, &PlaylistController::downloadCollectionRequested, this,

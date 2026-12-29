@@ -133,6 +133,10 @@ signals:
     void errorStatusMessage(const QString &text);
     /// 当前播放项被删除或列表被清空：窗口需要复位进度、时间与歌词
     void playbackInvalidated();
+    /// 即将删除这些条目（行还没移除）。窗口据此先取消正在为它们跑的
+    /// HLS 缓存构建，否则构建器会继续往即将被删的目录写分片，删完留下
+    /// 残缺/孤儿目录，下次续传还可能花屏。
+    void itemsRemoving(const QVector<MediaItem> &items);
     /// 用户在右键菜单要求把网络/试听条目下载到本地；由窗口转交 DownloadController
     void downloadRequested(const MediaItem &item);
     /// 剧集分组右键“下载全集到本地”：整组条目交给窗口顺序加入下载队列

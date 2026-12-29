@@ -218,8 +218,8 @@ void UpdateSettingsWidget::buildUi()
     cacheLayout->addWidget(m_cacheInfo);
 
     auto *cacheHint = new QLabel(
-        tr("安装成功后会删除本次下载包，只保留上一版本的回退备份；"
-           "旧版本包和残留 .part 会在启动时自动清理。"));
+        tr("回退备份由更新助手在安装成功时保留一份、回退时消费，主程序不自动删除；"
+           "「清理更新缓存」只删下载包与残留，不动回退备份。"));
     cacheHint->setObjectName(QStringLiteral("label_hint"));
     cacheHint->setWordWrap(true);
     cacheLayout->addWidget(cacheHint);
@@ -234,6 +234,9 @@ void UpdateSettingsWidget::buildUi()
     m_clearCacheButton = new QPushButton(tr("清理更新缓存"));
     m_clearCacheButton->setObjectName(QStringLiteral("btn_clearUpdateCache"));
     cacheRow->addWidget(m_clearCacheButton);
+    m_removeBackupButton = new QPushButton(tr("删除回退备份"));
+    m_removeBackupButton->setObjectName(QStringLiteral("btn_removeUpdateBackup"));
+    cacheRow->addWidget(m_removeBackupButton);
     cacheRow->addStretch(1);
     cacheLayout->addLayout(cacheRow);
 
@@ -241,14 +244,16 @@ void UpdateSettingsWidget::buildUi()
     root->addStretch(1);
 
     connect(m_checkButton, &QPushButton::clicked, this, &UpdateSettingsWidget::startCheck);
-    connect(m_versionNotesButton, &QPushButton::clicked,
-            this, &UpdateSettingsWidget::openVersionNotes);
+    connect(m_versionNotesButton, &QPushButton::clicked, this,
+            &UpdateSettingsWidget::openVersionNotes);
     connect(m_installButton, &QPushButton::clicked, this, &UpdateSettingsWidget::beginInstall);
     connect(m_cancelButton, &QPushButton::clicked, this, &UpdateSettingsWidget::cancelInstall);
     connect(m_openButton, &QPushButton::clicked, this, &UpdateSettingsWidget::openReleasePage);
     connect(m_skipButton, &QPushButton::clicked, this, &UpdateSettingsWidget::skipCurrentVersion);
     connect(m_clearCacheButton, &QPushButton::clicked, this,
             &UpdateSettingsWidget::clearUpdateCache);
+    connect(m_removeBackupButton, &QPushButton::clicked, this,
+            &UpdateSettingsWidget::removeRollbackBackup);
 }
 
 void UpdateSettingsWidget::loadValues()
@@ -514,7 +519,12 @@ void UpdateSettingsWidget::refreshCacheInfo()
 {
     if (!m_cacheInfo)
         return;
-    m_cacheInfo->setText(tr("当前更新缓存占用：%1").arg(formatBytes(UpdateCache::bytes())));
+    const qint64 packageBytes = UpdateCache::packageBytes();
+    const qint64 backupBytes = UpdateCache::backupBytes();
+    // 两行分开显示，避免把“可清理的下载残留”和“回退备份”混成一个数字，
+    // 用户看到几百 MB 时无法判断清理会删掉什么。
+    m_cacheInfo->setText(tr("下载包与残留：%1\n回退备份：%2（保留用于回退）")
+                             .arg(formatBytes(packageBytes), formatBytes(backupBytes)));
     if (!m_rollbackButton)
         return;
     const QString backupVersion = UpdateCache::latestBackupVersion();
@@ -525,6 +535,13 @@ void UpdateSettingsWidget::refreshCacheInfo()
         backupVersion.isEmpty()
             ? tr("没有可回退的上一版本：更新成功后才会保留一份备份。")
             : tr("把程序文件回退到 %1，回退完成后程序会自动重启。").arg(backupVersion));
+    if (m_removeBackupButton) {
+        m_removeBackupButton->setEnabled(backupBytes > 0 && !backupVersion.isEmpty());
+        m_removeBackupButton->setToolTip(
+            backupVersion.isEmpty()
+                ? tr("当前没有回退备份可删除。")
+                : tr("删除 %1 的回退备份，删除后无法再用一键回退。").arg(backupVersion));
+    }
 }
 
 /// @brief 用安装时保留的备份回退到上一版本。
@@ -599,8 +616,8 @@ void UpdateSettingsWidget::clearUpdateCache()
         return;
     }
     if (UpdateCache::hasInterruptedUpdate()) {
-        // 与 UpdateCache::clearAll() 的守卫保持一致，先给用户解释原因，
-        // 而不是让 clearAll 静默返回 0 后弹“已释放 0 B”。
+        // 与 UpdateCache::clearPackages() 的守卫保持一致，先给用户解释原因，
+        // 而不是让 clearPackages 静默返回 0 后弹“已释放 0 B”。
         MVP_LOG_WARNING(lcUpdateSettingsWidget) << "存在未完成更新，拒绝清理更新缓存";
         QMessageBox::warning(
             this, tr("存在未完成更新"),
@@ -609,7 +626,7 @@ void UpdateSettingsWidget::clearUpdateCache()
         return;
     }
 
-    const qint64 occupied = UpdateCache::bytes();
+    const qint64 occupied = UpdateCache::packageBytes();
     if (occupied <= 0) {
         refreshCacheInfo();
         return;
@@ -617,18 +634,58 @@ void UpdateSettingsWidget::clearUpdateCache()
 
     const auto answer = QMessageBox::question(
         this, tr("清理更新缓存"),
-        tr("将删除已下载的更新包、旧版本目录和回退备份，释放约 %1。\n"
+        tr("将删除已下载的更新包、旧版本目录和残留文件，释放约 %1。\n"
+           "回退备份不会被动，需要删它请用「删除回退备份」。\n"
            "不会影响正在进行的更新任务和当前程序。是否继续？")
             .arg(formatBytes(occupied)));
     if (answer != QMessageBox::Yes)
         return;
 
-    const qint64 released = UpdateCache::clearAll();
-    MVP_LOG_INFO(lcUpdateSettingsWidget) << "清理更新缓存" << occupied << "释放" << released;
+    const qint64 released = UpdateCache::clearPackages();
+    MVP_LOG_INFO(lcUpdateSettingsWidget) << "清理更新下载包" << occupied << "释放" << released;
     refreshCacheInfo();
     QMessageBox::information(
         this, tr("清理完成"),
-        tr("已释放 %1，当前更新缓存占用：%2")
-            .arg(formatBytes(released), formatBytes(UpdateCache::bytes())));
+        tr("已释放 %1，当前下载包与残留：%2")
+            .arg(formatBytes(released), formatBytes(UpdateCache::packageBytes())));
+}
+
+/// @brief 删除回退备份（显式入口，与“清理更新缓存”分开）。
+/// @note 备份归更新助手独占管理，主程序只在用户明确要求时删；删除后
+///       「回退到上一版本」会提示没有可回退版本。
+void UpdateSettingsWidget::removeRollbackBackup()
+{
+    if (m_session->isDownloading()) {
+        MVP_LOG_WARNING(lcUpdateSettingsWidget) << "下载进行中，拒绝删除回退备份";
+        QMessageBox::warning(this, tr("正在下载"),
+                             tr("更新包正在下载，完成或取消后再删除回退备份。"));
+        return;
+    }
+    if (UpdateCache::hasInterruptedUpdate()) {
+        MVP_LOG_WARNING(lcUpdateSettingsWidget) << "存在未完成更新，拒绝删除回退备份";
+        QMessageBox::warning(
+            this, tr("存在未完成更新"),
+            tr("上次更新尚未收尾，回退备份是恢复依据，请先重启程序完成恢复。"));
+        return;
+    }
+    const QString backupVersion = UpdateCache::latestBackupVersion();
+    if (backupVersion.isEmpty() || UpdateCache::backupBytes() <= 0) {
+        refreshCacheInfo();
+        return;
+    }
+
+    const auto answer = QMessageBox::question(
+        this, tr("删除回退备份"),
+        tr("将删除 %1 的回退备份，释放约 %2。\n"
+           "删除后无法再用「回退到上一版本」，需要重新下载更新包才能降级。\n\n确定删除？")
+            .arg(backupVersion, formatBytes(UpdateCache::backupBytes())));
+    if (answer != QMessageBox::Yes)
+        return;
+
+    const qint64 released = UpdateCache::removeBackups();
+    MVP_LOG_INFO(lcUpdateSettingsWidget) << "删除回退备份" << backupVersion << "释放" << released;
+    refreshCacheInfo();
+    QMessageBox::information(this, tr("删除完成"),
+                             tr("已释放 %1。").arg(formatBytes(released)));
 }
 

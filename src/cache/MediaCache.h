@@ -90,16 +90,26 @@ QVector<QString> duplicateCachePathsToRemove();
 
 /// 删除条目自己的缓存（音乐删正文与 JSON，影视删整个文件夹）；
 /// 不存在视为成功。Windows 上文件被播放器占用时会失败，调用方可延迟重试。
-bool removeForItem(const MediaItem &item);
+/// @param force 用户明确要求删除该条目时为 true：忽略置顶标记，但仍拒绝
+///        删除正在播放/正在写入的缓存。自动清理一律传 false。
+/// @note 置顶（保留）标记只在自动清理时生效，命中时视为“已按要求保留”并
+///       返回 true，避免后台任务把这条当失败每 10 秒重试一次。
+bool removeForItem(const MediaItem &item, bool force = false);
 /// 标记/清除当前播放器正在读取的缓存正文，空路径表示没有。
 /// @note 下载完成后的后台清理和播放并行发生时，不能删除正在播放的正文；
 ///       删除入口先查这个标记，命中时返回 false 让调用方保留重试标记。
 void setActivePlaybackPath(const QString &cachePath);
+/// 标记/清除后台 HLS 构建器正在写入的缓存正文，空路径表示没有。
+/// @note HLS 影视播放时正文由构建器逐片写入、合并前还没有正文文件，
+///       “播放中”的记录只覆盖单文件缓存；没有这条独立记录，缓存中心删除、
+///       删除列表条目和下载完成清理都会把正在写的分片目录整目录删掉。
+void setActiveCacheBuildPath(const QString &cachePath);
 bool isActivePlaybackPath(const QString &cachePath);
 /// 按缓存正文路径精确删除该条缓存，不按条目身份重新扫描。
 /// 只允许 media-cache 根目录下的路径；影视条目删空父目录，但不会碰
 /// lyrics-cache 等其他旁车缓存。文件不存在视为成功。
-bool removeCachePath(const QString &cachePath);
+/// @param force 语义同 removeForItem()：忽略置顶标记，不忽略播放/写入占用。
+bool removeCachePath(const QString &cachePath, bool force = false);
 /// 判断路径是否是 media-cache 能管理的正文路径。
 /// 缓存根本身、根外路径、空路径都返回 false；用于区分“永远删不掉”
 /// 的失效标记与“暂时被占用”的重试。

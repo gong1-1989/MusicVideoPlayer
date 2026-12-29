@@ -33,7 +33,9 @@ bool setPinned(const QString &cachePath, bool pinned);
 QVector<QString> duplicatePathsToRemove();
 /// 按正文路径同步删一条缓存；被播放占用或路径不受管理时返回 false，
 /// 调用方应改走 CacheIoService 的后台重试。
-bool removePathNow(const QString &cachePath);
+/// @param force 用户在缓存中心明确点“删除选中”时为 true，忽略置顶标记；
+///        其余自动清理传 false。
+bool removePathNow(const QString &cachePath, bool force = false);
 /// 条目已完成的缓存正文路径；没有完整缓存时返回空。
 QString completeFileForItem(const MediaItem &item, const QUrl &preResolutionUrl = QUrl());
 /// 条目有部分数据但未完成时的缓存正文路径；已完成或没有数据时返回空。

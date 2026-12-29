@@ -6382,17 +6382,25 @@ void CoreLogicTest::updateCacheKeepsRecoveryDataWhileInterrupted()
     }
 
     QVERIFY(UpdateCache::hasInterruptedUpdate());
-    // 半安装状态下 clearAll 必须整体拒绝，不能只跳过 inprogress.txt。
-    QCOMPARE(UpdateCache::clearAll(), qint64(0));
+    // 半安装状态下 clearPackages 必须整体拒绝，不能只跳过 inprogress.txt。
+    QCOMPARE(UpdateCache::clearPackages(), qint64(0));
+    QCOMPARE(UpdateCache::removeBackups(), qint64(0));
     QVERIFY(QFileInfo::exists(marker));
     QVERIFY(QFileInfo::exists(job));
     QVERIFY(QFileInfo::exists(backupManifest));
 
     QVERIFY(QFile::remove(marker));
     QVERIFY(!UpdateCache::hasInterruptedUpdate());
-    QVERIFY(UpdateCache::clearAll() > 0);
+    QVERIFY(UpdateCache::clearPackages() > 0);
     QVERIFY(!QFileInfo::exists(job));
+    // 清理下载包不得带走回退备份：备份归更新助手独占管理。
+    QVERIFY(QFileInfo::exists(backupManifest));
+
+    // 删回退备份走独立入口。
+    QVERIFY(UpdateCache::backupBytes() > 0);
+    QVERIFY(UpdateCache::removeBackups() > 0);
     QVERIFY(!QFileInfo::exists(backupManifest));
+    QCOMPARE(UpdateCache::backupBytes(), qint64(0));
 }
 
 void CoreLogicTest::updateCacheExposesLatestBackupForRollback()

@@ -31,12 +31,14 @@ public:
     /// @param managedPath 已确认在缓存根内的正文路径，空表示没有该标记。
     /// @param item 条目身份；无效表示只按路径删。
     /// @param withLyrics 是否同时删除该条目的歌词缓存。
+    /// @param force 用户明确要求删除时为 true（忽略置顶标记）；自动清理传 false。
     void removeCaches(const QString &requestId, const QString &managedPath,
                       const MediaItem &item, bool withLyrics, int attempts,
-                      int intervalMs);
+                      int intervalMs, bool force = false);
     /// 删除一组缓存正文路径（缓存中心“合并重复副本”）。
+    /// @param force 语义同 removeCaches：合并重复属于自动清理，必须传 false。
     void removePaths(const QString &requestId, const QStringList &paths,
-                     int attempts, int intervalMs);
+                     int attempts, int intervalMs, bool force = false);
     /// 通知后台“进程要退出了”：正在重试的删除不再等下一次间隔，只把手上
     /// 这一轮做完就回报；由 CacheIoService::shutdown() 在停线程前调用。
     void beginDrain();
@@ -73,10 +75,10 @@ public:
     /// 失败时按 intervalMs 间隔重试到 attempts 次，完成后发 removalFinished。
     void removeCaches(const QString &requestId, const QString &managedPath,
                       const MediaItem &item, bool withLyrics, int attempts,
-                      int intervalMs);
+                      int intervalMs, bool force = false);
     /// 后台删除一组缓存正文路径（缓存中心合并重复副本）。
     void removePaths(const QString &requestId, const QStringList &paths,
-                     int attempts, int intervalMs);
+                     int attempts, int intervalMs, bool force = false);
 
 public slots:
     /// 应用退出前停线程，未完成的统计/删除会被丢弃（缓存清理下次启动重来）。
